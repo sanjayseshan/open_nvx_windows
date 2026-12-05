@@ -11,12 +11,31 @@ ln -sfn "$NVX_RUN_LOG" "$ROOT_DIR/vm_serial.log"
 touch "$NVX_RUN_LOG"
 
 MAX_RETRIES="${MAX_RETRIES:-10}"
+if ! [[ "$MAX_RETRIES" =~ ^[0-9]+$ ]]; then
+    echo "Error: MAX_RETRIES must be a positive integer (got '$MAX_RETRIES')." >&2
+    exit 2
+fi
+if [ "$MAX_RETRIES" -lt 5 ]; then
+    echo "Requested MAX_RETRIES=$MAX_RETRIES is below the required minimum; using 5."
+    MAX_RETRIES=5
+fi
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-35}"
+NVX_SHUTDOWN_TIMEOUT="${NVX_SHUTDOWN_TIMEOUT:-180}"
+NVX_INIT_ONLY_HOLD="${NVX_INIT_ONLY_HOLD:-0}"
+NVX_RETRY_EVERY_BOOT="${NVX_RETRY_EVERY_BOOT:-0}"
+if ! [[ "$NVX_INIT_ONLY_HOLD" =~ ^[0-9]+$ ]]; then
+    echo "Error: NVX_INIT_ONLY_HOLD must be a non-negative integer (got '$NVX_INIT_ONLY_HOLD')." >&2
+    exit 2
+fi
+if [[ "$NVX_RETRY_EVERY_BOOT" != 0 && "$NVX_RETRY_EVERY_BOOT" != 1 ]]; then
+    echo "Error: NVX_RETRY_EVERY_BOOT must be 0 or 1 (got '$NVX_RETRY_EVERY_BOOT')." >&2
+    exit 2
+fi
 
 echo "=========================================================="
 echo " Starting Windows XP x64 VFIO Runner with Auto-Retry"
 echo " Serial log: $NVX_RUN_LOG"
-echo " Max retries: $MAX_RETRIES | Boot detection timeout: ${BOOT_TIMEOUT}s"
+echo " Max retries: $MAX_RETRIES | Boot detection timeout: ${BOOT_TIMEOUT}s | Shutdown grace: ${NVX_SHUTDOWN_TIMEOUT}s"
 echo "=========================================================="
 
 attempt=1
@@ -69,9 +88,31 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
         else
             TEST_TIMEOUT="${NVX_TEST_TIMEOUT:-240}"
         fi
+        NVX_REBIND_RESTART=0
         for s in $(seq 1 "$TEST_TIMEOUT"); do
             sleep 1
             if ! kill -0 "$VM_PID" 2>/dev/null; then
+                break
+            fi
+
+            if grep -Fq '[NVX_REBIND_REBOOT]' "$NVX_RUN_LOG" 2>/dev/null; then
+                NVX_REBIND_RESTART=1
+                echo "==> Driver rebind requested a guest reboot; waiting for QEMU to exit for autoretry."
+                for reboot_s in $(seq 1 "${NVX_REBIND_REBOOT_TIMEOUT:-60}"); do
+                    kill -0 "$VM_PID" 2>/dev/null || break
+                    sleep 1
+                done
+                break
+            fi
+
+            if grep -Fq '[NVX_ACCEL_TESTS_DEFERRED]' "$NVX_RUN_LOG" 2>/dev/null; then
+                if [ "$NVX_INIT_ONLY_HOLD" -gt 0 ]; then
+                    echo "==> Acceleration suite deferred; holding guest for ${NVX_INIT_ONLY_HOLD}s for display observation."
+                    sleep "$NVX_INIT_ONLY_HOLD"
+                fi
+                echo "==> Acceleration suite deferred; requesting soft ACPI powerdown after init-only boot."
+                echo "system_powerdown" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
+                sleep 5
                 break
             fi
 
@@ -120,7 +161,9 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
             fi
         done
 
-        # Graceful wait for VM exit, fallback to quit
+        # A VFIO guest must only be stopped through its ACPI power button.
+        # If the guest ignores that request, keep QEMU attached for manual
+        # recovery instead of terminating the VM from the host.
         if [ "${NVX_KEEP_RUNNING:-0}" = "1" ] || [ "${NVX_KEEP_VM_RUNNING:-0}" = "1" ]; then
             echo "==> NVX_KEEP_RUNNING=1: Keeping VM alive indefinitely for RDP/observation..."
             while kill -0 "$VM_PID" 2>/dev/null; do sleep 60; done
@@ -128,22 +171,16 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
 
         if kill -0 "$VM_PID" 2>/dev/null; then
             echo "system_powerdown" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
-            sleep 4
-        fi
-        if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
-            sleep 2
-        fi
-
-        if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "==> QEMU did not exit after monitor shutdown; sending TERM."
-            kill -TERM "$VM_PID" 2>/dev/null || true
-            sleep 2
-        fi
-        if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "==> QEMU is still active; sending KILL to end the bounded test."
-            pkill -9 -P "$VM_PID" 2>/dev/null || true
-            kill -9 "$VM_PID" 2>/dev/null || true
+            echo "==> Waiting up to ${NVX_SHUTDOWN_TIMEOUT}s for guest ACPI shutdown."
+            for shutdown_s in $(seq 1 "$NVX_SHUTDOWN_TIMEOUT"); do
+                kill -0 "$VM_PID" 2>/dev/null || break
+                sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+                echo "==> Guest did not stop after the ACPI grace period; forcing VM off through the QEMU monitor."
+                echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
+            fi
+            wait "$VM_PID" || true
         fi
 
         if kill -0 "$PC_SAMPLER_PID" 2>/dev/null; then
@@ -152,6 +189,14 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
         fi
         wait "$VM_PID" || true
         echo "==> Windows XP session completed."
+        ATTEMPT_LOG="${NVX_RUN_LOG%.log}.attempt${attempt}.log"
+        cp "$NVX_RUN_LOG" "$ATTEMPT_LOG"
+        echo "==> Saved attempt log: $ATTEMPT_LOG"
+        if [ "$NVX_REBIND_RESTART" -eq 1 ] || \
+           { [ "$NVX_RETRY_EVERY_BOOT" -eq 1 ] && [ "$attempt" -lt "$MAX_RETRIES" ]; }; then
+            attempt=$((attempt + 1))
+            continue
+        fi
         exit 0
     else
         echo "==> No serial activity within ${BOOT_TIMEOUT}s; collecting QEMU state."
@@ -161,23 +206,18 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
             > "$QEMU_STATE_LOG" 2>&1 || true
         echo "system_powerdown" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock \
             2>/dev/null || true
-        sleep 8
         if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock \
-                2>/dev/null || true
-            sleep 3
+            echo "==> Waiting up to ${NVX_SHUTDOWN_TIMEOUT}s for guest ACPI shutdown."
+            for shutdown_s in $(seq 1 "$NVX_SHUTDOWN_TIMEOUT"); do
+                kill -0 "$VM_PID" 2>/dev/null || break
+                sleep 1
+            done
+            if kill -0 "$VM_PID" 2>/dev/null; then
+                echo "==> Guest did not stop after the ACPI grace period; forcing VM off through the QEMU monitor."
+                echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
+            fi
+            wait "$VM_PID" || true
         fi
-        if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "==> QEMU did not stop after ACPI; sending TERM."
-            kill -TERM "$VM_PID" 2>/dev/null || true
-            sleep 2
-        fi
-        if kill -0 "$VM_PID" 2>/dev/null; then
-            echo "==> QEMU is still active; sending KILL."
-            pkill -9 -P "$VM_PID" 2>/dev/null || true
-            kill -9 "$VM_PID" 2>/dev/null || true
-        fi
-        wait "$VM_PID" 2>/dev/null || true
         echo "==> QEMU state log: $QEMU_STATE_LOG"
         sleep 3
     fi

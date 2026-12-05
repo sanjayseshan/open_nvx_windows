@@ -7,8 +7,12 @@ ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 WIN98_SINGLE_MONITOR=${WIN98_SINGLE_MONITOR:-1}
 NVX_WIN98_MESA_ICD=${NVX_WIN98_MESA_ICD:-}
 
-if [ ! -f "$ROOT_DIR/dist_full/gsp_ga104.bin" ]; then
-    echo "Missing dist_full/gsp_ga104.bin; required GSP firmware input." >&2
+if [ ! -f "$ROOT_DIR/dist_full/gsp_ga10x.bin" ]; then
+    echo "Missing dist_full/gsp_ga10x.bin; required GSP firmware input." >&2
+    exit 1
+fi
+if [ ! -s "$ROOT_DIR/dist_full/gsp_tu10x.bin" ]; then
+    echo "Missing dist_full/gsp_tu10x.bin; run tools/extract_nvidia535_firmware.sh." >&2
     exit 1
 fi
 
@@ -20,7 +24,8 @@ cp "$SCRIPT_DIR/RELEASE_README.txt" "$ROOT_DIR/dist_win98/README.txt"
 if [ -f "$ROOT_DIR/dist_win98/attach_sec.exe" ]; then
     echo "NOTE: existing attach_sec.exe is legacy and untested; the package remains single-monitor."
 fi
-cp "$ROOT_DIR/dist_full/gsp_ga104.bin" "$ROOT_DIR/dist_win98/GSPGA104.BIN"
+cp "$ROOT_DIR/dist_full/gsp_ga10x.bin" "$ROOT_DIR/dist_win98/GSPGA10X.BIN"
+cp "$ROOT_DIR/dist_full/gsp_tu10x.bin" "$ROOT_DIR/dist_win98/GSPTU10X.BIN"
 
 if [ -n "$NVX_WIN98_MESA_ICD" ]; then
     if [ ! -s "$NVX_WIN98_MESA_ICD" ]; then
@@ -63,7 +68,8 @@ echo "Win98 SE build package is in dist_win98/"
 ls -lh "$ROOT_DIR/dist_win98/nvx.drv" \
        "$ROOT_DIR/dist_win98/nvx.vxd" \
        "$ROOT_DIR/dist_win98/nvx.inf" \
-       "$ROOT_DIR/dist_win98/GSPGA104.BIN"
+       "$ROOT_DIR/dist_win98/GSPGA10X.BIN" \
+       "$ROOT_DIR/dist_win98/GSPTU10X.BIN"
 if [ -f "$ROOT_DIR/dist_win98/nvxogl32.dll" ]; then
     ls -lh "$ROOT_DIR/dist_win98/nvxogl32.dll"
     echo "Experimental Mesa ICD is opt-in; set [WINVBE] OpenGL=2 after installing its INF."

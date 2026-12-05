@@ -1,5 +1,5 @@
 /*
- * NVIDIA Ampere GA104 GSP Bootloader & Sequencer Subsystem
+ * NVIDIA GSP bootloader and sequencer helpers (legacy path)
  */
 
 static BOOLEAN NvxWait(PUCHAR bar0, ULONG reg, ULONG mask, ULONG expected,
@@ -55,7 +55,7 @@ int NvxGspSequencerCore(void *context,unsigned int opcode)
         return TRUE;
     }
     if(opcode==7) return NvxWait(bar0,NV_PGSP_FALCON_CPUCTL,0x10,0x10,40000,50);
-    /* GA102 CORE_RESUME: select RISC-V, restore LibOS argument pointer,
+    /* Ampere CORE_RESUME: select RISC-V, restore LibOS argument pointer,
        restart the suspended SEC2 RTOS, and verify stage-3 handoff. */
     VideoPortWriteRegisterUlong((PULONG)(bar0+NV_PGSP_FALCON_BCR),0x111);
     {
@@ -94,7 +94,7 @@ static int NvxSeqDelay(void *context,uint32_t microseconds)
 }
 
 /*
- * GA102 Falcon enable sequence.  This follows gp102_flcn_reset_eng(),
+ * Ampere Falcon enable sequence.  This follows gp102_flcn_reset_eng(),
  * ga102_flcn_select(), and gm200_flcn_enable() instead of overwriting the
  * entire ENGINE register.  The latter is important on a GPU handed to us by
  * the VGA firmware, where unrelated control bits can already be populated.
@@ -104,7 +104,7 @@ static BOOLEAN NvxSec2ResetEnable(PUCHAR bar0)
     ULONG value;
     ULONG timeout;
 
-    /* GA102 reset preparation is advisory in Nouveau, with a 150us window. */
+    /* Reset preparation is advisory in Nouveau, with a 150us window. */
     (void)VideoPortReadRegisterUlong((PULONG)(bar0 + 0x8400f4));
     timeout = 150;
     while (timeout--) {
@@ -187,15 +187,15 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
     NVX_BOOTER_INFO bt;
     int signatureIndex;
     uint32_t imageOffset, imageSize, signatureOffset, signatureSize;
-    ULONG64 firmwareSize = (ULONG64)(_binary_dist_full_gsp_ga104_bin_end -
-                                     _binary_dist_full_gsp_ga104_bin_start);
+    ULONG64 firmwareSize = (ULONG64)(_binary_dist_full_gsp_ga10x_bin_end -
+                                     _binary_dist_full_gsp_ga10x_bin_start);
     /* A failed engine may still reference staging memory. Do not replace it. */
     if (devExt->GspDmaVirtual) return devExt->GspInitialized;
     devExt->GspInitialized = FALSE;
     devExt->GspBootVerified = FALSE;
 
-    LogStr("NVX [GSP]: Initializing GA104 GSP Subsystem with authentic binary blobs...\n");
-    VideoPortDebugPrint(Info, "NVX [GSP]: Initializing GA104 GSP Subsystem with authentic binary blobs...\n");
+    LogStr("NVX [GSP]: Initializing GSP from the selected firmware image...\n");
+    VideoPortDebugPrint(Info, "NVX [GSP]: Initializing GSP from the selected firmware image...\n");
 
     if (!bar0) {
         LogStr("NVX [GSP]: BAR0 MMIO virtual mapping is NULL! Aborting.\n");
@@ -213,9 +213,9 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
 
     /* Reject malformed/mismatched containers before DMA allocation or engine writes. */
     if (!NvxParseBooter(src_driver_booter_load_535_113_01_bin, booterLoadLen, &bt) ||
-        !NvxFindElfSection(_binary_dist_full_gsp_ga104_bin_start, firmwareSize,
+        !NvxFindElfSection(_binary_dist_full_gsp_ga10x_bin_start, firmwareSize,
                           ".fwimage", &imageOffset, &imageSize) ||
-        !NvxFindElfSection(_binary_dist_full_gsp_ga104_bin_start, firmwareSize,
+        !NvxFindElfSection(_binary_dist_full_gsp_ga10x_bin_start, firmwareSize,
                           ".fwsignature_ga10x", &signatureOffset, &signatureSize) ||
         imageSize != GSP_FW_IMAGE_SIZE || signatureSize != GSP_SIG_SIZE ||
         bt.DataSize > GSP_WPR_META_OFFSET-GSP_BOOTER_LOAD_OFFSET ||
@@ -249,14 +249,19 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
 
     /* Allocate 48MB contiguous coherent DMA memory for GSP staging, Radix-3 table, and queues */
     devExt->GspDmaLength = 0x3000000; /* 48 MB */
-    devExt->GspDmaVirtual = VideoPortAllocateCommonBuffer(
-        HwDeviceExtension,
-        devExt->DmaAdapter,
-        devExt->GspDmaLength,
-        &devExt->GspDmaPhysical,
-        FALSE,
-        NULL
-    );
+    {
+        if (!devExt->OpenRmOsServices.AllocateDma)
+            nvx_openrm_init_os_services(&devExt->OpenRmOsServices,
+                                        HwDeviceExtension);
+        NvU64 physical = 0;
+        NVX_OPENRM_OS_SERVICES *services = &devExt->OpenRmOsServices;
+        if (services->AllocateDma)
+            devExt->GspDmaVirtual =
+                services->AllocateDma(
+                    HwDeviceExtension, devExt->DmaAdapter,
+                    devExt->GspDmaLength, &physical, NV_FALSE);
+        devExt->GspDmaPhysical.QuadPart = physical;
+    }
 
     if (!devExt->GspDmaVirtual) {
         LogStr("NVX [GSP]: Failed to allocate contiguous DMA buffer for GSP (48MB)!\n");
@@ -317,12 +322,12 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
     VideoPortZeroMemory(devExt->GspDmaVirtual, devExt->GspDmaLength);
 
     /*
-     * STAGE 1: Copy authentic GSP Firmware Image (.fwimage section from gsp_ga104.bin)
+     * STAGE 1: Copy authentic GSP Firmware Image (.fwimage section from gsp_ga10x.bin)
      * Size: 38,043,648 bytes (0x2448000), 9288 4KB pages.
      */
     LogStr("NVX [GSP]: Staging authentic GSP .fwimage (36.28MB) at DMA offset 0x0...\n");
     VideoPortMoveMemory((PUCHAR)devExt->GspDmaVirtual + GSP_FW_IMAGE_OFFSET,
-                        (PVOID)(_binary_dist_full_gsp_ga104_bin_start + imageOffset),
+                        (PVOID)(_binary_dist_full_gsp_ga10x_bin_start + imageOffset),
                         (ULONG)GSP_FW_IMAGE_SIZE);
 
     /*
@@ -333,7 +338,7 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
     LogHex(GSP_SIG_OFFSET);
     LogStr("...\n");
     VideoPortMoveMemory((PUCHAR)devExt->GspDmaVirtual + GSP_SIG_OFFSET,
-                        (PVOID)(_binary_dist_full_gsp_ga104_bin_start + signatureOffset),
+                        (PVOID)(_binary_dist_full_gsp_ga10x_bin_start + signatureOffset),
                         (ULONG)GSP_SIG_SIZE);
 
     /*
@@ -409,7 +414,7 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
     wprMeta->bootloaderDataOffset = blDesc ? blDesc->MonitorDataOffset : 0x800;
     wprMeta->bootloaderManifestOffset = blDesc ? blDesc->ManifestOffset : 0x0;
 
-    /* Authentic GA104 (8GB VRAM) Descending Framebuffer Layout */
+    /* Read framebuffer capacity from hardware; do not assume a board size. */
     wprMeta->fbSize = (ULONG64)VideoPortReadRegisterUlong((PULONG)(bar0+0x1183a4)) << 20;
     if (wprMeta->fbSize < 0x20000000ULL || wprMeta->fbSize > 0x1000000000ULL) {
         LogStr("NVX [GSP]: Invalid hardware VRAM size.\n");
@@ -559,7 +564,7 @@ BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension) {
 
     /*
      * STEP 1: Reset GSP Falcon, enable RISC-V mode, and program boot arguments.
-     * In GA104, GSP RISC-V is unlocked and booted by the SEC2 booter load ucode.
+     * On this firmware path, GSP RISC-V is unlocked and booted by SEC2.
      */
     LogStr("NVX [GSP]: Preparing GSP Falcon for RISC-V execution...\n");
 
@@ -965,13 +970,12 @@ VOID NvxGspShutdown(PVOID HwDeviceExtension) {
         VideoPortZeroMemory(&devExt->GspGartHeap,
                             sizeof(devExt->GspGartHeap));
         devExt->GspGartReady=FALSE;
-        VideoPortFreeCommonBuffer(
-            HwDeviceExtension,
-            devExt->GspDmaLength,
-            devExt->GspDmaVirtual,
-            devExt->GspDmaPhysical,
-            TRUE
-        );
+        NVX_OPENRM_OS_SERVICES *services = &devExt->OpenRmOsServices;
+        if (services->FreeDma)
+            services->FreeDma(
+                HwDeviceExtension, devExt->DmaAdapter,
+                devExt->GspDmaLength, devExt->GspDmaVirtual,
+                (NvU64)devExt->GspDmaPhysical.QuadPart, NV_FALSE);
 
         devExt->GspDmaVirtual = NULL;
         devExt->CmdQueueVirtual = devExt->StatQueueVirtual = NULL;

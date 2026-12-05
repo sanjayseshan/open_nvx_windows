@@ -1,0 +1,38 @@
+--- a/src/nvidia/src/kernel/core/locks.c
++++ b/src/nvidia/src/kernel/core/locks.c
+@@ -1068,7 +1068,9 @@
+ {
+     OBJGPU *pGpu;
+ 
++    NvxOpenRmTrace("NVX [OPENRM-IRQ]: release helper enter\r\n");
+     pGpu = gpumgrGetGpu(gpuInst);
++    NvxOpenRmTrace("NVX [OPENRM-IRQ]: gpu lookup returned\r\n");
+ 
+     //
+     // Handle case where we're asked to release a lock for a GPU
+@@ -1080,12 +1082,15 @@
+     // if hidden GPU then we skip out...
+     if (rmGpuLockIsHidden(pGpu))
+         return;
++    NvxOpenRmTrace("NVX [OPENRM-IRQ]: visibility check passed\r\n");
+ 
+     if (osIsSwPreInitOnly(pGpu->pOsGpuInfo))
+         return;
++    NvxOpenRmTrace("NVX [OPENRM-IRQ]: init-only check passed\r\n");
+ 
+     if (!API_GPU_ATTACHED_SANITY_CHECK(pGpu))
+         return;
++    NvxOpenRmTrace("NVX [OPENRM-IRQ]: attach check passed\r\n");
+ 
+     if (osLockShouldToggleInterrupts(pGpu))
+     {
+@@ -1128,7 +1133,9 @@
+                 NV_ASSERT(intrGetIntrEnFromHw_HAL(pGpu, pIntr, NULL) != INTERRUPT_TYPE_HARDWARE);
+             }
+         }
++        NvxOpenRmTrace("NVX [OPENRM-IRQ]: osEnableInterrupts begin\r\n");
+         osEnableInterrupts(pGpu);
++        NvxOpenRmTrace("NVX [OPENRM-IRQ]: osEnableInterrupts returned\r\n");
+ 
+         // Note: SWRL is enabled only for vGPU, and is disabled otherwise.
+         if (pGpu->getProperty(pGpu, PDB_PROP_GPU_SWRL_GRANULAR_LOCKING))

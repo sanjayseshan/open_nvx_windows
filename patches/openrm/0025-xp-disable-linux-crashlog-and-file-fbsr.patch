@@ -1,0 +1,71 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/os.c
++++ b/src/nvidia/arch/nvalloc/unix/src/os.c
+@@ -4090,7 +4090,9 @@
+     NvU32 length
+ )
+ {
++#if !defined(NVX_OPENRM_OS_XP)
+     os_add_record_for_crashLog(pBuffer, length);
++#endif
+ }
+ 
+ /*
+@@ -4104,7 +4106,9 @@
+     void *pBuffer
+ )
+ {
++#if !defined(NVX_OPENRM_OS_XP)
+     os_delete_record_for_crashLog(pBuffer);
++#endif
+ }
+ 
+ /*
+@@ -4310,7 +4314,12 @@
+     void **ppFile
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    (void)ppFile;
++    return NV_ERR_NOT_SUPPORTED;
++#else
+     return os_open_temporary_file(ppFile);
++#endif
+ }
+ 
+ /*
+@@ -4326,7 +4335,9 @@
+     void *pFile
+ )
+ {
++#if !defined(NVX_OPENRM_OS_XP)
+     os_close_file(pFile);
++#endif
+ }
+ 
+ /*
+@@ -4350,7 +4361,12 @@
+     NvU64 offset
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    (void)pFile; (void)pBuffer; (void)size; (void)offset;
++    return NV_ERR_NOT_SUPPORTED;
++#else
+     return os_write_file(pFile, pBuffer, size, offset);
++#endif
+ }
+ 
+ /*
+@@ -4374,7 +4390,12 @@
+     NvU64 offset
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    (void)pFile; (void)pBuffer; (void)size; (void)offset;
++    return NV_ERR_NOT_SUPPORTED;
++#else
+     return os_read_file(pFile, pBuffer, size, offset);
++#endif
+ }
+ 
+ /*

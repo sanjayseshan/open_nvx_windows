@@ -19,8 +19,11 @@ Verified SHA-256 values:
 NVIDIA-Linux-x86_64-535.113.01-no-compat32.run
 705ea3e47f31d49109f9d48e8057bcffaec0cfae70f62b7636a1d4e1d8cd4e78
 
-../dist_full/gsp_ga104.bin
+../dist_full/gsp_ga10x.bin
 e30231ec0d317021770e16c81ae2c0553f728d0344248827582f78132c9447d4
+
+../dist_full/gsp_tu10x.bin
+be2c3bb39cee2c4bd6680dce9eb75b26105c576e5aaf2c82f59d11a79f103749
 
 ../src_driver/bootloader_535_113_01.bin
 076d2a0675131ad8a8de215c611ce4271289adcc03e2cf39995f9b29079e2136
@@ -40,3 +43,11 @@ another board.
 
 The firmware remains NVIDIA intellectual property and is subject to NVIDIA's
 license terms. This provenance record does not grant redistribution rights.
+
+The package contains the 535.113.01 Turing GSP payload for future RM firmware
+service integration. The current handwritten XP/VxD bootstrap only selects the
+GA10x payload and remains validated only on GA104; packaging this file does not
+enable Turing initialization. NVIDIA's GA10x payload contains signature
+sections for GA10x, AD10x, GH100, and confidential-compute GH100. The current
+bootstrap selects only `.fwsignature_ga10x`, so those other signatures do not
+establish runtime support for those families.

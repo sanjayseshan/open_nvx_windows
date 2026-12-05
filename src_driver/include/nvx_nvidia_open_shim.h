@@ -13,6 +13,15 @@
 
 /* Official SDK Command & Class definitions */
 #include "class/clc57e.h"
+#include "class/clc37b.h"
+#include "class/clc57b.h"
+#include "class/clc67b.h"
+#include "class/clc37d.h"
+#include "class/clc57d.h"
+#include "class/clc67d.h"
+#include "class/clc77d.h"
+#include "class/clc37e.h"
+#include "class/clc67e.h"
 #include "class/cla06f.h"
 #include "class/clc36f.h"
 #include "class/clc56f.h"

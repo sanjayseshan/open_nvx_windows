@@ -1,0 +1,1098 @@
+/* XP kernel-interface services consumed by upstream OpenRM 535 NVKMS. */
+#include "miniport.h"
+#include "nvx_gsp.h"
+
+#include <nvkms.h>
+#include <nvkms-api.h>
+#include <nvidia-modeset-os-interface.h>
+#include <nv-gpu-info.h>
+#include <nv_dpy_id.h>
+#include <nv_mode_timings.h>
+
+#ifndef MAXULONG
+#define MAXULONG 0xffffffffU
+#endif
+#ifndef PASSIVE_LEVEL
+#define PASSIVE_LEVEL 0U
+#endif
+#ifndef NV_VERSION_STRING
+#define NV_VERSION_STRING "535.113.01"
+#endif
+typedef LONG NTSTATUS;
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(status) ((NTSTATUS)(status) >= 0)
+#endif
+
+/* miniport.h already imports the curated Win32/VideoPort declarations. Keep
+ * the XP kernel ABI opaque here instead of including WDM's duplicate Win32
+ * type definitions. The buffers are deliberately oversized and aligned for
+ * the NT 5.x dispatcher objects initialized by these exports. */
+typedef struct { __attribute__((aligned(8))) UCHAR Bytes[(sizeof(PVOID) == 8) ? 24 : 16]; } NVX_KEVENT;
+typedef struct {
+    LONG Count;
+    PVOID Owner;
+    ULONG Contention;
+    NVX_KEVENT Event;
+    ULONG OldIrql;
+} NVX_FAST_MUTEX;
+typedef struct { __attribute__((aligned(8))) UCHAR Bytes[64]; } NVX_KTIMER;
+typedef struct { __attribute__((aligned(8))) UCHAR Bytes[64]; } NVX_KDPC;
+typedef struct { __attribute__((aligned(8))) UCHAR Bytes[32]; } NVX_KSEMAPHORE;
+typedef struct _NVX_WORK_QUEUE_ITEM {
+    LIST_ENTRY List;
+    VOID (NTAPI *WorkerRoutine)(PVOID);
+    PVOID Parameter;
+} NVX_WORK_QUEUE_ITEM;
+
+extern PVOID NTAPI ExAllocatePoolWithTag(ULONG, SIZE_T, ULONG);
+extern VOID NTAPI ExFreePool(PVOID);
+#if defined(__i386__)
+#define NVX_FASTCALL __attribute__((fastcall))
+#else
+#define NVX_FASTCALL
+#endif
+extern VOID NVX_FASTCALL ExAcquireFastMutexUnsafe(PVOID);
+extern VOID NVX_FASTCALL ExReleaseFastMutexUnsafe(PVOID);
+extern VOID NTAPI KeEnterCriticalRegion(VOID);
+extern VOID NTAPI KeLeaveCriticalRegion(VOID);
+extern VOID NTAPI KeInitializeTimerEx(PVOID, ULONG);
+extern VOID NTAPI KeInitializeDpc(PVOID, VOID (NTAPI *)(PVOID,PVOID,PVOID,PVOID), PVOID);
+extern BOOLEAN NTAPI KeSetTimer(PVOID, LARGE_INTEGER, PVOID);
+extern BOOLEAN NTAPI KeCancelTimer(PVOID);
+extern VOID NTAPI KeInitializeEvent(PVOID, ULONG, BOOLEAN);
+extern LONG NTAPI KeSetEvent(PVOID, LONG, BOOLEAN);
+extern VOID NTAPI KeInitializeSemaphore(PVOID, LONG, LONG);
+extern LONG NTAPI KeReleaseSemaphore(PVOID, LONG, LONG, BOOLEAN);
+extern LONG NTAPI KeWaitForSingleObject(PVOID, ULONG, ULONG, BOOLEAN, PLARGE_INTEGER);
+extern VOID NTAPI ExQueueWorkItem(PVOID, ULONG);
+extern UCHAR NTAPI KeGetCurrentIrql(VOID);
+extern VOID NTAPI KeStallExecutionProcessor(ULONG);
+extern LONG NTAPI KeDelayExecutionThread(ULONG, BOOLEAN, PLARGE_INTEGER);
+extern LONGLONG NTAPI VideoPortQueryPerformanceCounter(PVOID, PLARGE_INTEGER);
+extern int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
+
+#define NonPagedPool 0U
+#define NotificationTimer 0U
+#define NotificationEvent 0U
+#define SynchronizationEvent 1U
+#define KernelMode 0U
+#define Executive 0U
+#define IO_NO_INCREMENT 0
+
+extern void *nvx_rm_port_get_owner(void);
+extern void nvx_nvkms_lock_enter(void);
+extern void nvx_nvkms_lock_leave(void);
+
+const char *const pNV_KMS_ID = "NVX XP NVKMS 535";
+
+/* Match upstream Linux's coherent-DMA ordering for EVO pushbuffers. OpenRM
+ * selected write-back memory and a CACHE_SNOOP_ENABLE context DMA for this
+ * allocation, so CPU cache-line eviction is neither required nor part of the
+ * upstream contract. NVKMS's sfence before PUT is sufficient here. Keep the
+ * CLFLUSH helper for the independent legacy/custom DMA paths. */
+NvBool nvx_nvkms_sync_evo_dma(void *address, NvU32 bytes)
+{
+    (void)address;
+    if (bytes == 0)
+        return NV_TRUE;
+#if defined(_M_AMD64) || defined(_M_X64) || defined(__x86_64__)
+    __asm__ __volatile__("sfence" : : : "memory");
+#else
+    __sync_synchronize();
+#endif
+    return NV_TRUE;
+}
+
+/* Scoped RM-bridge tracing for the upstream surface-registration ioctl. */
+volatile LONG g_NvxNvkmsSurfaceRegistration;
+
+typedef struct _NVX_NVKMS_REF {
+    volatile LONG References;
+    PVOID Pointer;
+} NVX_NVKMS_REF;
+
+typedef struct _NVX_NVKMS_TIMER {
+    NVX_KTIMER Timer;
+    NVX_KDPC Dpc;
+    NVX_WORK_QUEUE_ITEM Work;
+    NVX_KEVENT Done;
+    nvkms_timer_proc_t *Proc;
+    PVOID Data;
+    NvU32 DataU32;
+    NvBool IsRef;
+    volatile LONG Queued;
+    volatile LONG Cancelled;
+    volatile LONG Complete;
+} NVX_NVKMS_TIMER;
+
+typedef struct _NVX_NVKMS_SEMA {
+    NVX_KSEMAPHORE Semaphore;
+} NVX_NVKMS_SEMA;
+
+#define NVX_NVKMS_TAG 0x734b6d4eU
+#define NVX_NVKMS_DELAYED_WORK_QUEUE 1U
+
+static PVOID nvx_nvkms_alloc(size_t size, NvBool zero)
+{
+    PVOID memory;
+
+    if (size == 0 || size > MAXULONG) {
+        LogStr("NVX [NVKMS-OS]: rejected allocation size=");
+        LogHex((ULONG)size);LogStr("\n");
+        return NULL;
+    }
+    memory = ExAllocatePoolWithTag(NonPagedPool, size, NVX_NVKMS_TAG);
+    if (memory && zero)
+        VideoPortZeroMemory(memory, size);
+    if (!memory) {
+        LogStr("NVX [NVKMS-OS]: pool allocation failed size=");
+        LogHex((ULONG)size);LogStr("\n");
+    }
+    return memory;
+}
+
+static void nvx_nvkms_free(PVOID memory)
+{
+    if (memory)
+        ExFreePool(memory);
+}
+
+void nvx_nvkms_lock_enter(void)
+{
+    extern NVX_FAST_MUTEX g_NvxNvkmsMutex;
+    KeEnterCriticalRegion();
+    ExAcquireFastMutexUnsafe(&g_NvxNvkmsMutex);
+}
+
+void nvx_nvkms_lock_leave(void)
+{
+    extern NVX_FAST_MUTEX g_NvxNvkmsMutex;
+    ExReleaseFastMutexUnsafe(&g_NvxNvkmsMutex);
+    KeLeaveCriticalRegion();
+}
+
+void nvx_nvkms_diag_evo_fault(const NvU32 *words, NvU32 count,
+                              NvU32 put, NvU32 get, NvU32 value)
+{
+    PNVX_DEVICE_EXTENSION owner =
+        (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
+    NvU32 i, scan, end = get / sizeof(NvU32), start;
+    /* UPDATE faults can be caused by state programmed far earlier in this
+     * stream. Keep the complete submitted ring in the failure log so the
+     * class-specific method sequence can be compared with upstream NVKMS. */
+    NvU32 limit;
+
+    if (end > count)
+        end = count;
+    limit = end;
+    start = end > limit ? end - limit : 0;
+
+    LogStr("NVX [NVKMS-EVO-FAULT]: channel PUT=");LogHex(put);
+    LogStr(" GET=");LogHex(get);LogStr(" notifier=");LogHex(value);
+    LogStr(" pushbuffer-full dwords=");LogHex(start);
+    LogStr("..");LogHex(end);LogStr(":");
+    for (i = start; words && i < end; ++i) {
+        if ((i & 3U) == 0) LogStr("\n");
+        LogHex(i);LogStr("=");LogHex(words[i]);LogStr(" ");
+    }
+    LogStr("\n");
+    scan = put / sizeof(NvU32);
+    if (scan > count)
+        scan = count;
+    for (i = 0; words && i < scan;) {
+        NvU32 header = words[i];
+        NvU32 opcode = header >> 29;
+        NvU32 methodCount = (header >> 18) & 0x3FFU;
+        /* The EVO DMA header stores the method offset in dword units, so
+         * UPDATE (byte offset 0x200) is encoded as 0x80 in bits 13:2. */
+        if (opcode == 0 && methodCount != 0 && methodCount < scan - i &&
+            ((header >> 2) & 0xFFFU) == (0x200U >> 2)) {
+            LogStr("NVX [NVKMS-EVO-FAULT]: UPDATE index=");LogHex(i);
+            LogStr(" count=");LogHex(methodCount);
+            LogStr(" data=");LogHex(words[i + 1U]);LogStr("\n");
+        }
+        if (opcode == 0 && methodCount < scan - i)
+            i += methodCount + 1U;
+        else
+            ++i;
+    }
+    if (owner)
+        NvxGspLogDisplayChannelState(owner);
+}
+
+NVX_FAST_MUTEX g_NvxNvkmsMutex;
+static volatile LONG g_NvxNvkmsMutexReady;
+
+BOOLEAN nvx_nvkms_lock_initialize(void)
+{
+    if (InterlockedCompareExchange(&g_NvxNvkmsMutexReady, 1, 0) == 0) {
+        g_NvxNvkmsMutex.Count = 1;
+        g_NvxNvkmsMutex.Owner = NULL;
+        g_NvxNvkmsMutex.Contention = 0;
+        KeInitializeEvent(&g_NvxNvkmsMutex.Event, SynchronizationEvent, FALSE);
+        g_NvxNvkmsMutex.OldIrql = 0;
+        InterlockedExchange(&g_NvxNvkmsMutexReady, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_NvxNvkmsMutexReady, 2, 2) != 2)
+            KeStallExecutionProcessor(1);
+    }
+    return TRUE;
+}
+
+void *nvkms_alloc(size_t size, NvBool zero)
+{
+    return nvx_nvkms_alloc(size, zero);
+}
+
+void nvkms_free(void *ptr, size_t size)
+{
+    (void)size;
+    nvx_nvkms_free(ptr);
+}
+
+void *nvkms_memset(void *ptr, NvU8 byte, size_t size)
+{
+    if (ptr && size)
+        RtlFillMemory(ptr, size, byte);
+    return ptr;
+}
+
+void *nvkms_memcpy(void *dst, const void *src, size_t size)
+{
+    if (dst && src && size)
+        RtlCopyMemory(dst, src, size);
+    return dst;
+}
+
+void *nvkms_memmove(void *dst, const void *src, size_t size)
+{
+    if (dst && src && size)
+        RtlMoveMemory(dst, src, size);
+    return dst;
+}
+
+int nvkms_memcmp(const void *left, const void *right, size_t size)
+{
+    const NvU8 *a = left, *b = right;
+    size_t i;
+    for (i = 0; i < size; ++i) {
+        if (a[i] != b[i]) return (int)a[i] - (int)b[i];
+    }
+    return 0;
+}
+
+size_t nvkms_strlen(const char *str)
+{
+    size_t n = 0;
+    if (str) while (str[n]) ++n;
+    return n;
+}
+
+int nvkms_strcmp(const char *a, const char *b)
+{
+    if (!a || !b) return (a != b) ? 1 : 0;
+    while (*a && *a == *b) { ++a; ++b; }
+    return (NvU8)*a - (NvU8)*b;
+}
+
+char *nvkms_strncpy(char *dst, const char *src, size_t n)
+{
+    size_t i = 0;
+    if (!dst || !src) return dst;
+    while (i < n && src[i]) { dst[i] = src[i]; ++i; }
+    while (i < n) dst[i++] = '\0';
+    return dst;
+}
+
+void nvkms_usleep(NvU64 usec)
+{
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL && usec >= 1000) {
+        LARGE_INTEGER interval;
+        interval.QuadPart = -(LONGLONG)(usec * 10U);
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+    } else {
+        while (usec) {
+            ULONG chunk = (ULONG)(usec > 1000 ? 1000 : usec);
+            KeStallExecutionProcessor(chunk);
+            usec -= chunk;
+        }
+    }
+}
+
+NvU64 nvkms_get_usec(void)
+{
+    PVOID owner = nvx_rm_port_get_owner();
+    LARGE_INTEGER frequency;
+    LONGLONG counter;
+    NvU64 ticks, hz;
+    if (!owner)
+        return 0;
+    frequency.QuadPart = 0;
+    counter = VideoPortQueryPerformanceCounter(owner, &frequency);
+    if (counter < 0 || frequency.QuadPart <= 0)
+        return 0;
+    ticks = (NvU64)counter;
+    hz = (NvU64)frequency.QuadPart;
+    return (ticks / hz) * 1000000ULL +
+           ((ticks % hz) * 1000000ULL) / hz;
+}
+
+int nvkms_copyin(void *kernel, NvU64 user, size_t size)
+{
+    (void)kernel; (void)user; (void)size;
+    /* XDDM only submits kernel-client NVKMS requests. User-client ioctls
+     * require an OS process-copy contract that this miniport does not expose. */
+    return -1;
+}
+
+int nvkms_copyout(NvU64 user, const void *kernel, size_t size)
+{
+    (void)kernel; (void)user; (void)size;
+    return -1;
+}
+
+void nvkms_yield(void)
+{
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+        LARGE_INTEGER interval;
+        interval.QuadPart = 0;
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+    } else {
+        KeStallExecutionProcessor(1);
+    }
+}
+
+void nvkms_dump_stack(void)
+{
+    LogStr("NVX [NVKMS]: stack dump requested; XP miniport has no safe unwind service.\n");
+}
+
+int nvkms_vsnprintf(char *dst, size_t size, const char *format, va_list args)
+{
+    if (!dst || size == 0 || !format || size > MAXULONG)
+        return -1;
+    {
+        int result = _vsnprintf(dst, size, format, args);
+        if (result < 0 || (size_t)result >= size) {
+            dst[size - 1] = '\0';
+            return -1;
+        }
+        return result;
+    }
+}
+
+int nvkms_snprintf(char *dst, size_t size, const char *format, ...)
+{
+    va_list args;
+    int result;
+    va_start(args, format);
+    result = nvkms_vsnprintf(dst, size, format, args);
+    va_end(args);
+    return result;
+}
+
+void nvkms_log(const int level, const char *gpuPrefix, const char *message)
+{
+    (void)level;
+    if (gpuPrefix) LogStr(gpuPrefix);
+    if (message) LogStr(message);
+}
+
+NvBool nvkms_output_rounding_fix(void) { return NV_TRUE; }
+NvBool nvkms_disable_vrr_memclk_switch(void) { return NV_FALSE; }
+
+struct nvkms_ref_ptr *nvkms_alloc_ref_ptr(void *ptr)
+{
+    NVX_NVKMS_REF *ref = nvx_nvkms_alloc(sizeof(*ref), NV_TRUE);
+    if (!ref) return NULL;
+    ref->References = 1;
+    ref->Pointer = ptr;
+    return (struct nvkms_ref_ptr *)ref;
+}
+
+void nvkms_inc_ref(struct nvkms_ref_ptr *opaque)
+{
+    NVX_NVKMS_REF *ref = (NVX_NVKMS_REF *)opaque;
+    if (ref) (void)InterlockedIncrement(&ref->References);
+}
+
+void *nvkms_dec_ref(struct nvkms_ref_ptr *opaque)
+{
+    NVX_NVKMS_REF *ref = (NVX_NVKMS_REF *)opaque;
+    PVOID ptr;
+    if (!ref) return NULL;
+    ptr = ref->Pointer;
+    if (InterlockedDecrement(&ref->References) == 0)
+        nvx_nvkms_free(ref);
+    return ptr;
+}
+
+void nvkms_free_ref_ptr(struct nvkms_ref_ptr *opaque)
+{
+    NVX_NVKMS_REF *ref = (NVX_NVKMS_REF *)opaque;
+    if (ref) {
+        ref->Pointer = NULL;
+        (void)nvkms_dec_ref(opaque);
+    }
+}
+
+static VOID NTAPI nvx_nvkms_timer_worker(PVOID context)
+{
+    NVX_NVKMS_TIMER *timer = context;
+    PVOID data = timer->Data;
+    NvBool freeAfterCallback;
+
+    nvx_nvkms_lock_enter();
+    if (!timer->Cancelled) {
+        if (timer->IsRef) {
+            data = nvkms_dec_ref((struct nvkms_ref_ptr *)timer->Data);
+            if (!data) timer->Cancelled = NV_TRUE;
+        }
+        if (!timer->Cancelled && timer->Proc)
+            timer->Proc(data, timer->DataU32);
+    }
+    freeAfterCallback = timer->IsRef || timer->Cancelled;
+    InterlockedExchange(&timer->Complete, freeAfterCallback ? 2 : 1);
+    KeSetEvent(&timer->Done, IO_NO_INCREMENT, FALSE);
+    nvx_nvkms_lock_leave();
+
+    if (freeAfterCallback) {
+        nvx_nvkms_free(timer);
+    }
+}
+
+static VOID NTAPI nvx_nvkms_timer_dpc(PVOID dpc, PVOID context,
+                                      PVOID arg1, PVOID arg2)
+{
+    NVX_NVKMS_TIMER *timer = context;
+    (void)dpc; (void)arg1; (void)arg2;
+    if (!timer)
+        return;
+    if (timer->Cancelled) {
+        InterlockedExchange(&timer->Complete, 2);
+        KeSetEvent(&timer->Done, IO_NO_INCREMENT, FALSE);
+        nvx_nvkms_free(timer);
+        return;
+    }
+    if (InterlockedCompareExchange(&timer->Queued, 1, 0) != 0)
+        return;
+    timer->Work.List.Flink = &timer->Work.List;
+    timer->Work.List.Blink = &timer->Work.List;
+    timer->Work.WorkerRoutine = nvx_nvkms_timer_worker;
+    timer->Work.Parameter = timer;
+    ExQueueWorkItem(&timer->Work, NVX_NVKMS_DELAYED_WORK_QUEUE);
+}
+
+static NVX_NVKMS_TIMER *nvx_nvkms_timer_create(nvkms_timer_proc_t *proc,
+        void *data, NvU32 dataU32, NvBool isRef, NvU64 usec)
+{
+    NVX_NVKMS_TIMER *timer;
+    LARGE_INTEGER due;
+    timer = nvx_nvkms_alloc(sizeof(*timer), NV_TRUE);
+    if (!timer) return NULL;
+    timer->Proc = proc;
+    timer->Data = data;
+    timer->DataU32 = dataU32;
+    timer->IsRef = isRef;
+    KeInitializeEvent(&timer->Done, NotificationEvent, FALSE);
+    KeInitializeTimerEx(&timer->Timer, NotificationTimer);
+    KeInitializeDpc(&timer->Dpc, nvx_nvkms_timer_dpc, timer);
+    due.QuadPart = -(LONGLONG)(usec ? usec * 10U : 1U);
+    (void)KeSetTimer(&timer->Timer, due, &timer->Dpc);
+    return timer;
+}
+
+nvkms_timer_handle_t *nvkms_alloc_timer(nvkms_timer_proc_t *proc,
+        void *data, NvU32 dataU32, NvU64 usec)
+{
+    if (!proc) return NULL;
+    return (nvkms_timer_handle_t *)nvx_nvkms_timer_create(
+        proc, data, dataU32, NV_FALSE, usec);
+}
+
+NvBool nvkms_alloc_timer_with_ref_ptr(nvkms_timer_proc_t *proc,
+        struct nvkms_ref_ptr *ref, NvU32 dataU32, NvU64 usec)
+{
+    NVX_NVKMS_TIMER *timer;
+    if (!proc || !ref) return NV_FALSE;
+    nvkms_inc_ref(ref);
+    timer = nvx_nvkms_timer_create(proc, ref, dataU32, NV_TRUE, usec);
+    if (!timer) {
+        (void)nvkms_dec_ref(ref);
+        return NV_FALSE;
+    }
+    return NV_TRUE;
+}
+
+void nvkms_free_timer(nvkms_timer_handle_t *opaque)
+{
+    NVX_NVKMS_TIMER *timer = (NVX_NVKMS_TIMER *)opaque;
+    LONG complete;
+    if (!timer) return;
+    complete = InterlockedCompareExchange(&timer->Complete, 2, 1);
+    if (complete == 1) {
+        nvx_nvkms_free(timer);
+        return;
+    }
+    if (complete == 2)
+        return;
+    InterlockedExchange(&timer->Cancelled, 1);
+    if (KeCancelTimer(&timer->Timer) &&
+        InterlockedCompareExchange(&timer->Queued, 1, 0) == 0) {
+        if (InterlockedCompareExchange(&timer->Complete, 2, 0) == 0) {
+            KeSetEvent(&timer->Done, IO_NO_INCREMENT, FALSE);
+            nvx_nvkms_free(timer);
+        }
+    }
+}
+
+NvBool nvkms_syncpt_op(enum NvKmsSyncPtOp op, NvKmsSyncPtOpParams *params)
+{
+    (void)op; (void)params;
+    /* These operations are Tegra nvhost syncpoints, not dGPU RM objects. */
+    return NV_FALSE;
+}
+
+void nvkms_event_queue_changed(nvkms_per_open_handle_t *open, NvBool available)
+{
+    (void)open; (void)available;
+}
+
+void *nvkms_get_per_open_data(int fd) { (void)fd; return NULL; }
+NvBool nvkms_fd_is_nvidia_chardev(int fd) { (void)fd; return NV_FALSE; }
+
+NvU32 nvkms_enumerate_gpus(nv_gpu_info_t *info)
+{
+#if defined(NVX_OPENRM_FULL_RM)
+    PNVX_DEVICE_EXTENSION owner =
+        (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
+    NvU32 id;
+    if (!owner || !info || owner->IsSecondaryDisplay)
+        return 0;
+    /* nvkms_enumerate_gpus() returns RM's stable gpu_id, while
+     * NvKmsAllocDeviceRequest.deviceId is the RM device instance. */
+    id = nvx_openrm_get_gpu_id(owner);
+    if (id == 0xffffffffU)
+        return 0;
+    RtlZeroMemory(info, sizeof(*info));
+    info->gpu_id = id;
+    info->pci_info.domain = 0;
+    info->pci_info.bus = (NvU8)owner->PciBusNumber;
+    info->pci_info.slot = (NvU8)(owner->PciSlot & 0x1fU);
+    info->pci_info.function = (NvU8)((owner->PciSlot >> 5) & 7U);
+    info->os_device_ptr = owner;
+    return 1;
+#else
+    (void)info;
+    return 0;
+#endif
+}
+
+NvBool nvkms_open_gpu(NvU32 gpuId)
+{
+#if defined(NVX_OPENRM_FULL_RM)
+    PNVX_DEVICE_EXTENSION owner =
+        (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
+    return owner && !owner->IsSecondaryDisplay &&
+           nvx_openrm_get_gpu_id(owner) == gpuId;
+#else
+    (void)gpuId;
+    return NV_FALSE;
+#endif
+}
+
+void nvkms_close_gpu(NvU32 gpuId) { (void)gpuId; }
+NvBool nvkms_allow_write_combining(void) { return NV_FALSE; }
+
+struct nvkms_per_open *nvkms_open_from_kapi(struct NvKmsKapiDevice *device)
+{
+    (void)device;
+    return NULL;
+}
+
+void nvkms_close_from_kapi(struct nvkms_per_open *open) { (void)open; }
+
+NvBool nvkms_ioctl_from_kapi(struct nvkms_per_open *open, NvU32 cmd,
+                             void *params, const size_t size)
+{
+    (void)open; (void)cmd; (void)params; (void)size;
+    return NV_FALSE;
+}
+
+nvkms_sema_handle_t *nvkms_sema_alloc(void)
+{
+    NVX_NVKMS_SEMA *sema = nvx_nvkms_alloc(sizeof(*sema), NV_TRUE);
+    if (sema) KeInitializeSemaphore(&sema->Semaphore, 1, MAXLONG);
+    return (nvkms_sema_handle_t *)sema;
+}
+
+void nvkms_sema_free(nvkms_sema_handle_t *opaque)
+{
+    nvx_nvkms_free(opaque);
+}
+
+void nvkms_sema_down(nvkms_sema_handle_t *opaque)
+{
+    NVX_NVKMS_SEMA *sema = (NVX_NVKMS_SEMA *)opaque;
+    if (sema)
+        (void)KeWaitForSingleObject(&sema->Semaphore, Executive, KernelMode,
+                                    FALSE, NULL);
+}
+
+void nvkms_sema_up(nvkms_sema_handle_t *opaque)
+{
+    NVX_NVKMS_SEMA *sema = (NVX_NVKMS_SEMA *)opaque;
+    if (sema) KeReleaseSemaphore(&sema->Semaphore, IO_NO_INCREMENT, 1, FALSE);
+}
+
+struct nvkms_backlight_device *nvkms_register_backlight(
+    NvU32 gpu, NvU32 display, void *priv, NvU32 brightness)
+{
+    (void)gpu; (void)display; (void)priv; (void)brightness;
+    return NULL;
+}
+
+void nvkms_unregister_backlight(struct nvkms_backlight_device *device)
+{
+    (void)device;
+}
+
+/* NVKMS is linked into the miniport and uses its kernel-client API directly.
+ * This mirrors the Linux modeset module's internal client: open once per
+ * adapter, allocate the RM-backed display device, then issue ioctl requests
+ * against kernel addresses (so copyin/copyout are not involved). */
+#if defined(NVX_OPENRM_FULL_RM)
+static LONG g_NvxNvkmsModuleLoaded;
+static LONG g_NvxNvkmsAdapterCount;
+
+static void nvx_nvkms_unload_if_unused(void)
+{
+    if (g_NvxNvkmsAdapterCount == 0 && g_NvxNvkmsModuleLoaded) {
+        nvKmsModuleUnload();
+        g_NvxNvkmsModuleLoaded = 0;
+    }
+}
+
+BOOLEAN nvx_nvkms_attach(PNVX_DEVICE_EXTENSION owner)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsAllocDeviceParams *params;
+    NvU32 deviceInstance, i, numDisps;
+
+    if (!owner || owner->IsSecondaryDisplay ||
+        !nvx_openrm_get_rmapi(owner))
+        return FALSE;
+    if (owner->NvkmsModuleLoaded)
+        return TRUE;
+    if (!nvx_nvkms_lock_initialize())
+        return FALSE;
+
+    nvx_nvkms_lock_enter();
+    if (!g_NvxNvkmsModuleLoaded) {
+        if (!nvKmsModuleLoad()) {
+            nvx_nvkms_lock_leave();
+            LogStr("NVX [NVKMS]: upstream module load failed.\n");
+            return FALSE;
+        }
+        g_NvxNvkmsModuleLoaded = 1;
+    }
+
+    deviceInstance = nvx_openrm_get_gpu_device_instance(owner);
+    if (deviceInstance == 0xffffffffU) {
+        nvx_nvkms_unload_if_unused();
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: OpenRM returned no device instance.\n");
+        return FALSE;
+    }
+
+    open = (nvkms_per_open_handle_t *)nvKmsOpen(
+        0, NVKMS_CLIENT_KERNEL_SPACE, NULL);
+    if (!open) {
+        nvx_nvkms_unload_if_unused();
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: kernel client open failed.\n");
+        return FALSE;
+    }
+
+    params = nvx_nvkms_alloc(sizeof(*params), NV_TRUE);
+    if (!params) {
+        nvKmsClose(open);
+        nvx_nvkms_unload_if_unused();
+        nvx_nvkms_lock_leave();
+        return FALSE;
+    }
+    nvkms_strncpy(params->request.versionString, NV_VERSION_STRING,
+                  sizeof(params->request.versionString));
+    params->request.deviceId = deviceInstance;
+    params->request.sliMosaic = NV_FALSE;
+    params->request.no3d = NV_FALSE;
+    params->request.enableConsoleHotplugHandling = NV_TRUE;
+
+    if (!nvKmsIoctl(open, NVKMS_IOCTL_ALLOC_DEVICE,
+                    (NvU64)(ULONG_PTR)params, sizeof(*params)) ||
+        params->reply.status != NVKMS_ALLOC_DEVICE_STATUS_SUCCESS) {
+        nvKmsClose(open);
+        nvx_nvkms_unload_if_unused();
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: upstream device allocation failed status=");
+        LogHex(params->reply.status);
+        LogStr("\n");
+        nvx_nvkms_free(params);
+        return FALSE;
+    }
+
+    owner->NvkmsPerOpen = open;
+    owner->NvkmsDeviceHandle = params->reply.deviceHandle;
+    numDisps = params->reply.numDisps;
+    if (numDisps > sizeof(owner->NvkmsDispHandles) /
+                   sizeof(owner->NvkmsDispHandles[0]))
+        numDisps = sizeof(owner->NvkmsDispHandles) /
+                   sizeof(owner->NvkmsDispHandles[0]);
+    owner->NvkmsNumDisps = numDisps;
+    owner->NvkmsDpyIds[0] = 0;
+    owner->NvkmsDpyIds[1] = 0;
+    for (i = 0; i < numDisps; ++i) {
+        struct NvKmsQueryDispParams *query;
+        NVDpyId dpyId;
+        owner->NvkmsDispHandles[i] = params->reply.dispHandles[i];
+        query = nvx_nvkms_alloc(sizeof(*query), NV_TRUE);
+        if (!query)
+            continue;
+        query->request.deviceHandle = params->reply.deviceHandle;
+        query->request.dispHandle = params->reply.dispHandles[i];
+        if (nvKmsIoctl(open, NVKMS_IOCTL_QUERY_DISP,
+                       (NvU64)(ULONG_PTR)query, sizeof(*query))) {
+            LogStr("NVX [NVKMS]: upstream disp=");LogHex(i);
+            LogStr(" connectors=");LogHex(query->reply.numConnectors);
+            FOR_ALL_DPY_IDS(dpyId, query->reply.validDpys) {
+                struct NvKmsQueryDpyDynamicDataParams *dynamic;
+                dynamic = nvx_nvkms_alloc(sizeof(*dynamic), NV_TRUE);
+                if (!dynamic)
+                    break;
+                dynamic->request.deviceHandle = params->reply.deviceHandle;
+                dynamic->request.dispHandle = params->reply.dispHandles[i];
+                dynamic->request.dpyId = dpyId;
+                if (nvKmsIoctl(open, NVKMS_IOCTL_QUERY_DPY_DYNAMIC_DATA,
+                               (NvU64)(ULONG_PTR)dynamic,
+                               sizeof(*dynamic)) && dynamic->reply.connected) {
+                    NvU32 slot;
+                    for (slot = 0; slot < 2; ++slot) {
+                        if (!owner->NvkmsDpyIds[slot]) {
+                            owner->NvkmsDpyIds[slot] =
+                                nvDpyIdToNvU32(dpyId);
+                            LogStr(" connected dpy=");
+                            LogHex(owner->NvkmsDpyIds[slot]);
+                            LogStr(" slot=");LogHex(slot);
+                            LogStr("\n");
+                            break;
+                        }
+                    }
+                    if (slot == 2) {
+                        nvx_nvkms_free(dynamic);
+                        break;
+                    }
+                }
+                nvx_nvkms_free(dynamic);
+            }
+            LogStr("\n");
+        } else {
+            LogStr("NVX [NVKMS]: upstream QUERY_DISP failed index=");
+            LogHex(i);LogStr("\n");
+        }
+        nvx_nvkms_free(query);
+    }
+    nvx_nvkms_free(params);
+    owner->NvkmsModuleLoaded = TRUE;
+    owner->NvkmsDeviceAllocated = TRUE;
+    InterlockedIncrement(&g_NvxNvkmsAdapterCount);
+    nvx_nvkms_lock_leave();
+
+    LogStr("NVX [NVKMS]: upstream device allocated instance=");
+    LogHex(deviceInstance);
+    LogStr(" handle=");LogHex(owner->NvkmsDeviceHandle);
+    LogStr("\n");
+    return TRUE;
+}
+
+/* Resolve the miniport's requested resolution against NVKMS's own modepool.
+ * NVKMS's EDID parser is authoritative for timing identity: locally decoded
+ * EDID/CTA timings may be equivalent at the resolution level yet fail its
+ * exact EDID timing match during modeset validation. */
+static BOOLEAN nvx_nvkms_resolve_mode(nvkms_per_open_handle_t *open,
+                                      NvKmsDeviceHandle deviceHandle,
+                                      NvKmsDispHandle dispHandle,
+                                      NVDpyId dpyId,
+                                      const NVX_DISPLAY_TIMING *requested,
+                                      NvU32 width, NvU32 height,
+                                      struct NvKmsMode *resolved)
+{
+    NvU32 modeIndex;
+    NvU32 requestedRefresh;
+    NvU32 bestRefreshDelta = MAXULONG;
+    NvU32 bestSource = 0;
+    NvBool found = NV_FALSE;
+
+    if (!open || !requested || !resolved || nvDpyIdToNvU32(dpyId) == 0 || !width || !height)
+        return FALSE;
+
+    requestedRefresh = requested->refreshMilliHz;
+
+    /* Follow NVKMS's modepool enumeration contract. The KAPI uses the same
+       NO_RRX1K_CHECK override because client refresh fields can be rounded. */
+    for (modeIndex = 0; ; ++modeIndex) {
+        struct NvKmsValidateModeIndexParams params;
+        NvU32 refresh;
+        NvU32 refreshDelta;
+        NvModeTimings *mode;
+
+        RtlZeroMemory(&params, sizeof(params));
+        params.request.deviceHandle = deviceHandle;
+        params.request.dispHandle = dispHandle;
+        params.request.dpyId = dpyId;
+        params.request.modeValidation.overrides =
+            NVKMS_MODE_VALIDATION_NO_RRX1K_CHECK;
+        params.request.modeIndex = modeIndex;
+        if (!nvKmsIoctl(open, NVKMS_IOCTL_VALIDATE_MODE_INDEX,
+                        (NvU64)(ULONG_PTR)&params, sizeof(params)))
+            return FALSE;
+        if (params.reply.end)
+            break;
+
+        mode = &params.reply.mode.timings;
+        if (!params.reply.valid || mode->hVisible != width ||
+            mode->vVisible != height)
+            continue;
+
+        refresh = mode->RRx1k;
+        refreshDelta = (refresh >= requestedRefresh) ?
+                       (refresh - requestedRefresh) :
+                       (requestedRefresh - refresh);
+        if (found && refreshDelta >= bestRefreshDelta)
+            continue;
+
+        *resolved = params.reply.mode;
+        bestRefreshDelta = refreshDelta;
+        bestSource = params.reply.source;
+        found = NV_TRUE;
+        if (modeIndex == MAXULONG)
+            break;
+    }
+
+    if (found) {
+        LogStr("NVX [NVKMS]: selected upstream modepool timing ");
+        LogHex(resolved->timings.hVisible);LogStr("x");
+        LogHex(resolved->timings.vVisible);
+        LogStr(" refreshMilliHz=");LogHex(resolved->timings.RRx1k);
+        LogStr(" clockHz=");LogHex(resolved->timings.pixelClockHz);
+        LogStr(" source=");LogHex(bestSource);LogStr("\n");
+    }
+    return found;
+}
+
+BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
+                           NvU32 head, const NVX_DISPLAY_TIMING *timing,
+                           NvU32 width, NvU32 height, NvU32 pitch,
+                           NvU64 framebufferAddress)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsRegisterSurfaceParams surface;
+    struct NvKmsSetModeParams *setMode;
+    NvU32 rmClient, rmMemory, slot, dispIndex;
+    NvU64 allocationBytes, requiredBytes;
+    NvKmsSurfaceHandle surfaceHandle;
+    NvKmsDeviceHandle deviceHandle;
+    NvBool ioctlOk;
+    struct NvKmsMode resolvedMode;
+
+    (void)framebufferAddress;
+    if (!owner || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated ||
+        !timing || !width || !height || !pitch || displayIndex >= 2 ||
+        head >= NVKMS_MAX_HEADS_PER_DISP || !owner->NvkmsDpyIds[displayIndex] ||
+        !owner->NvkmsNumDisps || pitch < width * 4U)
+        return FALSE;
+
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    if (!open)
+        return FALSE;
+    dispIndex = 0;
+    deviceHandle = owner->NvkmsDeviceHandle;
+    slot = displayIndex;
+    requiredBytes = (NvU64)pitch * height;
+    if (requiredBytes / height != pitch)
+        return FALSE;
+
+    nvx_nvkms_lock_enter();
+    if (!nvx_nvkms_resolve_mode(open, deviceHandle,
+                                owner->NvkmsDispHandles[dispIndex],
+                                nvNvU32ToDpyId(owner->NvkmsDpyIds[displayIndex]),
+                                timing, width, height, &resolvedMode)) {
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: no valid upstream modepool timing for ");
+        LogHex(width);LogStr("x");LogHex(height);LogStr(" dpy=");
+        LogHex(owner->NvkmsDpyIds[displayIndex]);LogStr("\n");
+        return FALSE;
+    }
+    if (!nvx_openrm_get_scanout_surface(owner, slot, requiredBytes,
+                                        &rmClient, &rmMemory,
+                                        &allocationBytes)) {
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: RM scanout surface allocation failed bytes=");
+        LogHex(requiredBytes);LogStr("\n");
+        return FALSE;
+    }
+
+    if (owner->NvkmsSurfaceHandles[slot]) {
+        struct NvKmsUnregisterSurfaceParams unregister;
+        RtlZeroMemory(&unregister, sizeof(unregister));
+        unregister.request.deviceHandle = deviceHandle;
+        unregister.request.surfaceHandle = owner->NvkmsSurfaceHandles[slot];
+        (void)nvKmsIoctl(open, NVKMS_IOCTL_UNREGISTER_SURFACE,
+                         (NvU64)(ULONG_PTR)&unregister, sizeof(unregister));
+        owner->NvkmsSurfaceHandles[slot] = 0;
+    }
+
+    RtlZeroMemory(&surface, sizeof(surface));
+    surface.request.deviceHandle = deviceHandle;
+    surface.request.useFd = NV_FALSE;
+    surface.request.rmClient = rmClient;
+    surface.request.planes[0].u.rmObject = rmMemory;
+    surface.request.planes[0].offset = 0;
+    surface.request.planes[0].pitch = pitch;
+    surface.request.planes[0].rmObjectSizeInBytes = allocationBytes;
+    surface.request.widthInPixels = width;
+    surface.request.heightInPixels = height;
+    surface.request.layout = NvKmsSurfaceMemoryLayoutPitch;
+    surface.request.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
+    surface.request.noDisplayCaching = NV_TRUE;
+    /* Display flips require an ISO scanout surface; NVKMS rejects NISO here. */
+    surface.request.isoType = NVKMS_MEMORY_ISO;
+    LogStr("NVX [NVKMS]: register-surface begin rmClient=");
+    LogHex(rmClient);LogStr(" rmMemory=");LogHex(rmMemory);
+    LogStr(" size=");LogHex(allocationBytes);
+    LogStr(" pitch=");LogHex(pitch);LogStr(" dimensions=");
+    LogHex(width);LogStr("x");LogHex(height);LogStr(" iso=");
+    LogHex(surface.request.isoType);LogStr("\n");
+    InterlockedExchange(&g_NvxNvkmsSurfaceRegistration, 1);
+    ioctlOk = nvKmsIoctl(open, NVKMS_IOCTL_REGISTER_SURFACE,
+                         (NvU64)(ULONG_PTR)&surface, sizeof(surface));
+    InterlockedExchange(&g_NvxNvkmsSurfaceRegistration, 0);
+    LogStr("NVX [NVKMS]: register-surface returned ioctl=");
+    LogHex(ioctlOk);LogStr(" handle=");
+    LogHex(surface.reply.surfaceHandle);LogStr("\n");
+    if (!ioctlOk || !surface.reply.surfaceHandle) {
+        nvx_nvkms_lock_leave();
+        LogStr("NVX [NVKMS]: surface registration failed ioctl=");
+        LogHex(ioctlOk);LogStr(" bytes=");LogHex(allocationBytes);
+        LogStr("\n");
+        return FALSE;
+    }
+    surfaceHandle = surface.reply.surfaceHandle;
+    owner->NvkmsSurfaceHandles[slot] = surfaceHandle;
+
+    if (head == 0) {
+        struct NvKmsGrabOwnershipParams ownership;
+        NvBool ownershipOk;
+        RtlZeroMemory(&ownership, sizeof(ownership));
+        ownership.request.deviceHandle = deviceHandle;
+        LogStr("NVX [NVKMS]: grab-ownership begin device=");
+        LogHex(deviceHandle);LogStr("\n");
+        ownershipOk = nvKmsIoctl(open, NVKMS_IOCTL_GRAB_OWNERSHIP,
+                                 (NvU64)(ULONG_PTR)&ownership,
+                                 sizeof(ownership));
+        if (!ownershipOk) {
+            nvx_nvkms_lock_leave();
+            LogStr("NVX [NVKMS]: could not acquire modeset ownership.\n");
+            return FALSE;
+        }
+        LogStr("NVX [NVKMS]: grab-ownership returned ioctl=");
+        LogHex(ownershipOk);LogStr("\n");
+    }
+
+    setMode = nvx_nvkms_alloc(sizeof(*setMode), NV_TRUE);
+    if (!setMode) {
+        nvx_nvkms_lock_leave();
+        return FALSE;
+    }
+    setMode->request.deviceHandle = deviceHandle;
+    setMode->request.commit = NV_TRUE;
+    setMode->request.requestedDispsBitMask = 1U << dispIndex;
+    setMode->request.disp[dispIndex].requestedHeadsBitMask = 1U << head;
+    /* Present the registered RM surface directly. The optional NVKMS
+       head-surface composition pipeline is not part of this miniport path. */
+    setMode->request.allowHeadSurfaceInNvKms = NV_FALSE;
+    {
+        struct NvKmsSetModeOneHeadRequest *headRequest =
+            &setMode->request.disp[dispIndex].head[head];
+        NVDpyId dpyId = nvNvU32ToDpyId(owner->NvkmsDpyIds[displayIndex]);
+        headRequest->dpyIdList = nvAddDpyIdToEmptyDpyIdList(dpyId);
+        headRequest->mode = resolvedMode;
+        headRequest->viewPortSizeIn.width = width;
+        headRequest->viewPortSizeIn.height = height;
+        headRequest->flip.layer[0].surface.handle[0] = surfaceHandle;
+        headRequest->flip.layer[0].surface.specified = NV_TRUE;
+        headRequest->flip.layer[0].sizeIn.val.width = width;
+        headRequest->flip.layer[0].sizeIn.val.height = height;
+        headRequest->flip.layer[0].sizeIn.specified = NV_TRUE;
+        headRequest->flip.layer[0].sizeOut.val.width = width;
+        headRequest->flip.layer[0].sizeOut.val.height = height;
+        headRequest->flip.layer[0].sizeOut.specified = NV_TRUE;
+        /* Match the upstream NVKMS KAPI's clean surface-flip request. */
+        headRequest->flip.layer[0].completionNotifier.specified = NV_TRUE;
+        headRequest->flip.layer[0].syncObjects.specified = NV_TRUE;
+    }
+
+    LogStr("NVX [NVKMS]: set-mode begin head=");LogHex(head);
+    LogStr(" dpy=");LogHex(owner->NvkmsDpyIds[displayIndex]);
+    LogStr(" resolution=");LogHex(width);LogStr("x");LogHex(height);
+    LogStr("\n");
+    ioctlOk = nvKmsIoctl(open, NVKMS_IOCTL_SET_MODE,
+                         (NvU64)(ULONG_PTR)setMode, sizeof(*setMode));
+    nvx_nvkms_lock_leave();
+    LogStr("NVX [NVKMS]: set-mode ioctl=");LogHex(ioctlOk);
+    LogStr(" top=");LogHex(setMode->reply.status);
+    LogStr(" disp=");LogHex(setMode->reply.disp[dispIndex].status);
+    LogStr(" head=");
+    LogHex(setMode->reply.disp[dispIndex].head[head].status);
+    LogStr(" dpy=");LogHex(owner->NvkmsDpyIds[displayIndex]);
+    LogStr(" mode=");LogHex(width);LogStr("x");LogHex(height);
+    LogStr("\n");
+    {
+        NvBool success = ioctlOk &&
+        setMode->reply.status == NVKMS_SET_MODE_STATUS_SUCCESS &&
+        setMode->reply.disp[dispIndex].status ==
+            NVKMS_SET_MODE_ONE_DISP_STATUS_SUCCESS &&
+        setMode->reply.disp[dispIndex].head[head].status ==
+            NVKMS_SET_MODE_ONE_HEAD_STATUS_SUCCESS;
+        nvx_nvkms_free(setMode);
+        return success;
+    }
+}
+
+void nvx_nvkms_detach(PNVX_DEVICE_EXTENSION owner)
+{
+    nvkms_per_open_handle_t *open;
+    LONG adapters;
+
+    if (!owner || !owner->NvkmsModuleLoaded)
+        return;
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    nvx_nvkms_lock_enter();
+    if (owner->NvkmsDeviceAllocated && open) {
+        struct NvKmsFreeDeviceParams params;
+        RtlZeroMemory(&params, sizeof(params));
+        params.request.deviceHandle = owner->NvkmsDeviceHandle;
+        (void)nvKmsIoctl(open, NVKMS_IOCTL_FREE_DEVICE,
+                         (NvU64)(ULONG_PTR)&params, sizeof(params));
+    }
+    if (open)
+        nvKmsClose(open);
+    owner->NvkmsPerOpen = NULL;
+    owner->NvkmsDeviceHandle = 0;
+    owner->NvkmsDeviceAllocated = FALSE;
+    owner->NvkmsModuleLoaded = FALSE;
+    adapters = InterlockedDecrement(&g_NvxNvkmsAdapterCount);
+    if (adapters == 0)
+        nvx_nvkms_unload_if_unused();
+    nvx_nvkms_lock_leave();
+}
+#endif

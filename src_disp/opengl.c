@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * OpenGL Pipeline: DDI pixel format negotiation and swap buffer synchronization.
  */
@@ -39,7 +39,8 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
             requested==NVX_ESCAPE_3D_UPLOAD_SPANS ||
             requested==NVX_ESCAPE_3D_CLIENT_OPEN ||
             requested==NVX_ESCAPE_3D_CLIENT_CLOSE ||
-            requested==NVX_ESCAPE_3D_CHANNEL_LEASE;
+            requested==NVX_ESCAPE_3D_CHANNEL_LEASE ||
+            requested==NVX_ESCAPE_OPENRM_RMAPI;
         return returned;
     }
     if(iEsc==OPENGL_GETINFO) {
@@ -156,6 +157,24 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
         if(cjIn!=sizeof(NVX_3D_MAP_BUFFER)||!pvIn||
            cjOut<sizeof(NVX_3D_MAP_BUFFER)||!pvOut) return 0;
         code=IOCTL_NVX_3D_MAP_BUFFER;break;
+    case NVX_ESCAPE_OPENRM_RMAPI: {
+        NVX_OPENRM_RMAPI_REQUEST request;
+        if(cjIn!=sizeof(request)||cjOut<sizeof(request)||!pvIn||!pvOut)
+            return 0;
+        memcpy(&request,pvIn,sizeof(request));
+        if(request.Size!=sizeof(request)||request.Reserved||
+           request.ApiBytes>sizeof(request.Api)||
+           (request.Operation!=NVX_OPENRM_RMAPI_ALLOC&&
+            request.Operation!=NVX_OPENRM_RMAPI_FREE&&
+            request.Operation!=NVX_OPENRM_RMAPI_CONTROL&&
+            request.Operation!=NVX_OPENRM_RMAPI_MAP_MEMORY&&
+            request.Operation!=NVX_OPENRM_RMAPI_UNMAP_MEMORY&&
+            request.Operation!=NVX_OPENRM_RMAPI_DUP_OBJECT&&
+            request.Operation!=NVX_OPENRM_RMAPI_SHARE&&
+            request.Operation!=NVX_OPENRM_RMAPI_ALLOC_WITH_ACCESS))
+            return 0;
+        code=IOCTL_NVX_OPENRM_RMAPI;break;
+    }
     default:
         return 0;
     }

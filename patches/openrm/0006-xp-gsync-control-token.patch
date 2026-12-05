@@ -1,0 +1,9 @@
+--- a/src/nvidia/src/kernel/gpu/external_device/arch/kepler/kern_gsync_p2060.c
++++ b/src/nvidia/src/kernel/gpu/external_device/arch/kepler/kern_gsync_p2060.c
+@@ -33,2 +33,6 @@
+ #include "kernel/gpu/i2c/i2c_api.h"
++#if defined(NVX_OPENRM_OS_XP)
++/* mingw ctype's _CONTROL collides with NVIDIA's DRF field token. */
++#undef _CONTROL
++#endif
+ /*

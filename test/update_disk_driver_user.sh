@@ -39,6 +39,16 @@ case "$NVX_RUN_3DMARK" in
     0|1) ;;
     *) echo "NVX_RUN_3DMARK must be 0 or 1" >&2; exit 1 ;;
 esac
+NVX_DEFER_ACCEL_TESTS="${NVX_DEFER_ACCEL_TESTS:-0}"
+case "$NVX_DEFER_ACCEL_TESTS" in
+    0|1) ;;
+    *) echo "NVX_DEFER_ACCEL_TESTS must be 0 or 1" >&2; exit 1 ;;
+esac
+NVX_GDI_CAPTURE="${NVX_GDI_CAPTURE:-0}"
+case "$NVX_GDI_CAPTURE" in
+    0|1) ;;
+    *) echo "NVX_GDI_CAPTURE must be 0 or 1" >&2; exit 1 ;;
+esac
 
 for tool in guestmount guestunmount mountpoint qemu-img; do
     command -v "$tool" >/dev/null || { echo "Missing $tool; see ROOTLESS_TESTING.md." >&2; exit 1; }
@@ -58,7 +68,7 @@ for file in "$NVX_PACKAGE/nvxmp.sys" "$NVX_PACKAGE/nvxdisp.dll"; do
 done
 if [ "$NVX_FULL_PACKAGE" = "1" ]; then
     for file in \
-        nvx.inf gsp_ga104.bin nvxmesa.dll nvxogl64.dll nvxogl32.dll \
+        nvx.inf gsp_ga10x.bin gsp_tu10x.bin nvxmesa.dll nvxogl64.dll nvxogl32.dll \
         d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
         [ -f "$NVX_PACKAGE/$file" ] || {
             echo "Full install bundle is incomplete: missing $NVX_PACKAGE/$file" >&2
@@ -66,16 +76,18 @@ if [ "$NVX_FULL_PACKAGE" = "1" ]; then
         }
     done
     if [ "$NVX_D3D9_BACKEND" = "nine" ]; then
-        [ -f "$NVX_PACKAGE/x86/d3d9.dll" ] || {
-            echo "Gallium Nine x86 D3D9 DLL is missing: $NVX_PACKAGE/x86/d3d9.dll" >&2
-            exit 1
-        }
+        for file in d3d9.dll mesa99.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
+            [ -f "$NVX_PACKAGE/x86/$file" ] || {
+                echo "Wine9x/Mesa9x x86 runtime file is missing: $NVX_PACKAGE/x86/$file" >&2
+                exit 1
+            }
+        done
         file "$NVX_PACKAGE/x86/d3d9.dll" | grep -q 'PE32 executable.*Intel 80386' || {
-            echo "Gallium Nine D3D9 must be an x86 PE DLL." >&2
+            echo "Wine9x D3D9 switcher must be an x86 PE DLL." >&2
             exit 1
         }
     else
-        for file in d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
+        for file in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
             [ -f "$NVX_WINE_X86_DIR/$file" ] || {
                 echo "Full install bundle is incomplete: missing $NVX_WINE_X86_DIR/$file" >&2
                 exit 1
@@ -138,22 +150,33 @@ fi
 if [ -f "$NVX_ROOT/test/3d_tests/wglgears32.exe" ]; then
     NVX_AUDIT_ARGS+=(--package "$NVX_ROOT/test/3d_tests/wglgears32.exe")
 fi
+# The full directory also holds the separate native XP x86 miniport.
+# This disk is XP x64; the native x86 binary is not part of this install.
+NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/nvxmp32.sys")
+# This is an XP x64 install. Its full directory also contains the separate
+# native XP x86 miniport, which must not be checked against XP x64 exports.
+NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/nvxmp32.sys")
 # Resolve imports for the x86 backend that will actually be installed.
 if [ "$NVX_D3D9_BACKEND" = "wined3d" ]; then
-    for nvx_dll in d3d9 d3d8 ddraw wined3d libwine; do
+    for nvx_dll in d3d9 d3d8 ddraw wined3d wined8 wined9 winedd; do
         if [ -f "$NVX_WINE_X86_DIR/$nvx_dll.dll" ]; then
             NVX_AUDIT_ARGS+=(--package "$NVX_WINE_X86_DIR/$nvx_dll.dll")
         fi
     done
 else
-    NVX_AUDIT_ARGS+=(--package "$NVX_PACKAGE/x86/d3d9.dll")
+    for nvx_dll in d3d9 mesa99 d3d8 ddraw wined3d wined8 wined9 winedd; do
+        NVX_AUDIT_ARGS+=(--package "$NVX_PACKAGE/x86/$nvx_dll.dll")
+    done
 fi
 python3 "$NVX_ROOT/test/audit_xp_imports.py" "${NVX_AUDIT_ARGS[@]}"
 
 cp -v "$NVX_PACKAGE/nvxmp.sys" "$NVX_DRIVERS/nvxmp.sys"
 cp -v "$NVX_PACKAGE/nvxdisp.dll" "$NVX_SYSTEM32/nvxdisp.dll"
-if [ -f "$NVX_PACKAGE/gsp_ga104.bin" ]; then
-    cp -v "$NVX_PACKAGE/gsp_ga104.bin" "$NVX_DRIVERS/gsp_ga104.bin"
+if [ -f "$NVX_PACKAGE/gsp_ga10x.bin" ]; then
+    cp -v "$NVX_PACKAGE/gsp_ga10x.bin" "$NVX_DRIVERS/gsp_ga10x.bin"
+fi
+if [ -f "$NVX_PACKAGE/gsp_tu10x.bin" ]; then
+    cp -v "$NVX_PACKAGE/gsp_tu10x.bin" "$NVX_DRIVERS/gsp_tu10x.bin"
 fi
 if [ -f "$NVX_PACKAGE/nvx.inf" ]; then
     cp -v "$NVX_PACKAGE/nvx.inf" "$NVX_MOUNT/WINDOWS/inf/nvx.inf"
@@ -310,10 +333,12 @@ fi
 
 # Deploy the selected x86 D3D9 backend for SysWOW64 and the test directory.
 if [ "$NVX_D3D9_BACKEND" = "nine" ]; then
-    echo "[TEST-PACKAGE] x86 D3D9 backend: Gallium Nine"
+    echo "[TEST-PACKAGE] x86 D3D9 backend: Wine9x switcher -> Gallium Nine"
     mkdir -p "$NVX_MOUNT/test_accel/x86"
-    cp -v "$NVX_PACKAGE/x86/d3d9.dll" "$NVX_MOUNT/test_accel/x86/d3d9.dll"
-    cp -v "$NVX_PACKAGE/x86/d3d9.dll" "$NVX_MOUNT/WINDOWS/SysWOW64/d3d9.dll"
+    for dll in d3d9.dll mesa99.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
+        cp -v "$NVX_PACKAGE/x86/$dll" "$NVX_MOUNT/test_accel/x86/$dll"
+        cp -v "$NVX_PACKAGE/x86/$dll" "$NVX_MOUNT/WINDOWS/SysWOW64/$dll"
+    done
 elif [ -d "$NVX_WINE_X86_DIR" ]; then
     echo "[TEST-PACKAGE] x86 D3D9 backend: WineD3D"
     [ -d "$NVX_MOUNT/WINDOWS/SysWOW64" ] || {
@@ -321,7 +346,7 @@ elif [ -d "$NVX_WINE_X86_DIR" ]; then
         exit 1
     }
     mkdir -p "$NVX_MOUNT/test_accel/x86"
-    for dll in d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
+    for dll in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
         if [ -f "$NVX_WINE_X86_DIR/$dll" ]; then
             cp -v "$NVX_WINE_X86_DIR/$dll" "$NVX_MOUNT/test_accel/x86/"
             cp -v "$NVX_WINE_X86_DIR/$dll" "$NVX_MOUNT/WINDOWS/SysWOW64/"
@@ -361,11 +386,27 @@ rem All Users and Administrator Startup can both invoke this batch. Keep the
 rem lock directory for this boot so only the first invocation runs benchmarks.
 mkdir C:\test_accel\startup_test.lock >nul 2>&1
 if errorlevel 1 exit /b 0
+if exist C:\test_accel\install_nvx_once.flag (
+    cscript.exe //nologo C:\test_accel\install_nvx_once.vbs >> C:\test_accel\install_nvx.log 2>&1
+    echo [NVX_REBIND_REBOOT] > \\.\COM1
+    shutdown.exe -r -t 0
+    exit /b 0
+)
 cd /d C:\test_accel
 if exist C:\nvx_exception.log del C:\nvx_exception.log
 if exist C:\test_accel\nvx_nouveau_trace.log del C:\test_accel\nvx_nouveau_trace.log
 if exist C:\WINDOWS\nvxmp.log del C:\WINDOWS\nvxmp.log
 echo [TEST] Starting Antigravity GPU Accel Suite... > C:\test_accel.log
+if exist C:\test_accel\gdi_fill_capture.flag (
+    echo [TEST] Delayed GDI primary-surface capture... >> C:\test_accel.log
+    ping -n 31 127.0.0.1 >nul
+    start "" /min /wait C:\test_accel\gdi_fill_capture.exe
+)
+if exist C:\test_accel\defer_accel_tests.flag (
+    echo [TEST] 2D/3D suite deferred for this boot. >> C:\test_accel.log
+    echo [NVX_ACCEL_TESTS_DEFERRED] > \\.\COM1
+    exit /b 0
+)
 echo [NVX_TEST_SUITE_START] > \\.\COM1
 rem This window walker sends synchronous text queries to foreign UI threads.
 rem Skip it during 3DMark; the benchmark has its own score/window capture path.
@@ -516,6 +557,7 @@ if "!NVX_SUITE_FAILED!"=="0" (echo [ALL_BENCHMARKS_FINISHED] Status: PASS > \\.\
 echo [TEST] ALL TESTS COMPLETE >> C:\test_accel.log
 rem Keeping VM running for user observation - no shutdown!
 EOF
+cp "$NVX_ROOT/tools/install_nvx_xp_once.vbs" "$NVX_MOUNT/test_accel/install_nvx_once.vbs"
 if [ -f "$NVX_ROOT/test/dump_dialog_error.exe" ]; then
     cp -v "$NVX_ROOT/test/dump_dialog_error.exe" "$NVX_MOUNT/test_accel/dump_dialog_error.exe"
 fi
@@ -534,6 +576,22 @@ mapfile -t NVX_3DMARK_EXES < <(find "$NVX_MOUNT" -type f -iname '3DMark05.exe' -
 if [ "$NVX_RUN_3DMARK" = "1" ] && [ "${#NVX_3DMARK_EXES[@]}" -eq 0 ]; then
     echo "3DMark05.exe was not found in the guest image." >&2
     exit 1
+fi
+if [ "$NVX_FULL_PACKAGE" = "1" ]; then
+    NVX_D9_SWITCH="default"
+    [ "$NVX_D3D9_BACKEND" = "nine" ] && NVX_D9_SWITCH="nineforce"
+    NVX_SOFTWARE_HIVE="$(find "$NVX_MOUNT" -maxdepth 4 -type f -ipath '*/windows/system32/config/software' -print -quit)"
+    [ -n "$NVX_SOFTWARE_HIVE" ] || {
+        echo "Could not locate the offline SOFTWARE registry hive for D9Switcher." >&2
+        exit 1
+    }
+    hivexregedit --merge --prefix 'HKEY_LOCAL_MACHINE\SOFTWARE' "$NVX_SOFTWARE_HIVE" <<REGFILE
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\D9Switcher]
+"3DMark05.exe"="$NVX_D9_SWITCH"
+"test_gpu_accel32.exe"="$NVX_D9_SWITCH"
+REGFILE
 fi
 if [ "${#NVX_3DMARK_EXES[@]}" -gt 0 ]; then
     # Paths are shared by manual, diagnostic, and automated launches.
@@ -596,6 +654,22 @@ if [ "$NVX_RUN_3DMARK" = "1" ]; then
     : > "$NVX_MOUNT/test_accel/run_3dmark.flag"
 else
     rm -f "$NVX_MOUNT/test_accel/run_3dmark.flag"
+fi
+if [ "$NVX_DEFER_ACCEL_TESTS" = "1" ]; then
+    : > "$NVX_MOUNT/test_accel/defer_accel_tests.flag"
+    echo "[TEST-PACKAGE] Startup 2D/3D suite deferred for this boot."
+else
+    rm -f "$NVX_MOUNT/test_accel/defer_accel_tests.flag"
+fi
+if [ "$NVX_GDI_CAPTURE" = "1" ]; then
+    [ -f "$NVX_ROOT/test/gdi_fill_capture.exe" ] || {
+        echo "Missing test/gdi_fill_capture.exe" >&2
+        exit 1
+    }
+    cp -v "$NVX_ROOT/test/gdi_fill_capture.exe" "$NVX_MOUNT/test_accel/gdi_fill_capture.exe"
+    : > "$NVX_MOUNT/test_accel/gdi_fill_capture.flag"
+else
+    rm -f "$NVX_MOUNT/test_accel/gdi_fill_capture.flag"
 fi
 if [ "${NVX_NINE_ONLY:-0}" = "1" ]; then
     : > "$NVX_MOUNT/test_accel/nine_only.flag"

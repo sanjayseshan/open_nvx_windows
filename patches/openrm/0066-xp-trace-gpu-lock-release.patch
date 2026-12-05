@@ -1,0 +1,54 @@
+--- a/src/nvidia/src/kernel/core/locks.c
++++ b/src/nvidia/src/kernel/core/locks.c
+@@ -40,6 +40,8 @@
+ #include "kernel/gpu/intr/intr.h"
+ #include <gpu/bif/kernel_bif.h>
+ #include "gpu/disp/kern_disp.h"
++
++extern void NvxOpenRmTrace(const char *);
+ 
+ //
+ // GPU lock
+@@ -1231,11 +1233,14 @@
+     // Log all such issues, but don't bail early to enable recovery paths.
+     //
+     NV_ASSERT(_rmGpuLockIsOwner(gpuMask));
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: deferred work begin\r\n");
+ 
+     _gpuLocksReleaseHandleDeferredWork(gpuMask);
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: deferred work returned\r\n");
+ 
+     threadPriorityBoost(&priority, &priorityPrev);
+     portSyncSpinlockAcquire(rmGpuLockInfo.pLock);
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: release spinlock acquired\r\n");
+ 
+     if ((gpuMask & rmGpuLockInfo.gpusLockableMask) != gpuMask)
+     {
+@@ -1317,7 +1322,9 @@
+             pGpuLock = &rmGpuLockInfo.gpuLocks[gpuInst];
+ 
+             // now enable interrupts
++            NvxOpenRmTrace("NVX [OPENRM-LOCK]: enabling GPU interrupts\r\n");
+             _gpuLocksReleaseEnableInterrupts(gpuInst, flags);
++            NvxOpenRmTrace("NVX [OPENRM-LOCK]: GPU interrupts enabled\r\n");
+ 
+             // indicate that the API is not running
+             NV_ASSERT(pGpuLock->threadId == threadId);
+@@ -1345,7 +1352,9 @@
+ 
+     RMTRACE_RMLOCK(_GPUS_LOCK_RELEASE);
+ 
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: releasing spinlock\r\n");
+     portSyncSpinlockRelease(rmGpuLockInfo.pLock);
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: spinlock released\r\n");
+ 
+     if (bSemaCanWake)
+     {
+@@ -1409,6 +1418,7 @@
+ 
+ done:
+     threadPriorityRestore();
++    NvxOpenRmTrace("NVX [OPENRM-LOCK]: release returning\r\n");
+ 
+     return status;
+ }

@@ -43,11 +43,13 @@ NVX_RUN_LOG="$NVX_ARCHIVE/v$NVX_TEST_VERSION-$NVX_STAMP.log"
 if [ "$NVX_D3D9_BACKEND" = "nine" ]; then
     echo "==> Selecting Gallium Nine for x86 D3D9; WineD3D is excluded from this test path"
     "$NVX_ROOT/build_d3d9_nine.sh"
-elif [ "${NVX_BUILD_WINED3D:-1}" = "1" ]; then
+fi
+if [ "${NVX_BUILD_WINED3D:-1}" = "1" ]; then
     NVX_WINE_BUILD="${NVX_WINE_BUILD:-/tmp/nvx-wined3d-xp-$NVX_TEST_VERSION-$NVX_STAMP}"
     export NVX_WINE_BUILD
-    echo "==> Building pinned WineD3D with the current XP patches"
-    "$NVX_ROOT/test/build_wined3d_xp.sh"
+    echo "==> Building pinned WineD3D for XP x64 and Wine9x for XP x86"
+    NVX_WINE_ARCHES=x64 "$NVX_ROOT/test/build_wined3d_xp.sh"
+    "$NVX_ROOT/test/build_wine9x_xp.sh"
 fi
 if [ "${NVX_DISPLAY_MODE_CYCLES:-0}" = "1" ]; then
     x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -static-libgcc \
@@ -75,12 +77,12 @@ if [ -n "${NVX_NVC0_P2MF_PROBE_TARGET:-}" ]; then
     echo "==> Building isolated same-channel P2MF BO probe target=$NVX_NVC0_P2MF_PROBE_TARGET"
     x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc \
         -D_WIN32_WINNT=0x0502 -DWINVER=0x0502 \
-        -I"$NVX_ROOT/src_driver" -I"$NVX_ROOT/mesa_patches" \
+        -I"$NVX_ROOT/src_driver" -I"$NVX_ROOT/patches/mesa9x/project" \
         "$NVX_ROOT/test/nvx_p2mf_probe.c" \
-        "$NVX_ROOT/mesa_patches/nvx_winsys.c" \
-        "$NVX_ROOT/mesa_patches/nvx_winsys_win32.c" \
-        "$NVX_ROOT/mesa_patches/nvx_nouveau_bo.c" \
-        "$NVX_ROOT/mesa_patches/nvx_nouveau_pushbuf.c" \
+        "$NVX_ROOT/patches/mesa9x/project/nvx_winsys.c" \
+        "$NVX_ROOT/patches/mesa9x/project/nvx_winsys_win32.c" \
+        "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_bo.c" \
+        "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_pushbuf.c" \
         -lgdi32 -luser32 -o "$NVX_ROOT/test/nvx_p2mf_probe.exe"
 else
     rm -f "$NVX_ROOT/test/nvx_p2mf_probe.exe"
@@ -114,22 +116,22 @@ fi
 echo "==> Running host tests and building the RM-managed GR-channel probe v$NVX_TEST_VERSION (no ISO)"
 python3 "$NVX_ROOT/test/audit_ampere_vertex_shader.py"
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc "${NVX_TEST_FLAGS[@]}" "${NVX_MESA_TEST_FLAGS[@]}" \
-    -DNVX_TEST_NOUVEAU_PUSHBUF=1 -I"$NVX_ROOT/mesa_patches" \
+    -DNVX_TEST_NOUVEAU_PUSHBUF=1 -I"$NVX_ROOT/patches/mesa9x/project" \
     "$NVX_ROOT/test/test_gpu_accel.c" \
-    "$NVX_ROOT/mesa_patches/nvx_winsys.c" \
-    "$NVX_ROOT/mesa_patches/nvx_winsys_win32.c" \
-    "$NVX_ROOT/mesa_patches/nvx_nouveau_bo.c" \
-    "$NVX_ROOT/mesa_patches/nvx_nouveau_pushbuf.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_winsys.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_winsys_win32.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_bo.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_pushbuf.c" \
     -lopengl32 -lgdi32 -luser32 \
     -o "$NVX_ROOT/test/test_gpu_accel.exe"
 i686-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc \
     -D_WIN32_WINNT=0x0502 -DWINVER=0x0502 \
-    -DNVX_TEST_NOUVEAU_PUSHBUF=1 -I"$NVX_ROOT/mesa_patches" \
+    -DNVX_TEST_NOUVEAU_PUSHBUF=1 -I"$NVX_ROOT/patches/mesa9x/project" \
     "$NVX_ROOT/test/test_gpu_accel.c" \
-    "$NVX_ROOT/mesa_patches/nvx_winsys.c" \
-    "$NVX_ROOT/mesa_patches/nvx_winsys_win32.c" \
-    "$NVX_ROOT/mesa_patches/nvx_nouveau_bo.c" \
-    "$NVX_ROOT/mesa_patches/nvx_nouveau_pushbuf.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_winsys.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_winsys_win32.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_bo.c" \
+    "$NVX_ROOT/patches/mesa9x/project/nvx_nouveau_pushbuf.c" \
     -lopengl32 -lgdi32 -luser32 \
     -Wl,--major-subsystem-version,5 -Wl,--minor-subsystem-version,2 \
     -o "$NVX_ROOT/test/test_gpu_accel32.exe"
@@ -162,14 +164,14 @@ if [ -d "$NVX_ROOT/test/wined3d_xp/x64" ]; then
     mkdir -p "$NVX_ROOT/dist_full/x86"
     if [ "$NVX_D3D9_BACKEND" = "nine" ]; then
         # The x86 D3D9 entrypoint is the Mesa Nine frontend staged above.
-        # Do not overwrite it with WineD3D or package WineD3D beside it.
-        for dll in d3d8.dll ddraw.dll; do
+        # Keep Wine9x's XP D3D8/DirectDraw and shared runtime beside Nine.
+        for dll in d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
             if [ -f "$NVX_ROOT/test/wined3d_xp/x86/$dll" ]; then
                 cp -v "$NVX_ROOT/test/wined3d_xp/x86/$dll" "$NVX_ROOT/dist_full/x86/"
             fi
         done
     else
-        for dll in d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
+        for dll in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
             if [ -f "$NVX_ROOT/test/wined3d_xp/x86/$dll" ]; then
                 cp -v "$NVX_ROOT/test/wined3d_xp/x86/$dll" "$NVX_ROOT/dist_full/x86/"
             fi
@@ -471,7 +473,7 @@ trap finish EXIT
 
 echo "==> Launching VFIO VM. QEMU will not reboot after a guest crash."
 echo "==> For a booted guest use 'system_powerdown' and wait for XP to exit."
-echo "==> Use 'quit' only for a pre-boot hang or failed graceful shutdown."
+echo "==> If XP does not shut down, QEMU will remain running for manual recovery."
 ln -sfn "$NVX_RUN_LOG" "$NVX_ROOT/vm_serial.log"
 if [ "${NVX_AUTO_RETRY:-0}" = "1" ]; then
     MAX_RETRIES="${MAX_RETRIES:-10}" BOOT_TIMEOUT="${BOOT_TIMEOUT:-35}" \

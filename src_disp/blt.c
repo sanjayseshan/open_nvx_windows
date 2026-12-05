@@ -1,11 +1,18 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * DrvBitBlt & DrvCopyBits hardware acceleration routines.
  */
 
 #include "driver.h"
 #include "color.h"
+
+static volatile LONG g_NvxBluePatBltTrace;
+static volatile LONG g_NvxLargeBitBltTraceCount;
+static volatile LONG g_NvxBlueBrushBitBltTrace;
+static volatile LONG g_NvxNonBackgroundFillTrace;
+static volatile LONG g_NvxCopyBitsTraceCount;
+static volatile LONG g_NvxBitBltTraceCount;
 
 /*
  * GPU-rendered XDDM solid fills (PATCOPY, BLACKNESS, WHITENESS) on the primary bitmap.
@@ -24,6 +31,7 @@ NvxTrySolidFill(PPDEV ppdev, SURFOBJ *pso, CLIPOBJ *pco,
     PULONG shadow, presented;
 
     if (!ppdev || !pso || !prcl || !ppdev->PresentationValid ||
+        !ppdev->ScreenGpuVaBase ||
         ppdev->BitsPerPixel != 32 || pso->dhpdev != (DHPDEV)ppdev ||
         ppdev->RedMask != 0x00FF0000UL ||
         ppdev->GreenMask != 0x0000FF00UL ||
@@ -133,9 +141,158 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
     /* GDI's primary bitmap already points at the mapped linear framebuffer. */
     if(!ppdev||!pso||!prcl||pso->dhpdev!=(DHPDEV)ppdev||
        pso->iType!=STYPE_BITMAP||!pso->pvBits||pso->pvBits!=ppdev->ScreenPtr||
-       pso->iBitmapFormat!=BMF_32BPP||ppdev->BitsPerPixel!=32||
        pso->lDelta<=0||(ULONG)pso->lDelta!=ppdev->ScreenDelta)
         return FALSE;
+
+    /* Drawing to the RM-backed BAR1 mapping is already a scanout update. */
+    if (ppdev->DirectFramebuffer) {
+        /* Verify one span after GDI has drawn it. The miniport reads the same
+           RM-backed BAR1 surface through its kernel mapping, independently
+           checking that GDI's framebuffer address and the active scanout
+           allocation alias the same bytes. */
+        if (!ppdev->ScanoutReadbackChecked && pso->iBitmapFormat==BMF_32BPP &&
+            ppdev->BitsPerPixel==32 && ppdev->ScreenWidth &&
+            ppdev->ScreenHeight && ppdev->ScreenDelta>=ppdev->ScreenWidth*4U) {
+            RECTL sample=*prcl;
+            NVX_SCANOUT_READBACK check;
+            ULONG returned=0, hash=2166136261UL, i;
+            ULONG x, y, bytes;
+            PUCHAR span;
+            ULONG status;
+            BOOL modified=FALSE;
+
+            if(sample.left<0) sample.left=0;
+            if(sample.top<0) sample.top=0;
+            if(sample.right>(LONG)ppdev->ScreenWidth)
+                sample.right=(LONG)ppdev->ScreenWidth;
+            if(sample.bottom>(LONG)ppdev->ScreenHeight)
+                sample.bottom=(LONG)ppdev->ScreenHeight;
+            if(sample.left<sample.right && sample.top<sample.bottom) {
+                x=(ULONG)sample.left;
+                y=(ULONG)sample.top;
+                bytes=((ULONG)(sample.right-sample.left))*4U;
+                if(bytes>4096U) bytes=4096U;
+                span=(PUCHAR)pso->pvBits+y*ppdev->ScreenDelta+x*4U;
+                for(i=0;i<bytes;i++) {
+                    if(span[i]) modified=TRUE;
+                    hash^=span[i];
+                    hash*=16777619UL;
+                }
+                /* Early desktop paints commonly touch only empty/black
+                   areas. Keep waiting until GDI has written a nonzero sample
+                   so this compares the live user/kernel views after a real
+                   drawing operation instead of validating untouched memory. */
+                if(modified) {
+                    check.Offset=(uint64_t)y*ppdev->ScreenDelta+
+                                 (uint64_t)x*4U;
+                    check.Bytes=bytes;
+                    check.ExpectedHash=hash;
+                    check.ActualHash=0;
+                    check.Reserved=0;
+                    ppdev->ScanoutReadbackChecked=TRUE;
+                    status=EngDeviceIoControl(ppdev->hDriver,
+                        IOCTL_NVX_SCANOUT_READBACK,&check,sizeof(check),
+                        &check,sizeof(check),&returned);
+                    NvxDispLogEvent(0x104,status,check.ExpectedHash,
+                                    check.ActualHash);
+                    NvxDispFlushMiniportLog(ppdev->hDriver);
+                }
+            }
+        }
+        return TRUE;
+    }
+
+    if (pso->iBitmapFormat!=BMF_32BPP||ppdev->BitsPerPixel!=32)
+        return FALSE;
+
+    /* OpenRM may have created and registered the pitch-linear RM scanout
+       allocation even though this device cannot provide a GSP copy VA yet.
+       Keep GDI's bitmap in system memory and present changed rows through its
+       BAR1 mapping. The mapping is uncached RM local memory, so publish the
+       completed CPU writes before allowing the next scanout read. */
+    if (!ppdev->ScreenGpuVaBase) {
+        ULONG lineBytes=ppdev->ScreenDelta;
+        ULONG changedRows=0;
+        ULONG headerBytes=offsetof(NVX_SCANOUT_UPLOAD,Data);
+        ULONG maxRows;
+        PUCHAR source=(PUCHAR)pso->pvBits;
+        PUCHAR presented=(PUCHAR)ppdev->PresentedPixels;
+        NVX_SCANOUT_UPLOAD *upload;
+        if(!ppdev->MappedFramebuffer||!source||!presented||!lineBytes||
+           lineBytes>NVX_ACCEL_UPLOAD_MAX_BYTES)
+            return FALSE;
+        maxRows=NVX_SCANOUT_UPLOAD_MAX_BYTES/lineBytes;
+        if(!maxRows) return FALSE;
+        if (!ppdev->UploadScratch) {
+            ppdev->UploadScratch = EngAllocMem(0,
+                headerBytes + NVX_SCANOUT_UPLOAD_MAX_BYTES, ALLOC_TAG);
+        }
+        upload = (NVX_SCANOUT_UPLOAD *)ppdev->UploadScratch;
+        if(!upload) return FALSE;
+        for(y=0; y<(LONG)ppdev->ScreenHeight;) {
+            ULONG offset=(ULONG)y*lineBytes;
+            if(ppdev->PresentationValid &&
+               !memcmp(source+offset,presented+offset,lineBytes)) {
+                y++;
+                continue;
+            }
+            {
+                ULONG rows=1,batchBytes;
+                while(rows<maxRows && y+(LONG)rows<(LONG)ppdev->ScreenHeight) {
+                    ULONG nextOffset=((ULONG)y+rows)*lineBytes;
+                    if(ppdev->PresentationValid &&
+                       !memcmp(source+nextOffset,presented+nextOffset,lineBytes))
+                        break;
+                    rows++;
+                }
+                batchBytes=lineBytes*rows;
+                upload->Offset=offset;
+                upload->Bytes=batchBytes;
+                upload->Reserved=0;
+                memcpy(upload->Data,source+offset,batchBytes);
+                if(EngDeviceIoControl(ppdev->hDriver,IOCTL_NVX_SCANOUT_UPLOAD,
+                        upload,headerBytes+batchBytes,NULL,0,&ulTemp)) {
+                    ppdev->PresentationValid=FALSE;
+                    return FALSE;
+                }
+                memcpy(presented+offset,upload->Data,batchBytes);
+                changedRows+=rows;
+                y+=(LONG)rows;
+            }
+        }
+        __sync_synchronize();
+        ppdev->PresentationValid=TRUE;
+        NvxDispLogEvent(0x119,changedRows,lineBytes,
+                        (ULONG)ppdev->ScanoutReadbackChecked);
+        if(!ppdev->ScanoutReadbackChecked && changedRows) {
+            NVX_SCANOUT_READBACK check;
+            ULONG returned=0,hash=2166136261UL,i;
+            ULONG bytes=(lineBytes<4096U)?lineBytes:4096U;
+            BOOL nonzero=FALSE;
+            for(i=0;i<bytes;i++) {
+                if(source[i]) nonzero=TRUE;
+                hash^=source[i];
+                hash*=16777619UL;
+            }
+            if(nonzero) {
+                check.Offset=0;
+                check.Bytes=bytes;
+                check.ExpectedHash=hash;
+                check.ActualHash=0;
+                check.Reserved=0;
+                ppdev->ScanoutReadbackChecked=TRUE;
+                {
+                    ULONG status=EngDeviceIoControl(ppdev->hDriver,
+                        IOCTL_NVX_SCANOUT_READBACK,&check,sizeof(check),
+                        &check,sizeof(check),&returned);
+                    NvxDispLogEvent(0x104,status,check.ExpectedHash,
+                                    check.ActualHash);
+                }
+            }
+        }
+        if(ppdev->hDriver) NvxDispFlushMiniportLog(ppdev->hDriver);
+        return TRUE;
+    }
 
     /* Check the whole bitmap to retain v124's handling of direct GDI writes.
        Transfer only changed row runs; cursor motion should not upload 8MB. */
@@ -226,10 +383,44 @@ DrvCopyBits(
     BOOL overlaps;
     BOOL result;
 
+    ppdev = (PPDEV)(psoDest ? psoDest->dhpdev : NULL);
+
+    /* PatBlt can be rasterized by GDI into a temporary bitmap and reach the
+       display surface as CopyBits. Record a bounded sample of that route; the
+       direct RM framebuffer path otherwise returns success without an upload
+       operation that would identify where the pixels came from. */
+    if (psoDest && psoSrc && prclDest && pptlSrc) {
+        LONG traceIndex=(LONG)InterlockedIncrement(&g_NvxCopyBitsTraceCount);
+        if (traceIndex<=64) {
+            ULONG dstInfo=(ULONG)(psoDest->iType&0xff) |
+                ((ULONG)(psoDest->iBitmapFormat&0xff)<<8) |
+                ((ULONG)(psoDest->pvBits!=NULL)<<16) |
+                ((ULONG)(ppdev && psoDest->pvBits==ppdev->ScreenPtr)<<17);
+            ULONG srcInfo=(ULONG)(psoSrc->iType&0xff) |
+                ((ULONG)(psoSrc->iBitmapFormat&0xff)<<8) |
+                ((ULONG)(psoSrc->pvBits!=NULL)<<16);
+            ULONG dimensions=((ULONG)(prclDest->right-prclDest->left)&0xffffUL) |
+                (((ULONG)(prclDest->bottom-prclDest->top)&0xffffUL)<<16);
+            ULONG srcPixel=0xffffffffUL;
+            if (psoSrc->pvBits && psoSrc->iBitmapFormat==BMF_32BPP &&
+                psoSrc->lDelta>0 && pptlSrc->x>=0 && pptlSrc->y>=0 &&
+                pptlSrc->x<psoSrc->sizlBitmap.cx &&
+                pptlSrc->y<psoSrc->sizlBitmap.cy) {
+                memcpy(&srcPixel,(PUCHAR)psoSrc->pvBits+
+                    (ULONG)pptlSrc->y*(ULONG)psoSrc->lDelta+
+                    (ULONG)pptlSrc->x*4U,sizeof(srcPixel));
+            }
+            NvxDispLogEvent(0x110,(ULONG)traceIndex,dstInfo,dimensions);
+            NvxDispLogEvent(0x111,srcInfo,srcPixel,
+                ((ULONG)pptlSrc->x&0xffffUL) |
+                (((ULONG)pptlSrc->y&0xffffUL)<<16));
+            if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+        }
+    }
+
     /* Accelerate same-primary-surface copies when the surface is already
        coherent. Keep unsupported clips/translations on the GDI path. */
-    ppdev = (PPDEV)(psoDest ? psoDest->dhpdev : NULL);
-    if (ppdev && psoDest && psoSrc && prclDest && pptlSrc &&
+    if (ppdev && ppdev->ScreenGpuVaBase && psoDest && psoSrc && prclDest && pptlSrc &&
         ppdev->PresentationValid && ppdev->BitsPerPixel == 32 &&
         psoDest->dhpdev == (DHPDEV)ppdev && psoSrc->dhpdev == (DHPDEV)ppdev &&
         psoDest->iType == STYPE_BITMAP && psoSrc->iType == STYPE_BITMAP &&
@@ -382,8 +573,107 @@ DrvBitBlt(
     ROP4 rop4)
 {
     PPDEV ppdev = (PPDEV)(psoTrg ? psoTrg->dhpdev : NULL);
+    BOOL blueProbe;
+    BOOL bltResult;
+    ULONG brushColor=0xffffffffUL;
+    ULONG traceIndex;
     (void)pptlMask;
     (void)pptlBrush;
+
+    blueProbe = psoTrg && pbo && rop4 == 0xF0F0 &&
+        BRUSHOBJ_ulGetBrushColor(pbo) == 0x00C06020UL;
+    if (pbo)
+        brushColor=BRUSHOBJ_ulGetBrushColor(pbo);
+
+    if (psoTrg && pbo && prclTrg) {
+        ULONG traceIndex=(ULONG)InterlockedIncrement(&g_NvxBitBltTraceCount);
+        if (traceIndex<=128) {
+            ULONG targetInfo=(ULONG)(psoTrg->iType&0xff) |
+                ((ULONG)(psoTrg->iBitmapFormat&0xff)<<8) |
+                ((ULONG)(psoTrg->pvBits!=NULL)<<16) |
+                ((ULONG)(ppdev && psoTrg->pvBits==ppdev->ScreenPtr)<<17);
+            ULONG dimensions=((ULONG)(prclTrg->right-prclTrg->left)&0xffffUL) |
+                (((ULONG)(prclTrg->bottom-prclTrg->top)&0xffffUL)<<16);
+            NvxDispLogEvent(0x113,traceIndex,brushColor,rop4);
+            NvxDispLogEvent(0x114,targetInfo,dimensions,
+                ((ULONG)prclTrg->left&0xffffUL) |
+                (((ULONG)prclTrg->top&0xffffUL)<<16));
+            if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+        }
+    }
+
+    /* Trace the fill color regardless of the ROP or whether GDI supplied a
+       driver PDEV. PatBlt can be routed through a different engine operation
+       than expected, which the narrower ROP-specific probe cannot reveal. */
+    if (psoTrg && pbo && brushColor==0x00C06020UL &&
+        InterlockedCompareExchange(&g_NvxBlueBrushBitBltTrace,1,0)==0) {
+        NvxDispLogEvent(0x10A,
+            (ULONG)(ULONG_PTR)psoTrg->dhpdev,
+            (ULONG)(psoTrg->iType & 0xff) |
+                ((ULONG)(psoTrg->iBitmapFormat & 0xff)<<8) |
+                ((ULONG)(psoTrg->pvBits!=NULL)<<16),
+            rop4);
+        NvxDispLogEvent(0x10B,brushColor,
+            prclTrg ? (((ULONG)(prclTrg->right-prclTrg->left)&0xffffUL) |
+                       (((ULONG)(prclTrg->bottom-prclTrg->top)&0xffffUL)<<16)) : 0,
+            (ppdev && psoTrg->pvBits==ppdev->ScreenPtr) ? 1UL : 0UL);
+        if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+    }
+
+    /* Log an unexpected large solid fill even if Windows exposes the brush
+       using a different COLORREF encoding or ROP than the test expects. */
+    if (psoTrg && pbo && prclTrg &&
+        (ULONG64)(prclTrg->right-prclTrg->left) *
+        (ULONG64)(prclTrg->bottom-prclTrg->top) >= 640ULL*480ULL &&
+        brushColor!=0x00984E00UL && brushColor!=0x00A56E3AUL &&
+        InterlockedCompareExchange(&g_NvxNonBackgroundFillTrace,1,0)==0) {
+        NvxDispLogEvent(0x10C,brushColor,rop4,
+            (ULONG)(ULONG_PTR)psoTrg->dhpdev);
+        NvxDispLogEvent(0x10D,
+            (ULONG)(psoTrg->iType & 0xff) |
+                ((ULONG)(psoTrg->iBitmapFormat & 0xff)<<8) |
+                ((ULONG)(psoTrg->pvBits!=NULL)<<16),
+            (ppdev && psoTrg->pvBits==ppdev->ScreenPtr) ? 1UL : 0UL,
+            (((ULONG)(prclTrg->right-prclTrg->left)&0xffffUL) |
+             (((ULONG)(prclTrg->bottom-prclTrg->top)&0xffffUL)<<16)));
+        if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+    }
+
+    if (ppdev && psoTrg && prclTrg &&
+        (ULONG64)(prclTrg->right-prclTrg->left) *
+        (ULONG64)(prclTrg->bottom-prclTrg->top) >=
+        (ULONG64)ppdev->ScreenWidth*ppdev->ScreenHeight/2) {
+        traceIndex=(ULONG)InterlockedIncrement(&g_NvxLargeBitBltTraceCount);
+        if (traceIndex<=16) {
+            NvxDispLogEvent(0x109,rop4,brushColor,
+                (ppdev->DirectFramebuffer ? 1UL : 0UL) |
+                ((psoSrc ? 1UL : 0UL)<<1) |
+                ((psoMask ? 1UL : 0UL)<<2) |
+                ((pxlo ? 1UL : 0UL)<<3));
+            NvxDispFlushMiniportLog(ppdev->hDriver);
+        }
+    }
+
+    /* One-shot bring-up probe for GDI solid fills. Record the actual target
+       surface contract rather than assuming pvBits matches our DHPDEV. */
+    if (ppdev && psoTrg && pbo && rop4 == 0xF0F0 &&
+        InterlockedCompareExchange(&g_NvxBluePatBltTrace,1,0)==0) {
+        NvxDispLogEvent(0x105,ppdev->DirectFramebuffer,
+            (ULONG)(psoTrg->iType & 0xff) |
+            ((ULONG)(psoTrg->iBitmapFormat & 0xff)<<8) |
+            ((ULONG)(psoTrg->pvBits==ppdev->ScreenPtr)<<16),
+            BRUSHOBJ_ulGetBrushColor(pbo));
+        if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+    }
+    if (blueProbe) {
+        NvxDispLogEvent(0x106,ppdev ? ppdev->DirectFramebuffer : 0,
+            (ULONG)(psoTrg->iType & 0xff) |
+            ((ULONG)(psoTrg->iBitmapFormat & 0xff)<<8) |
+            ((ULONG)(ppdev && psoTrg->pvBits==ppdev->ScreenPtr)<<16),
+            prclTrg ? (((ULONG)(prclTrg->right-prclTrg->left)&0xffffUL) |
+                       (((ULONG)(prclTrg->bottom-prclTrg->top)&0xffffUL)<<16)) : 0);
+        if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+    }
 
     /* Accelerated solid fills: PATCOPY (0xF0F0), BLACKNESS (0x0000), WHITENESS (0xFFFF) */
     if (!psoSrc && !psoMask && !pxlo &&
@@ -398,10 +688,25 @@ DrvBitBlt(
             return TRUE;
     }
 
-    BOOL result=EngBitBlt(psoTrg,psoSrc,psoMask,pco,pxlo,prclTrg,pptlSrc,
-                           pptlMask,pbo,pptlBrush,rop4);
-    if(result && psoTrg && psoTrg->dhpdev)
-        return NvxUploadSurfaceRect((PPDEV)psoTrg->dhpdev,psoTrg,prclTrg,
-                                    NVX_UPLOAD_KIND_BITBLT);
-    return result;
+    bltResult=EngBitBlt(psoTrg,psoSrc,psoMask,pco,pxlo,prclTrg,pptlSrc,
+                        pptlMask,pbo,pptlBrush,rop4);
+    if (blueProbe) {
+        NvxDispLogEvent(0x107,bltResult,
+            ppdev ? ppdev->DirectFramebuffer : 0,
+            prclTrg ? (((ULONG)(prclTrg->right-prclTrg->left)&0xffffUL) |
+                       (((ULONG)(prclTrg->bottom-prclTrg->top)&0xffffUL)<<16)) : 0);
+        if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+    }
+    if(bltResult && psoTrg && psoTrg->dhpdev) {
+        BOOL uploadResult=NvxUploadSurfaceRect((PPDEV)psoTrg->dhpdev,psoTrg,
+            prclTrg,NVX_UPLOAD_KIND_BITBLT);
+        if (blueProbe) {
+            NvxDispLogEvent(0x108,uploadResult,
+                ppdev ? ppdev->DirectFramebuffer : 0,
+                ppdev ? ppdev->ScanoutReadbackChecked : 0);
+            if (ppdev) NvxDispFlushMiniportLog(ppdev->hDriver);
+        }
+        return uploadResult;
+    }
+    return bltResult;
 }

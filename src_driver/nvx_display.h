@@ -3,21 +3,56 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+#define NVX_STATIC_ASSERT static_assert
+#else
+#define NVX_STATIC_ASSERT _Static_assert
+#endif
+
+#define NVX_DISPLAY_PROTOCOL_SOR_SINGLE_TMDS_A 1U
+#define NVX_DISPLAY_PROTOCOL_SOR_SINGLE_TMDS_B 2U
+#define NVX_DISPLAY_PROTOCOL_SOR_DUAL_TMDS 5U
+#define NVX_DISPLAY_PROTOCOL_SOR_DP_A 8U
+#define NVX_DISPLAY_PROTOCOL_SOR_DP_B 9U
+
+static inline int NvxIsDisplayPortProtocol(uint32_t protocol)
+{
+    return protocol == NVX_DISPLAY_PROTOCOL_SOR_DP_A ||
+           protocol == NVX_DISPLAY_PROTOCOL_SOR_DP_B;
+}
+
+/* For independent SST connectors, NVKMS uses provider->getLinkIndex():
+   DP-A is link 0 and DP-B is link 1. */
+static inline uint32_t NvxDisplayPortLink(uint32_t protocol)
+{
+    return protocol == NVX_DISPLAY_PROTOCOL_SOR_DP_B ? 1U : 0U;
+}
+
+static inline int NvxIsDigitalSorProtocol(uint32_t protocol)
+{
+    return protocol == NVX_DISPLAY_PROTOCOL_SOR_SINGLE_TMDS_A ||
+           protocol == NVX_DISPLAY_PROTOCOL_SOR_SINGLE_TMDS_B ||
+           protocol == NVX_DISPLAY_PROTOCOL_SOR_DUAL_TMDS ||
+           NvxIsDisplayPortProtocol(protocol);
+}
+
 #define NVX_C67D_UPDATE_SPECIAL_HANDLING_INTERRUPT_RM (1U << 20)
 #define NVX_C67D_UPDATE_INHIBIT_INTERRUPTS (1U << 24)
 
-/* GA104 / C67D Core Methods */
+/* C67D display core methods. */
 #define NVX_C67D_HEAD_SET_CONTROL_OUTPUT_RESOURCE(head) (0x2004U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_CONTROL(head)                 (0x2008U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_PIXEL_CLOCK_FREQUENCY(head)   (0x200CU + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_PIXEL_CLOCK_CONFIGURATION(head) (0x201CU + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_DISPLAY_ID(head)              (0x2020U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_PIXEL_CLOCK_FREQUENCY_MAX(head) (0x2028U + (head) * 0x400U)
+#define NVX_C67D_HEAD_SET_MAX_OUTPUT_SCALE_FACTOR(head) (0x202CU + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_HEAD_USAGE_BOUNDS(head)       (0x2030U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_VIEWPORT_POINT_IN(head)       (0x2048U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_VIEWPORT_SIZE_IN(head)        (0x204CU + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_VIEWPORT_SIZE_OUT(head)       (0x2058U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_VIEWPORT_POINT_OUT_ADJUST(head) (0x205CU + (head) * 0x400U)
+#define NVX_C67D_HEAD_SET_CONTROL_OUTPUT_SCALER(head)    (0x2014U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_RASTER_SIZE(head)             (0x2064U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_RASTER_SYNC_END(head)         (0x2068U + (head) * 0x400U)
 #define NVX_C67D_HEAD_SET_RASTER_BLANK_END(head)        (0x206CU + (head) * 0x400U)
@@ -58,7 +93,7 @@ typedef struct _VIDEO_CHILD_STATE_CONFIGURATION {
 #define NVX_C67D_SET_INTERLOCK_FLAGS                    0x218U
 #define NVX_C67D_SET_WINDOW_INTERLOCK_FLAGS             0x21CU
 
-/* GA104 / C67E Window Methods */
+/* C67E display window methods. */
 #define NVX_C67E_SET_SIZE                               0x224U
 #define NVX_C67E_SET_STORAGE                            0x228U
 #define NVX_C67E_SET_PARAMS                             0x22CU
@@ -88,11 +123,11 @@ typedef struct {
     uint32_t flags;
 } NVX_DFP_ASSIGN_SOR_PARAMS;
 
-_Static_assert(sizeof(NVX_DFP_ASSIGN_SOR_PARAMS)==80,"DFP_ASSIGN_SOR RM ABI");
-_Static_assert(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,slaveDisplayId)==12,"DFP_ASSIGN_SOR slave offset");
-_Static_assert(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,sorAssignList)==24,"DFP_ASSIGN_SOR map offset");
-_Static_assert(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,sorAssignListWithTag)==40,"DFP_ASSIGN_SOR tagged map offset");
-_Static_assert(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,flags)==76,"DFP_ASSIGN_SOR flags offset");
+NVX_STATIC_ASSERT(sizeof(NVX_DFP_ASSIGN_SOR_PARAMS)==80,"DFP_ASSIGN_SOR RM ABI");
+NVX_STATIC_ASSERT(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,slaveDisplayId)==12,"DFP_ASSIGN_SOR slave offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,sorAssignList)==24,"DFP_ASSIGN_SOR map offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,sorAssignListWithTag)==40,"DFP_ASSIGN_SOR tagged map offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DFP_ASSIGN_SOR_PARAMS,flags)==76,"DFP_ASSIGN_SOR flags offset");
 
 #define NVX_CTRL_CMD_DFP_ASSIGN_SOR 0x00731152U
 #define NVX_DFP_SOR_TYPE_NONE 0U
@@ -130,11 +165,11 @@ typedef struct {
     uint8_t overrideLinkBandwidth;
     NVX_DP_DSC_CAPS dsc;
 } NVX_DP_GET_CAPS_PARAMS;
-_Static_assert(sizeof(NVX_DP_DSC_CAPS)==28,"DP DSC caps RM ABI");
-_Static_assert(sizeof(NVX_DP_GET_CAPS_PARAMS)==56,"DP GET_CAPS RM ABI");
-_Static_assert(offsetof(NVX_DP_GET_CAPS_PARAMS,maxLinkRate)==8,"DP GET_CAPS rate offset");
-_Static_assert(offsetof(NVX_DP_GET_CAPS_PARAMS,dpVersionsSupported)==12,"DP GET_CAPS version offset");
-_Static_assert(offsetof(NVX_DP_GET_CAPS_PARAMS,dsc)==28,"DP GET_CAPS DSC offset");
+NVX_STATIC_ASSERT(sizeof(NVX_DP_DSC_CAPS)==28,"DP DSC caps RM ABI");
+NVX_STATIC_ASSERT(sizeof(NVX_DP_GET_CAPS_PARAMS)==56,"DP GET_CAPS RM ABI");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_GET_CAPS_PARAMS,maxLinkRate)==8,"DP GET_CAPS rate offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_GET_CAPS_PARAMS,dpVersionsSupported)==12,"DP GET_CAPS version offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_GET_CAPS_PARAMS,dsc)==28,"DP GET_CAPS DSC offset");
 typedef struct {
     uint32_t subDeviceInstance;
     uint32_t displayId;
@@ -144,7 +179,7 @@ typedef struct {
     uint32_t retryTimeMs;
     uint32_t eightLaneDpcdBaseAddr;
 } NVX_DP_CTRL_PARAMS;
-_Static_assert(sizeof(NVX_DP_CTRL_PARAMS)==28,"DP CTRL RM ABI");
+NVX_STATIC_ASSERT(sizeof(NVX_DP_CTRL_PARAMS)==28,"DP CTRL RM ABI");
 #define NVX_DP_CTRL_SET_LANE_COUNT (1U<<0)
 #define NVX_DP_CTRL_SET_LINK_BW (1U<<1)
 #define NVX_DP_CTRL_SET_ENHANCED_FRAMING (1U<<7)
@@ -162,9 +197,9 @@ typedef struct {
     uint32_t replyType;
     uint32_t retryTimeMs;
 } NVX_DP_AUX_CTRL_PARAMS;
-_Static_assert(sizeof(NVX_DP_AUX_CTRL_PARAMS)==48,"DP AUX RM ABI");
-_Static_assert(offsetof(NVX_DP_AUX_CTRL_PARAMS,data)==20,"DP AUX data offset");
-_Static_assert(offsetof(NVX_DP_AUX_CTRL_PARAMS,size)==36,"DP AUX size offset");
+NVX_STATIC_ASSERT(sizeof(NVX_DP_AUX_CTRL_PARAMS)==48,"DP AUX RM ABI");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_AUX_CTRL_PARAMS,data)==20,"DP AUX data offset");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_AUX_CTRL_PARAMS,size)==36,"DP AUX size offset");
 #define NVX_DP_AUX_TYPE_AUX 1U
 #define NVX_DP_AUX_READ 1U
 #define NVX_DP_AUX_WRITE 0U
@@ -179,7 +214,7 @@ typedef struct {
     uint32_t displayId;
     uint32_t ctrl;
 } NVX_DP_MAIN_LINK_CTRL_PARAMS;
-_Static_assert(sizeof(NVX_DP_MAIN_LINK_CTRL_PARAMS)==12,"DP MAIN_LINK_CTRL RM ABI");
+NVX_STATIC_ASSERT(sizeof(NVX_DP_MAIN_LINK_CTRL_PARAMS)==12,"DP MAIN_LINK_CTRL RM ABI");
 
 typedef struct {
     uint32_t pixelClockHz;
@@ -228,21 +263,30 @@ typedef struct {
         } legacy;
     } sst;
 } NVX_DP_CONFIG_STREAM_PARAMS;
-_Static_assert(sizeof(NVX_DP_CONFIG_STREAM_PARAMS)==116,"DP stream RM ABI");
-_Static_assert(offsetof(NVX_DP_CONFIG_STREAM_PARAMS,hBlankSym)==24,"DP stream blank ABI");
-_Static_assert(offsetof(NVX_DP_CONFIG_STREAM_PARAMS,sst)==68,"DP stream SST ABI");
-/* RGB888, four-lane HBR2 transport. Auto-TU equations from NVIDIA DP library.
-   Reject unsupported bandwidth/blanking rather than overriding with guesses. */
-static inline int NvxDpBuildSst(const NVX_DISPLAY_TIMING *t,uint32_t sor,
-                                uint32_t link,NVX_DP_CONFIG_STREAM_PARAMS *p)
+NVX_STATIC_ASSERT(sizeof(NVX_DP_CONFIG_STREAM_PARAMS)==116,"DP stream RM ABI");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_CONFIG_STREAM_PARAMS,hBlankSym)==24,"DP stream blank ABI");
+NVX_STATIC_ASSERT(offsetof(NVX_DP_CONFIG_STREAM_PARAMS,sst)==68,"DP stream SST ABI");
+/* RGB888, four-lane 8b/10b SST transport. Use the rate reported by OpenRM
+   after intersecting NVIDIA's SOR cap and sink DPCD. Reject unsupported
+   bandwidth/blanking rather than programming a guessed stream. */
+static inline int NvxDpBuildSstRate(const NVX_DISPLAY_TIMING *t,uint32_t sor,
+                                    uint32_t link,uint32_t linkRate,
+                                    NVX_DP_CONFIG_STREAM_PARAMS *p)
 {
-    const uint64_t clock=540000000,precision=100000;
+    const uint64_t precision=100000;
+    uint64_t clock;
     uint64_t ratio,wf;
     uint32_t minBlank,hb,vb,water;
     NVX_EVO_RASTER raster;
-    if(!p || sor>=4 || link>1 || !NvxEncodeEvoRaster(t,&raster) ||
-       !t->pixelClockHz || t->hActive<=60 ||
-       (uint64_t)t->pixelClockHz*24>=clock*32) return 0;
+    if(!p || sor>=4 || link>1 ||
+       (linkRate!=0x06 && linkRate!=0x0a && linkRate!=0x14 && linkRate!=0x1e) ||
+       !NvxEncodeEvoRaster(t,&raster) ||
+       !t->pixelClockHz || t->hActive<=60) return 0;
+    clock=(uint64_t)linkRate*27000000ULL;
+    /* Match DisplayPort::LinkConfiguration::linkOverhead() for the
+       non-FEC SST path used by upstream OpenRM 535. */
+    clock-=clock*5U/1000U;
+    if((uint64_t)t->pixelClockHz*24>=clock*32) return 0;
     ratio=(uint64_t)t->pixelClockHz*24*precision/(clock*32);
     wf=ratio*64*(precision-ratio)/precision;
     water=2+(2*(24*precision/32)+wf)/precision;
@@ -256,8 +300,14 @@ static inline int NvxDpBuildSst(const NVX_DISPLAY_TIMING *t,uint32_t sor,
     p->head=1;p->sorIndex=sor;p->dpLink=link;p->enableOverride=1;
     p->hBlankSym=hb-7;p->vBlankSym=vb-13;p->colorFormat=0;
     p->sst.enhancedFraming=1;p->sst.tuSize=64;p->sst.waterMark=water;
-    p->sst.actualPclkHz=t->pixelClockHz;p->sst.linkClkFreqHz=(uint32_t)clock;
+    /* Upstream dp_evoadapter.cpp leaves these deprecated fields zero and
+       sends clock correction through MvidWarParams when enabled. */
     return 1;
+}
+static inline int NvxDpBuildSst(const NVX_DISPLAY_TIMING *t,uint32_t sor,
+                                uint32_t link,NVX_DP_CONFIG_STREAM_PARAMS *p)
+{
+    return NvxDpBuildSstRate(t,sor,link,0x14,p);
 }
 
 /* Volta+ display RAMHT: 8KB / 8-byte entries, channel tag and 10-bit

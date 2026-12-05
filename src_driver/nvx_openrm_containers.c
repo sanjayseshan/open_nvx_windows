@@ -8,25 +8,15 @@
 #if defined(NVX_OPENRM_HOSTED)
 #include <stdlib.h>
 #include <stdio.h>
-#else
-extern PVOID NTAPI ExAllocatePoolWithTag(ULONG poolType,ULONG_PTR bytes,ULONG tag);
-extern VOID NTAPI ExFreePool(PVOID pointer);
 #endif
+#if defined(NVX_OPENRM_HOSTED)
 void *nvx_rm_alloc(NvLength bytes)
 {
-#if defined(NVX_OPENRM_HOSTED)
     return bytes?malloc((size_t)bytes):NULL;
-#else
-    return bytes?ExAllocatePoolWithTag(0,(ULONG_PTR)bytes,0x4852584eU):NULL;
-#endif
 }
 void nvx_rm_free(void *pointer)
 {
-#if defined(NVX_OPENRM_HOSTED)
     free(pointer);
-#else
-    if(pointer) ExFreePool(pointer);
-#endif
 }
 void *nvx_rm_set(void *pointer,NvU8 value,NvLength bytes)
 {
@@ -36,13 +26,10 @@ void *nvx_rm_set(void *pointer,NvU8 value,NvLength bytes)
 }
 void nvx_rm_assert(const char *file,unsigned line)
 {
-#if defined(NVX_OPENRM_HOSTED)
     fprintf(stderr,"NVX: upstream container assertion %s:%u\n",file,line);
     abort();
-#else
-    VideoPortDebugPrint((VIDEO_DEBUG_LEVEL)0,"NVX: upstream container assertion %s:%u\n",file,line);
-#endif
 }
+#endif
 
 /* The GSP client namespace is shared by XP apps. Use their session token as
  * the OS isolation identity, so independently backed queues cannot share a

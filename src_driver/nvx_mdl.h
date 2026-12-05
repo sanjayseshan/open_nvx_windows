@@ -10,6 +10,30 @@ int NvxMdlAllocateGartBacking(unsigned long bytes, void **mdl,
                               void **systemVirtual, void **pfnArray,
                               unsigned long *failureStage);
 void NvxMdlFreeGartBacking(void *mdl, void *systemVirtual);
+/* OpenRM system-memory backing. cacheType is a WDM MEMORY_CACHING_TYPE.
+ * Returned handles are opaque: large already-mapped backing uses a private
+ * PFN vector, not an MDL. It supports kernel access through the original
+ * mapping; NvxMdlMapRmBacking rejects user aliases for this backing. */
+int NvxMdlAllocateRmBacking(unsigned long bytes, unsigned long long maxAddress,
+                            int contiguous, unsigned long cacheType,
+                            void **mdl, void **contiguousVirtual,
+                            void **pfnArray);
+int NvxMdlAllocateRmDmaBacking(void *owner, void *dmaAdapter,
+                               unsigned long bytes, unsigned long cacheType,
+                               void **mdl, void **commonVirtual,
+                               unsigned long long *logicalAddress,
+                               void **pfnArray);
+void NvxMdlFreeRmDmaBacking(void *owner, void *dmaAdapter, void *mdl,
+                            void *commonVirtual, unsigned long bytes,
+                            unsigned long long logicalAddress,
+                            unsigned long cacheType);
+void NvxMdlFreeRmBacking(void *mdl, void *contiguousVirtual,
+                         unsigned long bytes, int contiguous,
+                         unsigned long cacheType);
+void *NvxMdlMapRmBacking(void *mdl, int userMode,
+                         unsigned long cacheType);
+void NvxMdlUnmapRmBacking(void *mdl, void *address, int userMode,
+                          int contiguous);
 void *NvxMdlMapUser(void *mdl);
 void NvxMdlUnmapUser(void *mdl, void *userVirtual);
 #if defined(_M_ARM) || defined(_M_ARM64) || defined(_ARM_) || defined(_ARM64_)
@@ -24,5 +48,13 @@ static __inline void NvxMdlFlushGartBacking(void *mdl, int deviceWrites)
     (void)deviceWrites;
 }
 #endif
+
+/* Native synchronization kept beside the WDM-backed allocation boundary. */
+void *NvxNtRwLockCreate(void);
+void NvxNtRwLockDestroy(void *lock);
+int NvxNtRwLockAcquire(void *lock, int exclusive, int wait);
+void NvxNtRwLockRelease(void *lock);
+unsigned char NvxNtDisablePreemption(void);
+void NvxNtRestorePreemption(unsigned char irql);
 
 #endif

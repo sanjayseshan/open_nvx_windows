@@ -70,7 +70,7 @@ NVX_RUN_3DMARK=1 NVX_AUTO_RETRY=1 NVX_BUILD_MESA_ICD=1 ./test/test_full_driver.s
 ```
 
 ### 3. `run_vfio_xp_autoretry.sh`
-Monitors and auto-retries Windows XP x64 VM bringup with RTX 3070 VFIO passthrough until guest driver activity appears in the serial log. It launches `run_vfio_vm.sh` for every attempt, so it uses the same Logitech evdev input devices, passthrough devices, and QEMU settings as a direct run. Set `MAX_RETRIES` and `BOOT_TIMEOUT` to adjust retry behavior. When run through `test_full_driver.sh`, set `NVX_AUTO_RETRY=1` to enable this path.
+Monitors and auto-retries Windows XP x64 VM bringup with VFIO passthrough until guest driver activity appears in the serial log. It launches `run_vfio_vm.sh` for every attempt, so it uses the same Logitech evdev input devices, passthrough devices, and QEMU settings as a direct run. Set `NVX_GPU_BDF` and optionally `NVX_GPU_AUDIO_BDF` to select the passed-through card; both default to `0000:01:00.0/.1`. Set `MAX_RETRIES` and `BOOT_TIMEOUT` to adjust retry behavior. When run through `test_full_driver.sh`, set `NVX_AUTO_RETRY=1` to enable this path.
 
 ```bash
 ./test/run_vfio_xp_autoretry.sh
@@ -99,7 +99,7 @@ application and leaves the normal Win98 error handling in place. This does
 not require a DOS prompt or a debugger installed in the guest.
 
 ### 5. `reset_test_gpu.sh`
-Python script for cycling PCIe power state and verifying isolated VFIO bindings for the RTX 3070 GPU hierarchy.
+Python script for resetting an isolated VFIO GPU hierarchy. It uses the same `NVX_GPU_BDF` and `NVX_GPU_AUDIO_BDF` selectors as the VM launchers; set `NVX_GPU_EXPECTED_ID=` to disable the default RTX 3070 device-ID check when selecting another NVIDIA GPU.
 
 ```bash
 sudo ./test/reset_test_gpu.sh
@@ -108,8 +108,9 @@ sudo ./test/reset_test_gpu.sh
 ```
 
 ### 6. VM Launchers (VFIO Passthrough)
-- `run_vfio_vm.sh`: Launches Windows XP x64 VM with dedicated RTX 3070 VFIO passthrough and the Logitech keyboard/mouse selected by `NVX_LOGITECH_KBD` and `NVX_LOGITECH_MOUSE` (defaulting to the USB receiver event devices under `/dev/input/by-id/`).
-- `run_vfio_vm_win98.sh`: Launches Windows 98 SE VM with dedicated RTX 3070 VFIO passthrough.
+- `run_vfio_vm.sh`: Launches Windows XP x64 VM with a selected VFIO GPU and the Logitech keyboard/mouse selected by `NVX_LOGITECH_KBD` and `NVX_LOGITECH_MOUSE` (defaulting to the USB receiver event devices under `/dev/input/by-id/`).
+- `run_vfio_vm_xp32.sh`: Launches native Windows XP x86 with a selected VFIO GPU.
+- `run_vfio_vm_win98.sh`: Launches Windows 98 SE with a selected VFIO GPU.
 
 ### 7. Disk Image Updaters
 - `update_disk_driver_user.sh`: Rootless disk updater for `winxp_x64.qcow2` using `guestmount`.
@@ -118,10 +119,10 @@ sudo ./test/reset_test_gpu.sh
 - `update_xp_driver.sh`: Copies built XP drivers to a mounted Windows XP partition.
 
 ### 8. Host GPU / VFIO Management
-- `setup-vfio.sh`: Configures modprobe and modules for RTX 3070 VFIO isolation.
+- `setup-vfio.sh`: Configures modprobe and modules for VFIO isolation. Set `NVX_GPU_PCI_ID` and optional `NVX_GPU_AUDIO_PCI_ID` to select another card; `NVX_GPU_BDF` and `NVX_GPU_AUDIO_BDF` select functions for the status command.
 - `switch-gpu.sh`: Switches between host display and VFIO passthrough.
 - `dynamic_vfio_switch.sh`: Dynamically binds/unbinds RTX 3070 between host drivers and `vfio-pci`.
-- `capture_vbios.sh`: Dumps GA104 VBIOS ROM from PCI sysfs node.
+- `capture_vbios.sh`: Dumps a selected NVIDIA GPU's VBIOS ROM from its PCI sysfs node.
 
 ### 9. Emulated QEMU Runners (No VFIO / Cirrus)
 - `run_test_vm.sh`: Launches basic QEMU VM for Windows XP.

@@ -1,6 +1,6 @@
 /*
- * NVIDIA Ampere GA104 GSP Coprocessor Subsystem
- * Target: Windows XP Professional x64 Edition / Windows Server 2003 x64
+ * NVIDIA GSP RPC, memory, channel, and submission services
+ * Target: Windows XP XDDM miniport
  *
  * Implements Falcon IMEM DMA transfer, bootloader staging, queue initialization,
  * checked RM objects, and an isolated GPU copy/completion probe. Native
@@ -25,9 +25,29 @@
 #include <ctrl/ctrl2080/ctrl2080gpu.h>
 #include <ctrl/ctrl2080/ctrl2080nvd.h>
 #include <ctrl/ctrl2080/ctrl2080dma.h>
+#if defined(NVX_OPENRM_FULL_RM)
+#include <ctrl/ctrl0080/ctrl0080gpu.h>
+#include <class/clc46f.h>
+#include <class/clc56f.h>
+#include <class/clc597.h>
+#include <class/clc5b5.h>
+#include <class/clc5c0.h>
+#include <class/clc697.h>
+#include <class/clc6b5.h>
+#include <class/clc6c0.h>
+#include <class/clc797.h>
+#include <class/clc7b5.h>
+#include <class/clc7c0.h>
+#include <class/clc997.h>
+#include <class/clc9c0.h>
+#include <ctrl/ctrlc36f.h>
+#include <ctrl/ctrl906f.h>
+#endif
 #include <stddef.h>
+#if !defined(NVX_OPENRM_FULL_RM) || defined(__VXDKERNEL__)
 #include "bootloader_blob.h"
 #include "booter_load_blob.h"
+#endif
 
 static VOID NvxGspRecordNvc0BatchTiming(NVX_GR_CLIENT_CHANNEL *channel,
     ULONG dwordCount,ULONG64 pollCount,ULONG retries)
@@ -39,6 +59,42 @@ static VOID NvxGspRecordNvc0BatchTiming(NVX_GR_CLIENT_CHANNEL *channel,
     if(pollCount>channel->PerfFenceWaitMaxPolls)
         channel->PerfFenceWaitMaxPolls=pollCount;
     channel->PerfDoorbellRetries+=retries;
+}
+
+/* Build a fence release using the exact graphics class allocated by RM.
+ * Turing and Ampere keep the same four-word semaphore layout, but use
+ * generation-specific class definitions. */
+static BOOLEAN NvxGspGetGraphicsSemaphoreRelease(ULONG graphicsClass,
+    ULONG *method, ULONG *release)
+{
+    if(!method||!release) return FALSE;
+    switch(graphicsClass) {
+#if defined(NVX_OPENRM_FULL_RM)
+    case TURING_A:
+        *method=NVC597_SET_REPORT_SEMAPHORE_A;
+        *release=DRF_DEF(C597,_SET_REPORT_SEMAPHORE_D,_OPERATION,_RELEASE)|
+            DRF_DEF(C597,_SET_REPORT_SEMAPHORE_D,_RELEASE,_AFTER_ALL_PRECEEDING_WRITES_COMPLETE)|
+            DRF_DEF(C597,_SET_REPORT_SEMAPHORE_D,_PIPELINE_LOCATION,_ALL)|
+            DRF_DEF(C597,_SET_REPORT_SEMAPHORE_D,_STRUCTURE_SIZE,_ONE_WORD);
+        return TRUE;
+    case AMPERE_A:
+        *method=NVC697_SET_REPORT_SEMAPHORE_A;
+        *release=DRF_DEF(C697,_SET_REPORT_SEMAPHORE_D,_OPERATION,_RELEASE)|
+            DRF_DEF(C697,_SET_REPORT_SEMAPHORE_D,_RELEASE,_AFTER_ALL_PRECEEDING_WRITES_COMPLETE)|
+            DRF_DEF(C697,_SET_REPORT_SEMAPHORE_D,_PIPELINE_LOCATION,_ALL)|
+            DRF_DEF(C697,_SET_REPORT_SEMAPHORE_D,_STRUCTURE_SIZE,_ONE_WORD);
+        return TRUE;
+#endif
+    case AMPERE_B:
+        *method=NVC797_SET_REPORT_SEMAPHORE_A;
+        *release=DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_OPERATION,_RELEASE)|
+            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_RELEASE,_AFTER_ALL_PRECEEDING_WRITES_COMPLETE)|
+            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_PIPELINE_LOCATION,_ALL)|
+            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_STRUCTURE_SIZE,_ONE_WORD);
+        return TRUE;
+    default:
+        return FALSE;
+    }
 }
 
 static __inline ULONG64 NvxGspReadTsc(VOID)
@@ -866,6 +922,11 @@ static BOOLEAN NvxGspAlloc(PNVX_DEVICE_EXTENSION dev,ULONG parent,ULONG object,
     ULONG payload[128]={0};
     const ULONG *words=(const ULONG *)dev->RpcRxRecord;
     if(bytes>400||(bytes&&!params)) return FALSE;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(dev && dev->OpenRmLifecycleState)
+        return nvx_openrm_core_alloc(dev,parent,object,hclass,
+                                     (PVOID)params,bytes);
+#endif
     payload[0]=0xc1d00001;payload[1]=parent;payload[2]=object;payload[3]=hclass;payload[5]=bytes;
     if(bytes) VideoPortMoveMemory(payload+8,(PVOID)params,bytes);
     if(!NvxGspCall(dev,103,payload,32+bytes)) {
@@ -895,6 +956,10 @@ static BOOLEAN NvxGspControl(PNVX_DEVICE_EXTENSION dev,ULONG object,ULONG cmd,
     BOOLEAN result;
     if(bytes>sizeof(dev->RpcControlPayload)-24) return FALSE;
     if(bytes&&!params) return FALSE;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(dev && dev->OpenRmLifecycleState)
+        return nvx_openrm_core_control(dev,object,cmd,(PVOID)params,bytes);
+#endif
 
     /* The VxD executes on a small system stack. A 2 KB local RPC packet was
      * inlined into callers, making GR startup exceed that stack when
@@ -937,7 +1002,7 @@ static BOOLEAN NvxGspControl(PNVX_DEVICE_EXTENSION dev,ULONG object,ULONG cmd,
  * OpenRM consumers discover engines before binding a channel; doing the same
  * here also makes a missing GR engine distinguishable from a bad runlist map.
  */
-static BOOLEAN NvxGspQueryGraphicsRunlist(PNVX_DEVICE_EXTENSION dev,
+static __attribute__((unused)) BOOLEAN NvxGspQueryGraphicsRunlist(PNVX_DEVICE_EXTENSION dev,
                                           ULONG *runlistBase)
 {
     /* Use the RPC transmit staging area for these small parameter blocks.
@@ -1504,8 +1569,9 @@ static BOOLEAN NvxGspAllocateGrBacking(PNVX_DEVICE_EXTENSION dev)
 
 static BOOLEAN NvxGspMapScratch(PNVX_DEVICE_EXTENSION dev)
 {
-    /* OpenRM's GA104 GSP HAL leaves MAP_MEMORY_DMA and ALLOC_VIRTMEM stubbed.
-       Follow Nouveau r535's shared, externally-managed VASpace setup: install the page directory
+    /* OpenRM's GSP HAL leaves MAP_MEMORY_DMA and ALLOC_VIRTMEM unavailable in
+       this configuration. Follow the shared externally managed VASpace setup:
+       install the page directory
        with RM, then populate OS-owned Pascal+ page tables and invalidate TLBs.
        The small-page tree maps scratch at 0x10000000; an LPT pool maps the
        firmware-reported free VRAM window at GSP_VRAM_GPU_VA. */
@@ -1808,8 +1874,7 @@ static BOOLEAN NvxGspAllocChannel(PNVX_DEVICE_EXTENSION dev)
     /* 1. TSG (KEPLER_CHANNEL_GROUP_A = 0xA06C) on Device:
        NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS (20 bytes):
        hObjectError, hObjectEccError, hVASpace, engineType, bIsCallingContextVgpuPlugin.
-       Use the selected dedicated CE for the scratch-copy test. 535's GA104
-       class table exposes AMPERE_DMA_COPY_B (0xC7B5), not GA100's 0xC6B5. */
+       Use the CE class selected from the firmware class list for this probe. */
     ULONG tsg[5]={0, 0, dev->GspVaSpaceHandle, dev->GspCopyEngineType, 0};
     /* 2. Context Share (FERMI_CONTEXT_SHARE_A = 0x9067) on TSG:
        NV_CTXSHARE_ALLOCATION_PARAMETERS (12 bytes):
@@ -1837,7 +1902,7 @@ static BOOLEAN NvxGspAllocChannel(PNVX_DEVICE_EXTENSION dev)
             LogStr("NVX [RM]: queried CE fault method buffer size: ");LogHex(mthdSize);LogStr("\n");
         }
     }
-    /* GR GPFIFO occupies 0x9000; runtime CE push slots use 0x10000; C797
+    /* GR GPFIFO occupies 0x9000; runtime CE push slots use 0x10000; Ampere
        push data uses 0xf000. Keep all allocations disjoint. */
     if(!mthdSize||mthdSize>0x5000||!dev->GspScratchGpuVa) return FALSE;
 
@@ -2142,6 +2207,7 @@ static BOOLEAN NvxGspCreateGraphicsProbe(PNVX_DEVICE_EXTENSION dev)
     dev->GspGraphicsCopyObjectHandle=0;
     dev->GspGraphics2dObjectHandle=0;
     dev->GspGraphicsComputeObjectHandle=0;
+    dev->GspGraphicsClassId=0;
     dev->GspGraphicsObjectClassEngineId=0;
     dev->GspGraphicsComputeClassEngineId=0;
     dev->GspGraphicsM2mfClassEngineId=0;
@@ -2187,13 +2253,14 @@ static BOOLEAN NvxGspCreateGraphicsProbe(PNVX_DEVICE_EXTENSION dev)
     LogStr(" AMPERE_A=");LogHex(ampereAFound?1:0);
     LogStr(" AMPERE_B=");LogHex(ampereBFound?1:0);
     LogStr(" faultBufferClass=");LogHex(faultBufferClass);LogStr("\n");
-    /* GA104 (RTX 3070) advertises AMPERE_B; GA100 exposes AMPERE_A. */
+    /* Select only a graphics class advertised by this device's RM firmware. */
     if(ampereBFound) grClass=AMPERE_B;
     else if(ampereAFound) grClass=AMPERE_A;
     if(!grClass) {
         LogStr("NVX [GR]: firmware advertises no Ampere graphics class; skipping channel allocation.\n");
         return FALSE;
     }
+    dev->GspGraphicsClassId=grClass;
 
     LogStr("NVX [GR]: allocating GR channel with RM-owned context resources.\n");
     /* Follow NVK's NVRM channel setup: allocate a real context-DMA error
@@ -2531,6 +2598,22 @@ static BOOLEAN NvxGspCreateGraphicsProbe(PNVX_DEVICE_EXTENSION dev)
         }
     } else {
         LogStr("NVX [GR]: RM context-buffer lookup failed for direct graphics channel.\n");
+    }
+
+    {
+        /* NV2080_CTRL_CMD_PERF_BOOST (0x2080200a): boost to max P-state */
+        struct {
+            NvU32 flags;
+            NvU32 duration;
+        } boostParams;
+        boostParams.flags = 0x2U; /* NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX */
+        boostParams.duration = 0xffffffffU; /* NV2080_CTRL_PERF_BOOST_DURATION_INFINITE */
+        if (NvxGspControl(dev, dev->GspSubdeviceHandle, 0x2080200aU,
+                          &boostParams, sizeof(boostParams))) {
+            LogStr("NVX [PERF]: PERF_BOOST to MAX succeeded.\n");
+        } else {
+            LogStr("NVX [PERF]: PERF_BOOST to MAX failed.\n");
+        }
     }
 
     /* SET_OBJECT's payload is the RM-encoded classEngineID, not the object
@@ -2907,7 +2990,7 @@ static BOOLEAN NvxGspCreateGraphicsProbe(PNVX_DEVICE_EXTENSION dev)
     userd[0x8c/4]=1;
     dev->GspGraphicsGPPut=1;
     __sync_synchronize();
-    /* USERD is allocated at fixed index 2 above.  On GA104 the scheduler
+    /* USERD is allocated at fixed index 2 above. The scheduler
        exposes that graphics channel in CHRAM slot 2; ring that channel's
        doorbell rather than borrowing channel 1 (the independent CE channel).
        Keep RM's opaque token authoritative whenever it supplies one. */
@@ -4290,13 +4373,13 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     volatile ULONG64 *fifo;
     PULONG push;
     ULONG put,wait,lockPolls,tailCount=5U,pushBytesNeeded,totalDwords;
+    ULONG semaphoreMethod,semaphoreRelease;
     ULONG64 fenceVa,pushVa,fifoEntry,submitStartTsc,submitCycles,copyStartTsc;
     ULONG fenceSlot;
+    BOOLEAN openRm;
     if(!dev||!nvc0Dwords||!dwordCount||dwordCount>NVX_3D_MAX_PUSH_DWORDS||
        (!allocations&&allocationCount)||
-       !pushVirtual||!pushGpuVa||!pushBytes||!dev->GspInitialized||
-       dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued||
-       !dev->GspDmaVirtual||
+       !pushVirtual||!pushGpuVa||!pushBytes||
        !completedFence||
        dwordCount>(0xffffffffU/sizeof(ULONG))-tailCount)
         return FALSE;
@@ -4312,13 +4395,43 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
         return FALSE;
     }
     channel=NvxGspFindClientChannel(dev,clientToken);
-    if(!channel||!channel->Ready||channel->Faulted||
+    if(!channel||!channel->Virtual||!channel->GpuVa||
+       !channel->Ready||channel->Faulted||
+       (!channel->OpenRmObjects&&(!dev->GspInitialized||
+        dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued||
+        !dev->GspDmaVirtual))||
+       (channel->OpenRmObjects&&(!channel->UsermodeMapping||
+        !channel->SubmitToken||!channel->UserdOffset||
+        channel->UserdOffset>NVX_GR_CLIENT_BACKING_BYTES-
+            NVX_RM_USERD_GP_PUT_OFFSET-sizeof(ULONG)||
+        !channel->GpfifoEntries||
+        channel->GpfifoEntries>(NVX_GR_CLIENT_BACKING_BYTES-0x9000U)/8U))||
        dev->Nvx3dLastFence>=0xffffffffULL) {
         LogStr("NVX [NVC0-BATCH]: channel unavailable ready=");
         LogHex(channel?channel->Ready:0U);LogStr(" faulted=");
         LogHex(channel?channel->Faulted:0U);LogStr(" deviceFault=");
         LogHex(dev->GspGraphicsDeviceFaulted);LogStr(" mmuFault=");
         LogHex(dev->GspMmuFaultQueued);LogStr("\n");
+        __sync_lock_release(&NvxGrUserSubmitBusy);return FALSE;
+    }
+    openRm=channel->OpenRmObjects;
+    if(openRm&&!Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)nvc0Dwords,dwordCount,channel->ClassIds)) {
+        LogStr("NVX [NVC0-BATCH]: OpenRM batch targets an unbound subchannel.\n");
+        __sync_lock_release(&NvxGrUserSubmitBusy);
+        return FALSE;
+    }
+    /* The OpenRM channel and engine objects are allocated in the process RM
+     * client and bound by classEngineID. The caller's stream has already
+     * passed packet framing, object-binding, BO ownership, direct-address,
+     * and relocation validation in HwStartIO; the OpenRM path additionally
+     * checks that each subchannel has a bound object above. Submit through
+     * the RM-owned USERD/doorbell path below, matching the upstream channel
+     * client model instead of the legacy direct-runlist kick. */
+    if(!NvxGspGetGraphicsSemaphoreRelease(channel->ObjectClasses[0],
+            &semaphoreMethod,&semaphoreRelease)) {
+        LogStr("NVX [NVC0-BATCH]: unsupported graphics class for fence release: ");
+        LogHex(channel->ObjectClasses[0]);LogStr("\n");
         __sync_lock_release(&NvxGrUserSubmitBusy);return FALSE;
     }
     channel->PerfSubmitLockPolls+=lockPolls;
@@ -4332,14 +4445,15 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     NvxGspCaptureNvc0Batch(dev,channel,nvc0Dwords,dwordCount,allocations,
                            allocationCount,pushGpuVa,fenceValue);
 #else
-    if(dev->GspGraphicsDeviceFaulted || channel->Faulted) {
+    if((!openRm&&dev->GspGraphicsDeviceFaulted) || channel->Faulted) {
         NvxGspCaptureNvc0Batch(dev,channel,(const ULONG *)nvc0Dwords,dwordCount,allocations,
                                allocationCount,pushGpuVa,fenceValue);
     }
 #endif
 
     scratch=(PUCHAR)channel->Virtual;
-    userd=(volatile ULONG *)(scratch+NVX_GR_CLIENT_USERD_OFFSET);
+    userd=(volatile ULONG *)(scratch+(openRm?channel->UserdOffset:
+                                     NVX_GR_CLIENT_USERD_OFFSET));
     fence=(volatile ULONG *)(scratch+0x5000+fenceSlot*sizeof(ULONG));
     fifo=(volatile ULONG64 *)(scratch+0x9000);
     push=(PULONG)pushVirtual;
@@ -4354,27 +4468,34 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     /* The release is the per-batch completion point. Like Nouveau's normal
        pushbuf path, queue it and let fence waits/BO retirement observe it. */
     push[dwordCount+0]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(4U<<16)|
-            (NVC797_SET_REPORT_SEMAPHORE_A>>2);
+            (semaphoreMethod>>2);
     push[dwordCount+1]=(ULONG)(fenceVa>>32);
     push[dwordCount+2]=(ULONG)fenceVa;
     push[dwordCount+3]=(ULONG)fenceValue;
-    push[dwordCount+4]=DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_OPERATION,_RELEASE)|
-            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_RELEASE,_AFTER_ALL_PRECEEDING_WRITES_COMPLETE)|
-            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_PIPELINE_LOCATION,_ALL)|
-            DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_STRUCTURE_SIZE,_ONE_WORD);
+    push[dwordCount+4]=semaphoreRelease;
     totalDwords=dwordCount+tailCount;
     __sync_synchronize();
 
-    put=channel->Put%512U;
+    put=channel->Put%(openRm?channel->GpfifoEntries:512U);
     fifoEntry=(pushVa&0xfffffffcULL)|(((pushVa>>32)&0xffULL)<<32)|
               ((ULONG64)totalDwords<<42);
     fifo[put]=fifoEntry;
     __sync_synchronize();
-    channel->Put=(put+1U)%512U;
+    channel->Put=(put+1U)%(openRm?channel->GpfifoEntries:512U);
     dev->Nvx3dLastFence=fenceValue;
-    userd[0x8c/4]=channel->Put;
+    userd[NVX_RM_USERD_GP_PUT_OFFSET/4]=channel->Put;
     __sync_synchronize();
-    (void)nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,channel->RunlistBase,channel->HardwareChannelId,channel->SubmitToken);
+    if(openRm) {
+        volatile ULONG *doorbell=(volatile ULONG *)
+            ((PUCHAR)channel->UsermodeMapping+
+             NVX_RM_USERMODE_DOORBELL_OFFSET);
+        *doorbell=channel->SubmitToken;
+        __sync_synchronize();
+    } else {
+        (void)nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,
+            channel->RunlistBase,channel->HardwareChannelId,
+            channel->SubmitToken);
+    }
     submitCycles=NvxGspReadTsc()-submitStartTsc;
     channel->PerfSubmitCycles+=submitCycles;
     if(channel->PerfSubmitMaxCycles<submitCycles)
@@ -4787,7 +4908,9 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
             }
             if(dev->Nvx3dCompletedFence>=fenceValue) return TRUE;
         }
-        if(dev->GspGraphicsChannelFaulted||dev->GspMmuFaultQueued) return FALSE;
+        if((!ownerChannel||!ownerChannel->OpenRmObjects)&&
+           (dev->GspGraphicsChannelFaulted||dev->GspMmuFaultQueued))
+            return FALSE;
         if(elapsed>=timeoutMs) break;
         if(waitPolls<200) {
             /* Sub-millisecond spin: fast CPU pause spin to signal quick GPU completions without ACPI timer VM-exits */
@@ -4818,6 +4941,11 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
         LogStr(" observed=");
         LogHex(((volatile ULONG *)((PUCHAR)ownerChannel->Virtual+0x5000+
             fenceSlot*sizeof(ULONG)))[0]);LogStr("\n");
+        if(ownerChannel->OpenRmObjects) {
+            LogStr("NVX [NVC0-FENCE]: OpenRM timeout; channel marked faulted; "
+                   "legacy GSP fault controls skipped.\n");
+            return FALSE;
+        }
         /* Capture the latched GPU fault before teardown or another control
            request can overwrite it. This matches the existing native-clear
            timeout diagnostic path and reports the address that caused the
@@ -4845,8 +4973,11 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
     return FALSE;
 }
 
-/* Modular components matching OpenRM architecture */
+/* Shared GSP service components. The XP OpenRM profile deliberately omits
+   the handwritten SEC2/FWSEC/booter initialization implementation. */
 #include "nvx_ce.c"
 #include "nvx_disp_rpc.c"
+#if !defined(NVX_OPENRM_FULL_RM) || defined(__VXDKERNEL__)
 #include "nvx_gsp_boot.c"
+#endif
 #include "nvx_gr_clients.c"

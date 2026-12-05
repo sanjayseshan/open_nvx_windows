@@ -11,11 +11,21 @@
 
 #include "nvtypes.h"
 #include "nvstatus.h"
+#include "nvx_openrm_os_services.h"
 #include "include/nvx_nvidia_open_shim.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Fixed-width OS boundary for OpenRM code brought up by the Windows miniport.
+ * The adapter owns no hardware state: BARs and DMA handles are supplied by
+ * the XDDM miniport. A missing OS primitive must fail explicitly. */
+#define NVX_OPENRM_OS_NOT_SUPPORTED ((NV_STATUS)0x0000002cU)
+NV_STATUS nvx_openrm_get_os_services(NVX_OPENRM_OS_SERVICES *, NvU32,
+                                     void *deviceExtension);
+void nvx_openrm_init_os_services(NVX_OPENRM_OS_SERVICES *,
+                                 void *deviceExtension);
 
 /* Register read/write abstraction */
 NV_STATUS nvx_openrm_invalidate_external(void *,NvU32,NvU64);

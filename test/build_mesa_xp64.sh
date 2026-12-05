@@ -47,8 +47,8 @@ WIN98_PTHREAD_DIR=""
 if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     PTHREAD_SOURCE="$ROOT/submodules/mesa9x/winpthreads"
     PTHREAD_REV="$(git -C "$PTHREAD_SOURCE" rev-parse HEAD)"
-    WIN98_PTHREAD_PATCH="$ROOT/mesa_patches/win98/0002-winpthreads-win9x-cpu-count.patch"
-    WIN98_CRT_PATCH="$ROOT/mesa_patches/win98/0004-winpthreads-win98-crt-compat.patch"
+    WIN98_PTHREAD_PATCH="$ROOT/patches/mesa9x/project/win98/0002-winpthreads-win9x-cpu-count.patch"
+    WIN98_CRT_PATCH="$ROOT/patches/mesa9x/project/win98/0004-winpthreads-win98-crt-compat.patch"
     WIN98_PTHREAD_PATCH_HASH="$(sha256sum "$WIN98_PTHREAD_PATCH" "$WIN98_CRT_PATCH" | sha256sum | cut -c1-12)"
     WIN98_PTHREAD_DIR="${NVX_WIN98_PTHREAD_DIR:-${TMPDIR:-/tmp}/nvx-win98-pthread-$PTHREAD_REV-$WIN98_PTHREAD_PATCH_HASH}"
     if [[ ! -s "$WIN98_PTHREAD_DIR/winpthreads/libpthread.a" ||
@@ -90,7 +90,7 @@ MESA_CROSS_HASH_FILE="$BUILD_DIR/.nvx-cross-file-hash"
 
 mkdir -p "$BUILD_DIR"
 python3 - "$MESA_CROSS_FILE" "$XP_CROSS_FILE" \
-    "$ROOT/mesa_patches/xp_include" "${NVX_RUSTC:-}" \
+    "$ROOT/patches/mesa9x/project/xp_include" "${NVX_RUSTC:-}" \
     "${NVX_RUST_TARGET:-$MESA_TARGET}" "$NVX_MESA_TRANSPORT" \
     "$WIN98_PTHREAD_DIR" <<'PY'
 from pathlib import Path
@@ -155,9 +155,9 @@ PY
 trap restore_mesa_sources EXIT
 "$ROOT/test/apply_mesa_xp_patches.sh"
 if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
-    WIN98_MESA_PATCH="$ROOT/mesa_patches/win98/0001-win98-mesa-api-compat.patch"
-    WIN98_VERSION_PATCH="$ROOT/mesa_patches/win98/0003-mesa-win98-version-floor.patch"
-    WIN98_TLS_PATCH="$ROOT/mesa_patches/win98/0005-wgl-tls-critical-section-init.patch"
+    WIN98_MESA_PATCH="$ROOT/patches/mesa9x/project/win98/0001-win98-mesa-api-compat.patch"
+    WIN98_VERSION_PATCH="$ROOT/patches/mesa9x/project/win98/0003-mesa-win98-version-floor.patch"
+    WIN98_TLS_PATCH="$ROOT/patches/mesa9x/project/win98/0005-wgl-tls-critical-section-init.patch"
     git -C "$ROOT/mesa" apply --check "$WIN98_VERSION_PATCH"
     git -C "$ROOT/mesa" apply "$WIN98_VERSION_PATCH"
     git -C "$ROOT/mesa" apply --check "$WIN98_MESA_PATCH"
@@ -189,7 +189,7 @@ if [[ -e "$ROOT/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c" ]]; then
     echo "Refusing to overwrite existing Nouveau source: nvx_xf86drm.c" >&2
     exit 1
 fi
-cp "$ROOT/mesa_patches/nvx_xf86drm.c" \
+cp "$ROOT/patches/mesa9x/project/nvx_xf86drm.c" \
    "$ROOT/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
 if [[ -f "$BUILD_DIR/meson-private/coredata.dat" &&
       -f "$MESON_VERSION_FILE" &&

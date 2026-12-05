@@ -8,7 +8,7 @@ Phase 2C remains incomplete. The XP x64 Mesa ICD builds, loads through system
 WGL, creates contexts, and runs normal OpenGL applications. Its selected Gallium
 renderer is `softpipe`, however, so normal application frames are CPU rendered.
 
-The project-owned bridge in `../mesa_patches/nvx_wgl_bridge.c` intercepts a small
+The project-owned bridge in `../patches/mesa9x/project/nvx_wgl_bridge.c` intercepts a small
 subset of softpipe post-vertex triangles and submits equivalent C797 operations
 to the GA104. Bounded pixel, depth, cube, and batched-triangle probes verify
 real GPU writes, fences, and readback. This is diagnostic acceleration; it does
@@ -40,7 +40,7 @@ The earlier XP startup errors are resolved. The ICD imports no unavailable
 `GetTickCount64`, `qsort_s`, or Vista condition-variable entry points; the
 application initializes and regular system WGL creates its context. The full
 package import audit is in `../test/audit_xp_imports.py`; XP compatibility shims
-and their Mesa patch remain outside the Mesa submodule in `../mesa_patches/`.
+and their Mesa patch remain outside the Mesa submodule in `../patches/mesa9x/project/`.
 
 The latest full hardware run is
 `../test_logs/v3.0.0.8-20261111-204936.log`. The Mesa WGL ICD built, passed the
@@ -80,14 +80,14 @@ present GPU-rendered targets. The current miniport ABI only supports bounded
 diagnostic operations on a fixed 64x16 target, so those interfaces also need to
 grow with validated pitch, block height, format, and target bounds. The Mesa
 submodule must remain pristine; project-specific integration belongs in
-`../mesa_patches/`.
+`../patches/mesa9x/project/`.
 
 The compiler-only XP cross-build used an external `sys/ioccom.h` shim at
-`../mesa_patches/nouveau-xp-include/`; it only supplies DRM UAPI ioctl encodings
+`../patches/mesa9x/project/nouveau-xp-include/`; it only supplies DRM UAPI ioctl encodings
 needed to compile headers and does not implement DRM calls or a GPU winsys.
 Do not add the Nouveau DRM screens or advertise the driver as usable on XP on
 the basis of this compile result. Treat Nouveau as a read-only reference;
-project-owned XP winsys and Gallium work belongs in `../mesa_patches/`.
+project-owned XP winsys and Gallium work belongs in `../patches/mesa9x/project/`.
 
 ## Mesa pin and XP build
 

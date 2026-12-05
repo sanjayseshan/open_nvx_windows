@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reset the idle RTX-only PCI hierarchy using the kernel bridge reset API."""
+"""Reset an idle, isolated VFIO GPU hierarchy using the PCI bridge API."""
 from pathlib import Path
 import os
 import subprocess
@@ -7,17 +7,28 @@ import sys
 
 workspace = Path(__file__).resolve().parent.parent
 pci = Path('/sys/bus/pci/devices')
-gpu = pci / '0000:01:00.0'
-functions = ['0000:01:00.0', '0000:01:00.1']
+gpu_bdf = os.environ.get('NVX_GPU_BDF', '0000:01:00.0')
+audio_bdf = os.environ.get('NVX_GPU_AUDIO_BDF', '0000:01:00.1')
+expected_id = os.environ.get('NVX_GPU_EXPECTED_ID', '0x2488').lower()
+functions = [gpu_bdf] + ([audio_bdf] if audio_bdf else [])
+
+def valid_bdf(value):
+    import re
+    return re.fullmatch(r'[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]', value)
 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
 
 require(sys.argv[1:] in ([], ['--check']), 'Usage: reset_test_gpu.sh [--check]')
+require(valid_bdf(gpu_bdf) and (not audio_bdf or valid_bdf(audio_bdf)),
+        'NVX_GPU_BDF and NVX_GPU_AUDIO_BDF must be PCI BDFs.')
+gpu = pci / gpu_bdf
 require((gpu/'vendor').read_text().strip() == '0x10de', 'Refusing: device is not NVIDIA.')
-require((gpu/'device').read_text().strip() == '0x2488', 'Refusing: device is not the expected RTX 3070.')
-require(sorted(p.name for p in (gpu/'iommu_group/devices').iterdir()) == functions,
+if expected_id:
+    require((gpu/'device').read_text().strip().lower() == expected_id,
+            'Refusing: GPU device ID does not match NVX_GPU_EXPECTED_ID.')
+require(sorted(p.name for p in (gpu/'iommu_group/devices').iterdir()) == sorted(functions),
         'Refusing: IOMMU group includes devices outside the test GPU.')
 for name in functions:
     require((pci/name/'driver').resolve().name == 'vfio-pci',
@@ -35,8 +46,9 @@ require(descendants == functions,
         'Refusing: bridge contains devices outside the two RTX functions: ' + str(descendants))
 reset = bridge/'reset_subordinate'
 require(reset.exists(), 'Refusing: kernel bridge reset_subordinate API is unavailable.')
-print('Verified isolated VFIO RTX 3070 at 01:00.0/.1. Reset methods:', saved)
-print('Verified RTX-only bridge:', bridge.name)
+print('Verified isolated VFIO NVIDIA GPU at', ','.join(functions),
+      'reset methods:', saved)
+print('Verified GPU-only bridge:', bridge.name)
 if sys.argv[1:] == ['--check']:
     print('Read-only check completed; no reset performed.')
     raise SystemExit(0)
@@ -60,4 +72,4 @@ try:
 except OSError as error:
     raise SystemExit('RTX bridge reset failed: ' + str(error) +
                      '. Do not assume the GPU was reset. Reset preferences were not changed.')
-print('RTX PCI bridge reset completed. You can now run ./test_full_driver.sh')
+print('GPU PCI bridge reset completed. The selected card is ready for VFIO testing.')

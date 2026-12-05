@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MESA9X="$ROOT/submodules/mesa9x"
+MESA9X="${NVX_MESA9X_TREE:-$ROOT/submodules/mesa9x}"
 PATCHES=(
     "$ROOT/patches/mesa9x/0002-mesa-25.1.6-wgl-lock-compat.patch"
     "$ROOT/patches/mesa9x/0003-nouveau-nine-pointsize-3dmark-compat.patch"
@@ -10,6 +10,8 @@ PATCHES=(
     "$ROOT/patches/mesa9x/0005-nine-draw-range-trace.patch"
     "$ROOT/patches/mesa9x/0006-nine-draw-range-metadata.patch"
     "$ROOT/patches/mesa9x/0008-nouveau-transfer-dirty-range.patch"
+    "$ROOT/patches/mesa9x/0009-nouveau-coalesce-nvc0-kicks.patch"
+    "$ROOT/patches/mesa9x/0010-mesa-tracepoint-fstring-syntax.patch"
 )
 
 for PATCH in "${PATCHES[@]}"; do

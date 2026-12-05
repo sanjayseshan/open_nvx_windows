@@ -78,6 +78,8 @@ def main():
     parser.add_argument("--objdump-x86", default="i686-w64-mingw32-objdump")
     parser.add_argument("--package", type=pathlib.Path, action="append",
                         required=True, help="package directory or individual PE; repeatable")
+    parser.add_argument("--exclude", type=pathlib.Path, action="append",
+                        default=[], help="PE path to omit from a package directory audit")
     args = parser.parse_args()
 
     tools = {"x64": args.objdump_x64, "x86": args.objdump_x86}
@@ -106,6 +108,9 @@ def main():
             package_files.add(package)
         else:
             parser.error(f"package path does not exist: {package}")
+    excluded = {path.resolve() for path in args.exclude}
+    package_files = {path for path in package_files
+                     if path.resolve() not in excluded}
     package_files = sorted(package_files)
     # DLLs shipped together may import one another (for example the test-only
     # Mesa WGL frontend imports nvxogl64.dll). Include package exports in the

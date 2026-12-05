@@ -46,8 +46,8 @@ static BOOL WINAPI NvxSetEnvironmentVariableA(LPCSTR name, LPCSTR value)
 #define NVX_OPENGL_ICD_NAME "nvxogl32.dll"
 #endif
 #if defined(NVX_TEST_NOUVEAU_PUSHBUF)
-#include "../mesa_patches/nvx_nouveau_pushbuf.h"
-#include "../mesa_patches/nvx_winsys_win32.h"
+#include "../patches/mesa9x/project/nvx_nouveau_pushbuf.h"
+#include "../patches/mesa9x/project/nvx_winsys_win32.h"
 #endif
 
 #define NVX_OPENGL_GETINFO_ESCAPE 4353

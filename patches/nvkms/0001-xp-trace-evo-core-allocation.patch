@@ -1,0 +1,171 @@
+--- a/src/nvkms-evo.c
++++ b/src/nvkms-evo.c
+@@ -4445,11 +4445,15 @@
+     }
+ 
+     if (!AllocEvoSubDevs(pDevEvo)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: subdevice state allocation failed");
+         goto failed;
+     }
+ 
+     // Disallow GC6 in anticipation of touching GPU/displays.
+     if (!nvRmSetGc6Allowed(pDevEvo, FALSE)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: disabling GC6 failed");
+         goto failed;
+     }
+ 
+@@ -4461,11 +4465,15 @@
+      * restore the console via nvRmVTSwitch.
+      */
+     if (!nvRmGetVTFBInfo(pDevEvo)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: console framebuffer query failed");
+         goto failed;
+     }
+ 
+     if (!nvRmVTSwitch(pDevEvo,
+                       NV0080_CTRL_OS_UNIX_VT_SWITCH_CMD_SAVE_VT_STATE)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: VT state save failed");
+         goto failed;
+     }
+ 
+@@ -4479,6 +4487,8 @@
+                        pDevEvo->dispClass,
+                        NULL);
+     if (ret != NVOS_STATUS_SUCCESS) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: display object allocation failed");
+         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                     "Failed to initialize display engine: 0x%x (%s)",
+                     ret, nvstatusToString(ret));
+@@ -4493,6 +4503,8 @@
+                          NV5070_CTRL_CMD_SYSTEM_GET_CAPS_V2,
+                          &capsParams, sizeof(capsParams));
+     if (ret != NVOS_STATUS_SUCCESS) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: display caps query failed");
+         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                     "Failed to determine display capabilities");
+         goto failed;
+@@ -4502,6 +4514,8 @@
+ 
+     // Evo core channel. Allocated once, shared per GPU
+     if (!nvRMSetupEvoCoreChannel(pDevEvo)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: RM core channel setup failed");
+         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                     "Failed to allocate display engine core DMA push buffer");
+         goto failed;
+@@ -4512,6 +4526,8 @@
+     bRet = pDevEvo->hal->GetCapabilities(pDevEvo);
+ 
+     if (!bRet) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE core alloc gate: HAL capability query failed");
+         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                     "Failed to query display engine capability bits.");
+         goto failed;
+--- a/src/nvkms-rm.c
++++ b/src/nvkms-rm.c
+@@ -2609,6 +2609,8 @@
+     pChannel = nvCalloc(1, sizeof(*pChannel));
+ 
+     if (pChannel == NULL) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE RM channel allocation: channel structure allocation failed");
+         goto fail;
+     }
+ 
+@@ -2621,6 +2623,8 @@
+     pChannel->notifiersDma = nvCalloc(pDevEvo->numSubDevices, sizeof(NVEvoDma));
+ 
+     if (pChannel->notifiersDma == NULL) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE RM channel allocation: notifier array allocation failed");
+         goto fail;
+     }
+ 
+@@ -2634,6 +2638,8 @@
+                              NV_DMA_EVO_NOTIFIER_SIZE - 1,
+                              DRF_DEF(OS03, _FLAGS, _TYPE, _NOTIFIER),
+                              1 << sd)) {
++            nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                      "TRACE RM channel allocation: notifier DMA allocation failed");
+             nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                         "Notifier DMA allocation failed");
+ 
+@@ -2652,6 +2658,8 @@
+ 
+             // Allocation of the push buffer
+             if (!nvRmAllocEvoDma(pDevEvo, pDma, limit, 0, SUBDEVICE_MASK_ALL)) {
++                nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                          "TRACE RM channel allocation: pushbuffer DMA allocation failed");
+                 nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                             "Display engine push buffer DMA allocation failed");
+ 
+@@ -2667,6 +2675,8 @@
+                  */
+                 buffer->base = nvCalloc(buffer->dma.limit + 1, 1);
+                 if (buffer->base == NULL) {
++                    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                              "TRACE RM channel allocation: BAR1 shadow allocation failed");
+                     goto fail;
+                 }
+             }
+@@ -2687,6 +2697,8 @@
+                                class,
+                                &ChannelAllocParams);
+             if (ret != NVOS_STATUS_SUCCESS) {
++                nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                          "TRACE RM channel allocation: RM pushbuffer channel allocation failed");
+                 nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                             "Display engine push buffer channel allocation failed: 0x%x (%s)",
+                             ret, nvstatusToString(ret));
+@@ -2707,6 +2719,8 @@
+                                &pDmaDisplayChannel,
+                                0);
+         if (ret != NVOS_STATUS_SUCCESS) {
++            nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                      "TRACE RM channel allocation: pushbuffer control map failed");
+             nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                         "Display engine push buffer DMA mapping failed: 0x%x (%s)",
+                         ret, nvstatusToString(ret));
+@@ -3258,6 +3272,8 @@
+                           pDevEvo->coreChannelDma.coreChannelClass);
+ 
+     if (pChannel == NULL) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE RM core channel: EVO channel allocation failed");
+         goto failed;
+     }
+ 
+@@ -3271,6 +3287,8 @@
+                                      DRF_DEF(OS33, _FLAGS, _ACCESS, _READ_ONLY));
+ 
+         if (ret != NVOS_STATUS_SUCCESS) {
++            nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                      "TRACE RM core channel: ARMed mapping failed");
+             nvEvoLogDev(
+                 pDevEvo,
+                 EVO_LOG_ERROR,
+@@ -3347,6 +3365,8 @@
+ 
+     pDevEvo->core = EvoAllocateCoreChannel(pDevEvo);
+     if (!pDevEvo->core) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                  "TRACE RM core setup: channel allocation returned null");
+         return FALSE;
+     }
+ 
+@@ -3356,6 +3376,8 @@
+             nvRmEvoBindDispContextDMA(pDevEvo, pDevEvo->core,
+                                       pDevEvo->core->notifiersDma[sd].ctxHandle);
+         if (ret != NVOS_STATUS_SUCCESS) {
++            nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS EVO: ",
++                      "TRACE RM core setup: notifier context bind failed");
+             nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
+                         "Failed to bind display engine notify context DMA: 0x%x (%s)",
+                         ret, nvstatusToString(ret));

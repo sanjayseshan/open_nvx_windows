@@ -57,6 +57,15 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
          result->M2mfClassEngineId = 0x20U;
          result->CopyClassEngineId = 0x30U;
          result->TwoDClassEngineId = 0x40U;
+         result->GraphicsClassId = 0xc697U;
+         result->ComputeClassId = 0xc6c0U;
+         result->M2mfClassId = 0x9039U;
+         result->TwoDClassId = 0x902dU;
+         result->CopyClassId = 0xc6b5U;
+         result->UserdOffset = 0x1000U;
+         result->UserdAperture = 0U;
+         result->UserdAttribute = 0U;
+         result->GpfifoEntries = 512U;
       }
       return 1;
    }
@@ -195,7 +204,7 @@ main(void)
                             NVX_3D_FEATURE_NVC0_COPY_OBJECT |
                             NVX_3D_FEATURE_NVC0_2D_OBJECT |
                           NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
-   winsys.caps.DeviceId = 0x2488U;
+   winsys.caps.DeviceId = 0x2204U;
    winsys.caps.Chipset = 0x170U;
    winsys.caps.VramApertureBytes = 64U * 1024U * 1024U;
    winsys.caps.GartBytes =
@@ -372,7 +381,7 @@ main(void)
           device->businfo.pci->dev == 0x0bU &&
           device->businfo.pci->func == 0x05U);
    assert(device->deviceinfo.pci->vendor_id == 0x10deU &&
-          device->deviceinfo.pci->device_id == 0x2488U);
+          device->deviceinfo.pci->device_id == 0x2204U);
    drmFreeDevice(&device);
 
    {
@@ -389,14 +398,16 @@ main(void)
                                  sizeof(getparam)) == 0);
       assert(getparam.value == NOUVEAU_GEM_MAX_PUSH);
       getparam.param = NOUVEAU_GETPARAM_GRAPH_UNITS;
-      assert(drmCommandWriteRead(fd, DRM_NOUVEAU_GETPARAM, &getparam,
-                                 sizeof(getparam)) == 0);
-      assert(getparam.value == (6U | (46U << 8)));
       getparam.param = 0xffffffffU;
       errno = 0;
       assert(drmCommandWriteRead(fd, DRM_NOUVEAU_GETPARAM, &getparam,
                                  sizeof(getparam)) == -1);
       assert(errno == ENOSYS);
+      getparam.param = NOUVEAU_GETPARAM_GRAPH_UNITS;
+      errno = 0;
+      assert(drmCommandWriteRead(fd, DRM_NOUVEAU_GETPARAM, &getparam,
+                                 sizeof(getparam)) == -1);
+      assert(errno == ENOSYS); /* Legacy channel lacks RM topology data. */
    }
 
    {
@@ -425,7 +436,7 @@ main(void)
       assert(query.info.platform == NV_DEVICE_INFO_V0_PCIE);
       assert(query.info.chipset == 0x170U);
       assert(query.info.ram_size == winsys.caps.VramApertureBytes);
-      assert(strcmp(query.info.chip, "GA104") == 0);
+      assert(strcmp(query.info.chip, "NV0170") == 0);
    }
 
    {

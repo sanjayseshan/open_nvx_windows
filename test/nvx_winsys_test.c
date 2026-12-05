@@ -41,6 +41,8 @@ struct mock_state {
    int fail_wait;
    int fail_spans;
    uint32_t span_escapes;
+   uint32_t rmapi_share_calls;
+   uint32_t rmapi_duplicate_calls;
    struct mock_buffer buffers[MOCK_MAX_BUFFERS];
 };
 
@@ -79,6 +81,39 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
    struct mock_state *mock = opaque;
 
    switch (escape) {
+   case NVX_ESCAPE_OPENRM_RMAPI: {
+      const NVX_OPENRM_RMAPI_REQUEST *request = input;
+      NVX_OPENRM_RMAPI_REQUEST *reply = output;
+      assert(input_bytes == sizeof(*request));
+      assert(output_bytes == sizeof(*reply));
+      assert(request->Size == sizeof(*request));
+      assert(request->Operation == NVX_OPENRM_RMAPI_SHARE_SCANOUT ||
+             request->Operation == NVX_OPENRM_RMAPI_DUP_OBJECT);
+      *reply = *request;
+      if (request->Operation == NVX_OPENRM_RMAPI_SHARE_SCANOUT) {
+         NVX_OPENRM_SHARE_SCANOUT share;
+         assert(request->ApiBytes == sizeof(share));
+         memcpy(&share, request->Api, sizeof(share));
+         assert(share.ClientToken == mock->client_token);
+         assert(share.Slot == 1U && share.Reserved == 0U);
+         share.SourceClient = 0xE2000000U;
+         share.SourceMemory = 0xE2000002U;
+         share.Bytes = 0x00800000U;
+         memcpy(reply->Api, &share, sizeof(share));
+         mock->rmapi_share_calls++;
+      } else {
+         uint32_t *duplicate = (uint32_t *)reply->Api;
+         assert(request->ApiBytes == 28U);
+         assert(duplicate[0] == 0x123U);
+         assert(duplicate[1] == 0x124U);
+         assert((duplicate[2] & 0xff000000U) == 0xE8000000U);
+         assert(duplicate[3] == 0xE2000000U);
+         assert(duplicate[4] == 0xE2000002U);
+         duplicate[6] = 0;
+         mock->rmapi_duplicate_calls++;
+      }
+      return 1;
+   }
    case NVX_ESCAPE_3D_CLIENT_OPEN: {
       NVX_3D_CLIENT_SESSION *session = output;
       assert(input_bytes == sizeof(*session) && output_bytes == sizeof(*session));
@@ -109,6 +144,15 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
          result->M2mfClassEngineId = 0x20U;
          result->CopyClassEngineId = 0x30U;
          result->TwoDClassEngineId = 0x40U;
+         result->GraphicsClassId = 0xc697U;
+         result->ComputeClassId = 0xc6c0U;
+         result->M2mfClassId = 0x9039U;
+         result->TwoDClassId = 0x902dU;
+         result->CopyClassId = 0xc6b5U;
+         result->UserdOffset = 0x1000U;
+         result->UserdAperture = 0U;
+         result->UserdAttribute = 0U;
+         result->GpfifoEntries = 512U;
       }
       return 1;
    }
@@ -118,7 +162,8 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
       assert(output_bytes >= sizeof(*caps));
       caps->Features = NVX_3D_FEATURE_USER_ALLOC | NVX_3D_FEATURE_UPLOAD |
                        NVX_3D_FEATURE_DOWNLOAD | NVX_3D_FEATURE_GR_CHANNEL |
-                       NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
+                       NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT |
+                       NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
       caps->GraphicsClass = 0xc797;
       caps->MaxPushDwords = NVX_3D_MAX_PUSH_DWORDS;
       caps->PageBytes = NVX_3D_PAGE_BYTES;
@@ -291,6 +336,34 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
       return Nvx3dValidateNvc0Batch(input, input_bytes, allocations,
                                     allocation_count, header.ClientToken);
    }
+   case NVX_ESCAPE_3D_SUBMIT_BATCH: {
+      NVX_3D_BATCH_HEADER header;
+      NVX_3D_ALLOC_BUFFER allocations[MOCK_MAX_BUFFERS];
+      NVX_3D_BATCH_RESULT *result=output;
+      uint32_t allocation_count=0,i;
+      assert(input&&input_bytes>=sizeof(header));
+      assert(output&&output_bytes==sizeof(*result));
+      memcpy(&header,input,sizeof(header));
+      for(i=0;i<MOCK_MAX_BUFFERS;i++) {
+         struct mock_buffer *buffer=&mock->buffers[i];
+         NVX_3D_ALLOC_BUFFER *allocation;
+         if(!buffer->id||buffer->client_token!=header.ClientToken) continue;
+         allocation=&allocations[allocation_count++];
+         memset(allocation,0,sizeof(*allocation));
+         allocation->BufferId=buffer->id;
+         allocation->GpuVa=buffer->gpu_va;
+         allocation->Bytes=buffer->bytes;
+         allocation->ClientToken=buffer->client_token;
+      }
+      assert(Nvx3dValidateNvc0Batch(input,input_bytes,allocations,
+                                   allocation_count,header.ClientToken));
+      memset(result,0,sizeof(*result));
+      result->Size=sizeof(*result);
+      result->Version=NVX_3D_ABI_VERSION;
+      result->FenceValue=++mock->submitted_fence;
+      record_event(mock,MOCK_EVENT_SUBMIT);
+      return 1;
+   }
    case NVX_ESCAPE_3D_NVC0_NATIVE_CLEAR: {
       const NVX_3D_NVC0_CLEAR *request = input;
       NVX_3D_NVC0_CLEAR *result = output;
@@ -334,6 +407,45 @@ main(void)
    assert(NvxWinsysInit(&device, mock_escape, &mock));
    assert(device.ClientToken == mock.client_token);
    assert(device.caps.GraphicsClass == 0xc797);
+   {
+      NVX_WINSYS_DEVICE share_device = {0};
+      uint32_t memory = 0;
+      uint64_t shared_bytes = 0;
+      share_device.escape = mock_escape;
+      share_device.opaque = &mock;
+      share_device.ClientToken = device.ClientToken;
+      share_device.OpenRmClientHandle = 0x123U;
+      share_device.OpenRmDeviceHandle = 0x124U;
+      share_device.OpenRmReady = 1U;
+      assert(NvxWinsysOpenRmShareScanout(&share_device, 1U,
+                                         &memory, &shared_bytes));
+      assert((memory & 0xff000000U) == 0xE8000000U);
+      assert(shared_bytes == 0x00800000U);
+      assert(mock.rmapi_share_calls == 1U);
+      assert(mock.rmapi_duplicate_calls == 1U);
+   }
+   {
+      uint32_t bytes = (uint32_t)(sizeof(NVX_3D_BATCH_HEADER) +
+          4U * sizeof(uint32_t));
+      uint8_t batch[sizeof(NVX_3D_BATCH_HEADER) +
+          4U * sizeof(uint32_t)] = {0};
+      NVX_3D_BATCH_HEADER header = {0};
+      uint64_t fence = 0;
+      header.Size = sizeof(header);
+      header.Version = NVX_3D_ABI_VERSION;
+      header.DwordCount = 4U;
+      header.ClientToken = device.ClientToken;
+      memcpy(batch, &header, sizeof(header));
+      device.caps.Features &= ~NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+      assert(!NvxWinsysSubmitBatch(&device, batch, bytes, bytes, &fence));
+      assert(mock.event_count == 0U);
+      device.caps.Features |= NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+      header.ClientToken = device.ClientToken;
+      memcpy(batch, &header, sizeof(header));
+      assert(!NvxWinsysSubmitBatch(&device, batch, bytes, bytes, &fence));
+      assert(mock.event_count == 0U);
+      device.caps.Features |= NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+   }
    device.caps.Features &= ~NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
    assert(NvxWinsysOpenNouveauChannel(&device));
    assert(device.NouveauChannelHandle == 0xc56f0002U &&
@@ -374,9 +486,11 @@ main(void)
       NVX_WINSYS_DEVICE unsupported = device;
       unsupported.caps.DeviceId = 0x2487;
       unsupported.caps.Chipset = 0x180;
+      unsupported.caps.GraphicsClass = 0xc997; /* Ada is deferred for 3D. */
       assert(!NvxNouveauDeviceInitFromWinsys(&nouveau_device, &unsupported));
       unsupported = device;
       unsupported.caps.Chipset = 0x180;
+      unsupported.caps.GraphicsClass = 0xc997;
       assert(!NvxNouveauDeviceInitFromWinsys(&nouveau_device, &unsupported));
       unsupported = device;
       unsupported.caps.Features &= ~NVX_3D_FEATURE_DOWNLOAD;
@@ -883,6 +997,41 @@ main(void)
       assert(NvxNouveauBoUnmap(&bo));
       assert(NvxNouveauBoDestroy(&bo));
       device.caps.Features&=~NVX_3D_FEATURE_UPLOAD_SPANS;
+   }
+
+   /* The OpenRM NVC0 profile uses the generic, capability-gated batch route.
+    * Each referenced BO receives the completion fence before callers can
+    * retire it. The feature remains absent in real OpenRM caps until the
+    * kernel method allowlist and submit gate are complete. */
+   {
+      NVX_NOUVEAU_SCREEN batch_screen={0};
+      NVX_3D_ALLOC_BUFFER description={0};
+      NVX_NOUVEAU_BO target;
+      uint32_t packet=Nvx3dNvc0ImmediateHeader(0x0100U,0U);
+      uint64_t fence=0;
+      nouveau_device.winsys.caps.Features&=
+         ~NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
+      nouveau_device.winsys.caps.Features|=
+         NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+      assert(NvxWinsysOpenNouveauChannel(&nouveau_device.winsys));
+      assert(NvxNouveauScreenInit(&batch_screen,&nouveau_device,
+                                  device.ClientToken));
+      description.Usage=NVX_3D_USAGE_GART_BUFFER;
+      description.Bytes=4096U;
+      assert(NvxNouveauScreenAllocBuffer(&batch_screen,&description,&target));
+      assert(NvxNouveauPushbufAppend(&batch_screen.pushbuf,&packet,1U));
+      /* This synthetic method has no BO address field, so retain a referenced
+       * allocation to exercise fence retirement independently of relocation. */
+      assert(NvxNouveauPushbufReference(&batch_screen.pushbuf,&target,
+                                        NVX_NOUVEAU_BO_WRITE));
+      assert(NvxNouveauPushbufSubmitBatch(&batch_screen.pushbuf,&fence));
+      assert(fence&&target.last_fence==fence);
+      assert(NvxWinsysWaitFence(&nouveau_device.winsys,fence,100U));
+      assert(NvxNouveauScreenFreeBuffer(&batch_screen,&target));
+      NvxNouveauScreenDestroy(&batch_screen);
+      assert(NvxWinsysCloseNouveauChannel(&nouveau_device.winsys));
+      nouveau_device.winsys.caps.Features|=
+         NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
    }
 
    assert(NvxWinsysCloseClient(&device));

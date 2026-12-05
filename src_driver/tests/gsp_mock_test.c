@@ -28,6 +28,13 @@ static UCHAR timeoutCmdQueue[64*4096],timeoutStatQueue[64*4096];
 static ULONG emulatedHeads[2]={1,0};
 static ULONG emulatedUpdates;
 static ULONG emulatedWraps;
+
+/* Host-only container allocator for the GSP/RPC tests. Production miniport
+ * builds link OpenRM's canonical memory_tracking.c instead. */
+void *portMemAllocNonPaged(NvLength bytes) { return malloc((size_t)bytes); }
+void *portMemAllocPaged(NvLength bytes) { return malloc((size_t)bytes); }
+void portMemFree(void *memory) { free(memory); }
+
 static ULONG regoff(PULONG p) { return (ULONG)((PUCHAR)p-(PUCHAR)regs); }
 static void gpuWrite64(ULONG offset,ULONG64 value) {memcpy(gpuMemory+offset,&value,8);}
 VOID LogStr(const char *s) {
@@ -244,7 +251,7 @@ VOID VideoPortWriteRegisterUlong(PULONG p,ULONG value)
             assert(request[21]==dev.GspChannelHandle);
             assert(request[25]==8&&request[28]==1&&request[29]==11);
         }
-        assert(f!=103||request[23]!=0xc6b5); /* GA100 class is invalid on GA104. */
+        assert(f!=103||request[23]!=0xc6b5); /* GA100-only class is absent from this GA10x table. */
         if(f==76&&request[22]==0x801813) {
             ULONG64 physical=dev.GspDmaPhysical.QuadPart+GSP_PAGE_TABLES_OFFSET;
             PULONG64 tables=(PULONG64)((PUCHAR)dev.GspDmaVirtual+GSP_PAGE_TABLES_OFFSET);
@@ -410,9 +417,9 @@ VOID VideoPortWriteRegisterUlong(PULONG p,ULONG value)
             assert(request[21]==0x73000001 && request[24]==16 && request[28]==5);
             alloc[8]=5; /* two attached monitors, no scanout creation */
         }
-        if(f==76&&request[22]==0x20800110) memcpy((PUCHAR)alloc+28,"Mock RTX 3070",14);
+        if(f==76&&request[22]==0x20800110) memcpy((PUCHAR)alloc+28,"Mock NVIDIA GPU",15);
         if(f==76&&request[22]==0x20802a08) {
-            ULONG retSize=0x5000; /* Actual GA104 v90 firmware result. */
+            ULONG retSize=0x5000; /* Captured firmware v90 result fixture. */
             memcpy((PUCHAR)alloc+24,&retSize,sizeof(retSize));
         }
         if(f==76&&request[22]==0x20802a07) {

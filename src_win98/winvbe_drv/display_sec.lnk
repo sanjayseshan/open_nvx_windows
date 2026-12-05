@@ -1,7 +1,7 @@
 format windows dll
 name nvx2.drv
 option modname=NVX2
-option description 'DISPLAY : 100, 96, 96 : NVX GA104 Secondary Display Driver'
+option description 'DISPLAY : 100, 96, 96 : NVX Secondary Display Driver'
 option map=nvx2.map
 option heapsize=1024
 option nodefaultlibs

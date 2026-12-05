@@ -1,0 +1,31 @@
+--- a/src/nvkms-modeset.c
++++ b/src/nvkms-modeset.c
+@@ -3623,15 +3623,21 @@
+     InitializeReply(pDevEvo, pRequest, pReply);
+ 
+     if (!ValidateRequest(pDevEvo, pOpenDev, pRequest, pReply)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE early exit: request validation failed");
+         goto done;
+     }
+ 
+     /* Disallow GC6 in anticipation of touching GPU/displays. */
+     if (!nvRmSetGc6Allowed(pDevEvo, FALSE)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE early exit: disabling GC6 failed");
+         goto done;
+     }
+ 
+     if (!AssignAndValidateProposedModeSet(pDevEvo, pOpenDev, pRequest, pReply,
+                                           pProposed, pWorkArea)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE early exit: hardware assignment validation failed");
+         goto done;
+     }
+@@ -3649,4 +3655,6 @@
+     if (!IdleAllSatelliteChannels(pDevEvo)) {
+         ret = FALSE;
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE early exit: satellite channel idle failed");
+         goto done;
+     }

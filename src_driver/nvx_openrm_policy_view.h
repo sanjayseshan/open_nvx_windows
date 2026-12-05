@@ -10,7 +10,7 @@
 #include <utils/nvprintf.h>
 #include <kernel/gpu/gr/kernel_graphics_context_buffers.h>
 #include <kernel/os/nv_memory_type.h>
-#include <swref/published/ampere/ga100/dev_ctrl.h>
+#include <swref/published/turing/tu102/dev_ctrl.h>
 #include <swref/published/turing/tu102/dev_vm.h>
 #include <swref/published/ampere/ga100/dev_vm.h>
 
@@ -97,5 +97,5 @@ NV_STATUS kgrctxGetGlobalContextBufferInternalId_IMPL(NvU32,GR_GLOBALCTX_BUFFER 
 #define kgrctxGetGlobalContextBufferInternalId kgrctxGetGlobalContextBufferInternalId_IMPL
 NV_STATUS kgrctxPrepareInitializeCtxBuffer_IMPL(OBJGPU *,KernelGraphicsContext *,KernelGraphics *,KernelChannel *,NvU32,NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ENTRY *,NvBool *);
 NV_STATUS kfifoUpdateUsermodeDoorbell_TU102(OBJGPU *,KernelFifo *,NvU32,NvU32);
-NV_STATUS kfifoGenerateWorkSubmitToken_GA100(OBJGPU *,KernelFifo *,KernelChannel *,NvU32 *,NvBool);
+NV_STATUS kfifoGenerateWorkSubmitToken_TU102(OBJGPU *,KernelFifo *,KernelChannel *,NvU32 *,NvBool);
 #endif

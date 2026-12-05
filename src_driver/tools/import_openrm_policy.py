@@ -16,10 +16,9 @@ selections = {
         'kgmmuCommitTlbInvalidate_TU102', 'kgmmuSetTlbInvalidateMembarWarParameters_TU102'],
     'src/nvidia/src/kernel/gpu/mmu/arch/ampere/kern_gmmu_ga100.c': [
         'kgmmuSetTlbInvalidationScope_GA100'],
-    'src/nvidia/src/kernel/gpu/fifo/arch/ampere/kernel_fifo_ga100.c': [
-        'kfifoGenerateWorkSubmitToken_GA100'],
     'src/nvidia/src/kernel/gpu/fifo/arch/turing/kernel_fifo_tu102.c': [
-        'kfifoUpdateUsermodeDoorbell_TU102'],
+        'kfifoUpdateUsermodeDoorbell_TU102',
+        'kfifoGenerateWorkSubmitToken_TU102'],
     'src/nvidia/src/kernel/gpu/gr/kernel_graphics_context.c': [
         'kgrctxGetGlobalContextBufferInternalId_IMPL',
         'kgrctxPrepareInitializeCtxBuffer_IMPL'],

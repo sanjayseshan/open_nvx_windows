@@ -1,0 +1,25 @@
+--- a/src/nvkms-modeset.c
++++ b/src/nvkms-modeset.c
+@@ -1815,5 +1815,7 @@
+             if (!nvValidateHwModeTimingsViewPort(pDevEvo, pScalerCaps, pTimings,
+                                                  &dummyInfoString)) {
++                nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                          "TRACE viewport validation rejected assigned head timings");
+                 pReplyDisp->head[apiHead].status =
+                     NVKMS_SET_MODE_ONE_HEAD_STATUS_INVALID_MODE;
+                 return FALSE;
+@@ -1827,4 +1829,6 @@
+     if (!ValidateProposedModeSetHwStateOneDispDPlib(pDispEvo, pProposedDisp)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE DisplayPort bandwidth validation rejected configuration");
+         pReplyDisp->status =
+             NVKMS_SET_MODE_ONE_DISP_STATUS_FAILED_DISPLAY_PORT_BANDWIDTH_CHECK;
+         return FALSE;
+@@ -1857,5 +1861,7 @@
+     if (!ValidateProposedModeSetHwStateOneDispImp(pDispEvo, pProposed,
+                                                   pProposedDisp, pWorkArea)) {
++        nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ",
++                  "TRACE IMP validation rejected configuration");
+         pReplyDisp->status =
+             NVKMS_SET_MODE_ONE_DISP_STATUS_FAILED_EXTENDED_GPU_CAPABILITIES_CHECK;
+         return FALSE;

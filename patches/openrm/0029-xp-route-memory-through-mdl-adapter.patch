@@ -1,0 +1,184 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/os.c
++++ b/src/nvidia/arch/nvalloc/unix/src/os.c
+@@ -60,6 +60,17 @@
+ #include "mem_mgr/mem.h"
+ #include "gpu/mem_mgr/virt_mem_allocator_common.h"
+ 
++/* XP routes upstream Unix memory operations through the established VideoPort/MDL adapters. */
++extern NV_STATUS NV_API_CALL nvx_xp_os_get_num_memory_pages(MEMORY_DESCRIPTOR *, NvU32 *);
++extern NV_STATUS NV_API_CALL nvx_xp_os_get_memory_pages(MEMORY_DESCRIPTOR *, void *, NvU32 *);
++extern NV_STATUS NV_API_CALL nvx_xp_os_map_system_memory(MEMORY_DESCRIPTOR *, NvU64, NvU64, NvBool, NvU32, NvP64 *, NvP64 *);
++extern void NV_API_CALL nvx_xp_os_unmap_system_memory(MEMORY_DESCRIPTOR *, NvBool, NvU32, NvP64, NvP64);
++extern NV_STATUS NV_API_CALL nvx_xp_os_dma_map_pages(OS_GPU_INFO *, MEMORY_DESCRIPTOR *);
++extern NV_STATUS NV_API_CALL nvx_xp_os_dma_unmap_pages(OS_GPU_INFO *, MEMORY_DESCRIPTOR *);
++extern void NV_API_CALL nvx_xp_os_dma_set_address_size(OS_GPU_INFO *, NvU32);
++extern NV_STATUS NV_API_CALL nvx_xp_os_alloc_pages_internal(MEMORY_DESCRIPTOR *);
++extern void NV_API_CALL nvx_xp_os_free_pages_internal(MEMORY_DESCRIPTOR *);
++
+ #include <acpidsmguids.h>
+ #include <pex.h>
+ #include "gps.h"
+@@ -456,6 +467,9 @@
+     NvU32 *pNumPages
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_get_num_memory_pages(pMemDesc, pNumPages);
++#else
+     void *pAllocPrivate = NULL;
+ 
+     pAllocPrivate = memdescGetMemData(pMemDesc);
+@@ -466,6 +480,8 @@
+     }
+ 
+     return nv_get_num_phys_pages(pAllocPrivate, pNumPages);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NV_STATUS osGetMemoryPages
+@@ -475,6 +491,9 @@
+     NvU32 *pNumPages
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_get_memory_pages(pMemDesc, pPages, pNumPages);
++#else
+     void *pAllocPrivate = NULL;
+ 
+     pAllocPrivate = memdescGetMemData(pMemDesc);
+@@ -485,6 +504,8 @@
+     }
+ 
+     return nv_get_phys_pages(pAllocPrivate, pPages, pNumPages);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NV_STATUS osMapSystemMemory
+@@ -498,6 +519,9 @@
+     NvP64 *ppPrivate
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_map_system_memory(pMemDesc, Offset, Length, Kernel, Protect, ppAddress, ppPrivate);
++#else
+     OBJGPU *pGpu = pMemDesc->pGpu;
+ 
+     RmPhysAddr userAddress;
+@@ -572,6 +596,8 @@
+     }
+ 
+     return rmStatus;
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ void osUnmapSystemMemory
+@@ -583,6 +609,10 @@
+     NvP64  pPrivate
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    nvx_xp_os_unmap_system_memory(pMemDesc, Kernel, ProcessId, pAddress, pPrivate);
++        return;
++#else
+     NV_STATUS status;
+     void *pAllocPrivate = memdescGetMemData(pMemDesc);
+     OBJGPU *pGpu = pMemDesc->pGpu;
+@@ -609,6 +639,8 @@
+     }
+ 
+     NV_ASSERT(status == NV_OK);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ void osIoWriteByte(
+@@ -868,6 +900,9 @@
+     MEMORY_DESCRIPTOR *pMemDesc
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_dma_map_pages(pOsGpuInfo, pMemDesc);
++#else
+     return nv_dma_map_pages(
+         osGetDmaDeviceForMemDesc(pOsGpuInfo, pMemDesc),
+         NV_RM_PAGES_TO_OS_PAGES(pMemDesc->PageCount),
+@@ -875,6 +910,8 @@
+         memdescGetContiguity(pMemDesc, AT_CPU),
+         memdescGetCpuCacheAttrib(pMemDesc),
+         NULL);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NV_STATUS osDmaUnmapPages(
+@@ -882,11 +919,16 @@
+     MEMORY_DESCRIPTOR *pMemDesc
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_dma_unmap_pages(pOsGpuInfo, pMemDesc);
++#else
+     return nv_dma_unmap_pages(
+         pOsGpuInfo->dma_dev,
+         NV_RM_PAGES_TO_OS_PAGES(pMemDesc->PageCount),
+         memdescGetPteArray(pMemDesc, AT_CPU),
+         NULL);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ //
+@@ -902,13 +944,22 @@
+     NvU32        bits
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    nvx_xp_os_dma_set_address_size(pOsGpuInfo, bits);
++        return;
++#else
+     nv_set_dma_address_size(pOsGpuInfo, bits);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NV_STATUS osAllocPagesInternal(
+     MEMORY_DESCRIPTOR *pMemDesc
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return nvx_xp_os_alloc_pages_internal(pMemDesc);
++#else
+     OBJSYS    *pSys = SYS_GET_INSTANCE();
+     OBJGPU *pGpu = pMemDesc->pGpu;
+     nv_state_t *nv = NV_GET_NV_STATE(pGpu);
+@@ -1002,12 +1053,18 @@
+     memdescSetMemData(pMemDesc, pMemData, NULL);
+ 
+     return status;
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ void osFreePagesInternal(
+     MEMORY_DESCRIPTOR *pMemDesc
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    nvx_xp_os_free_pages_internal(pMemDesc);
++        return;
++#else
+     OBJGPU *pGpu = pMemDesc->pGpu;
+     NV_STATUS rmStatus;
+ 
+@@ -1024,6 +1081,8 @@
+         memdescGetCpuCacheAttrib(pMemDesc),
+         memdescGetMemData(pMemDesc));
+     NV_ASSERT(rmStatus == NV_OK);
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NV_STATUS osLockMem(

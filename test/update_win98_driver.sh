@@ -14,7 +14,7 @@ if [ ! -f "$WIN98_IMG" ]; then
     echo "Error: Win98 image not found: $WIN98_IMG" >&2
     exit 1
 fi
-for f in nvx.inf nvx.drv nvx.vxd GSPGA104.BIN; do
+for f in nvx.inf nvx.drv nvx.vxd GSPGA10X.BIN GSPTU10X.BIN; do
     if [ ! -f "$PKG_DIR/$f" ]; then
         echo "Error: missing single-monitor package file $PKG_DIR/$f" >&2
         exit 1
@@ -250,8 +250,10 @@ upload "$PKG_DIR/nvx.drv" /DRIVERS/NVX/nvx.drv
 upload "$PKG_DIR/nvx.vxd" /WINDOWS/SYSTEM/nvx.vxd
 upload "$PKG_DIR/nvx.vxd" /WINDOWS/SYSTEM/VMM32/nvx.vxd
 upload "$PKG_DIR/nvx.vxd" /DRIVERS/NVX/nvx.vxd
-upload "$PKG_DIR/GSPGA104.BIN" /WINDOWS/SYSTEM/GSPGA104.BIN
-upload "$PKG_DIR/GSPGA104.BIN" /GSPGA104.BIN
+upload "$PKG_DIR/GSPGA10X.BIN" /WINDOWS/SYSTEM/GSPGA10X.BIN
+upload "$PKG_DIR/GSPGA10X.BIN" /GSPGA10X.BIN
+upload "$PKG_DIR/GSPTU10X.BIN" /WINDOWS/SYSTEM/GSPTU10X.BIN
+upload "$PKG_DIR/GSPTU10X.BIN" /GSPTU10X.BIN
 $NINE_UPLOAD_COMMANDS
 upload "$NVX_ROOT/src_win98/nvx_reg.reg" /NVX_REG.REG
 upload "$NVX_ROOT/src_win98/slog.com" /SLOG.COM

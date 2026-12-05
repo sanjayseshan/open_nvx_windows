@@ -184,6 +184,30 @@ test_nvc0_batch_validator(void)
             token,classIds,&failureSubchannel,&failureValue,NULL,NULL));
     assert(failureSubchannel==0U);
 
+    /* OpenRM channel submission must not execute packets on absent engine
+     * objects or on unrepresented subchannels. */
+    assert(Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)bindingDwords,2U,classIds));
+    bindingDwords[0]=Nvx3dNvc0SeqHeader(0x0100U,1U)|(1U<<13);
+    assert(!Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)bindingDwords,2U,classIds));
+    classIds[1]=0x0000c5c0U;
+    assert(Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)bindingDwords,2U,classIds));
+    bindingDwords[0]=Nvx3dNvc0ImmediateHeader(0x0100U,0U)|(7U<<13);
+    header.DwordCount=1U;
+    memcpy(bindingInput,&header,sizeof(header));
+    memcpy(bindingInput+sizeof(header),bindingDwords,sizeof(uint32_t));
+    assert(!Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)bindingDwords,1U,classIds));
+    bindingDwords[0]=Nvx3dNvc0ImmediateHeader(0x0100U,0U)|(1U<<13);
+    memcpy(bindingInput+sizeof(header),bindingDwords,sizeof(uint32_t));
+    assert(Nvx3dValidateNvc0BoundSubchannels(
+            (const uint8_t *)bindingDwords,1U,classIds));
+    assert(Nvx3dValidateNvc0BatchEx(bindingInput,
+            (uint32_t)(sizeof(header)+sizeof(uint32_t)),NULL,0,token,
+            NULL,NULL,NULL,NULL,NULL));
+
     inputBytes=build_test_batch(input,&allocation);
     dword=Nvx3dNvc0IncOnceHeader(0x0100U,2U);
     memcpy(input+sizeof(header)+sizeof(reference),&dword,sizeof(dword));
@@ -548,7 +572,7 @@ int main(void)
     assert(sizeof(NVX_3D_WAIT_FENCE)==24);
     assert(sizeof(NVX_3D_READBACK)==32);
     assert(sizeof(NVX_3D_CLIENT_SESSION)==24);
-    assert(sizeof(NVX_3D_CHANNEL_LEASE)==56);
+    assert(sizeof(NVX_3D_CHANNEL_LEASE)==96);
     channelLease.Size=sizeof(channelLease);
     channelLease.Version=NVX_3D_ABI_VERSION;
     channelLease.Operation=NVX_3D_CHANNEL_OPEN;
@@ -562,8 +586,18 @@ int main(void)
     channelLease.M2mfClassEngineId=12;
     channelLease.CopyClassEngineId=13;
     channelLease.TwoDClassEngineId=14;
+    channelLease.GraphicsClassId=15;
+    channelLease.ComputeClassId=16;
+    channelLease.M2mfClassId=17;
+    channelLease.TwoDClassId=18;
+    channelLease.CopyClassId=19;
+    channelLease.UserdOffset=0x1000;
+    channelLease.GpfifoEntries=512;
     channelLease.Operation=NVX_3D_CHANNEL_CLOSE;
     assert(Nvx3dValidateChannelLease(&channelLease,NVX_3D_CHANNEL_CLOSE));
+    channelLease.Reserved2=1;
+    assert(!Nvx3dValidateChannelLease(&channelLease,NVX_3D_CHANNEL_CLOSE));
+    channelLease.Reserved2=0;
     channelLease.ComputeObjectHandle=0;
     assert(!Nvx3dValidateChannelLease(&channelLease,NVX_3D_CHANNEL_CLOSE));
     clientSession.Size=sizeof(clientSession);
@@ -646,10 +680,10 @@ int main(void)
     assert(surface.Width==632&&surface.Height==453&&
            surface.PitchBytes==2560&&surface.TileMode==0x40&&
            surface.Bytes==1310720);
-    assert(Nvx3dChipsetFromDeviceId(0x2484)==0x170);
-    assert(Nvx3dChipsetFromDeviceId(0x2488)==0x170);
-    assert(Nvx3dChipsetFromDeviceId(0x249d)==0x170);
-    assert(Nvx3dChipsetFromDeviceId(0x2487)==0);
+    assert(Nvx3dChipsetFromBoot0(0x17000000U)==0x170U);
+    assert(Nvx3dChipsetFromBoot0(0x16000000U)==0x160U);
+    assert(Nvx3dChipsetFromBoot0(0x19000000U)==0x190U);
+    assert(Nvx3dChipsetFromBoot0(0xffffffffU)==0U);
     assert(Nvx3dTuringColorPixelOffset(0,0,632,0x40)==0);
     assert(Nvx3dTuringColorPixelOffset(1,0,632,0x40)==4);
     assert(Nvx3dTuringColorPixelOffset(0,1,632,0x40)==16);
@@ -731,12 +765,25 @@ int main(void)
     assert(!Nvx3dValidateNvc0Clear(&nvc0Bad,sizeof(nvc0Bad),
         0x1234U,0x23000000ULL,65536,64,16,256,0x10,NULL));
 
-    Nvx3dBuildCaps(&caps,0,0,0,0,0,0,0,0);
+    Nvx3dBuildCaps(&caps,0,0,0,0,0,0,0,0,0);
     assert(caps.Size==sizeof(caps)&&caps.Version==NVX_3D_ABI_VERSION);
-    assert(caps.GraphicsClass==0xC797&&caps.PageBytes==NVX_3D_PAGE_BYTES);
+    assert(caps.GraphicsClass==0&&caps.PageBytes==NVX_3D_PAGE_BYTES);
     assert(caps.Features==0&&caps.MaxPushDwords==NVX_3D_MAX_PUSH_DWORDS&&
         caps.MaxBufferBytes==NVX_3D_MAX_BUFFER_BYTES);
-    Nvx3dBuildCaps(&caps,1,1,0,0,1,1,1,1);
+    Nvx3dBuildOpenRmCaps(&caps);
+    assert(caps.Size==sizeof(caps)&&caps.Version==NVX_3D_ABI_VERSION);
+    assert(caps.GraphicsClass==0&&
+        caps.Features==(NVX_3D_FEATURE_OPENRM_CLIENT|
+                        NVX_3D_FEATURE_USER_ALLOC|
+                        NVX_3D_FEATURE_DIRECT_MAP|
+                        NVX_3D_FEATURE_NVC0_BATCH_SUBMIT));
+    assert(caps.MaxPushDwords==NVX_3D_MAX_PUSH_DWORDS&&
+        caps.PageBytes==NVX_3D_PAGE_BYTES&&
+        caps.MaxBufferBytes==NVX_3D_MAX_BUFFER_BYTES);
+    Nvx3dBuildCaps(&caps,0xc797U,1,1,0,0,1,1,1,1);
+    assert(caps.GraphicsClass==0xc797U);
+    Nvx3dBuildCaps(&caps,0xc697U,1,1,0,0,1,1,1,1);
+    assert(caps.GraphicsClass==0xc697U);
     assert(caps.Features==(NVX_3D_FEATURE_GR_CHANNEL|
         NVX_3D_FEATURE_I2M_VERIFIED|NVX_3D_FEATURE_CLEAR_VERIFIED|
         NVX_3D_FEATURE_USER_ALLOC|NVX_3D_FEATURE_UPLOAD|
@@ -767,7 +814,7 @@ int main(void)
     alloc.TileMode=surface.TileMode;alloc.Bytes-=NVX_3D_SURFACE_ALIGNMENT;
     assert(!Nvx3dValidateAlloc(&alloc));
     alloc.Usage=0;alloc.Width=alloc.Height=alloc.PitchBytes=alloc.TileMode=0;
-    alloc.Bytes=0x04080000U; /* GA104 NVC0 TLS allocation from nvc0_screen.c. */
+    alloc.Bytes=0x04080000U; /* NVC0 TLS allocation size from nvc0_screen.c. */
     assert(Nvx3dValidateAlloc(&alloc));
     alloc.Bytes=0x10000U;alloc.TileMode=0x20U;alloc.MemoryKind=0xfeU;
     assert(Nvx3dValidateAlloc(&alloc));

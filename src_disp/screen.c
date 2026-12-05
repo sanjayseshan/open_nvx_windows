@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * Screen modes, PDEV initialization, Palette and Surface management.
  */
@@ -527,31 +527,33 @@ DrvEnableSurface(
         ULONG framebufferBytes=ppdev->ScreenDelta*ppdev->ScreenHeight;
         BOOL haveGpuScanout=!ioctlStatus &&
             outBytes==sizeof(ppdev->ScreenGpuVaBase) && ppdev->ScreenGpuVaBase;
-        if (!haveGpuScanout) {
-            /* A mapped BAR aperture is not proof of active scanout. Until a
-               verified GSP scanout surface exists, reject this DDI surface so
-               XP can return to its safe VGA fallback instead of showing black. */
-            NvxDispLogEvent(16,ioctlStatus,VideoMemoryInfo.FrameBufferLength,
-                            framebufferBytes);
+        /* Always give GDI a coherent system-memory bitmap. If the optional
+           GSP copy VA is unavailable, NvxUploadSurfaceRect presents changed
+           rows through the mapped pitch-linear RM allocation with CPU copies.
+           This avoids exposing BAR1 directly as a GDI bitmap, which lets GDI
+           bypass the driver's presentation bookkeeping for some raster ops. */
+        if (!ppdev->MappedFramebuffer ||
+            VideoMemoryInfo.FrameBufferLength < framebufferBytes) {
+            NvxDispLogEvent(16,ioctlStatus,
+                VideoMemoryInfo.FrameBufferLength,framebufferBytes);
             DrvDisableSurface(dhpdev);
             return NULL;
         }
-        /* Keep authoritative GDI pixels in system memory and present them
-           through the verified GSP copy channel. */
-        ppdev->ScreenPtr = EngAllocMem(0, framebufferBytes, ALLOC_TAG);
+        ppdev->ScreenPtr=EngAllocMem(FL_ZERO_MEMORY,framebufferBytes,ALLOC_TAG);
         if (!ppdev->ScreenPtr) {
             DrvDisableSurface(dhpdev);
             return NULL;
         }
-        memset(ppdev->ScreenPtr, 0, framebufferBytes);
         ppdev->PresentedPixels=EngAllocMem(FL_ZERO_MEMORY,
             framebufferBytes,ALLOC_TAG);
         if(!ppdev->PresentedPixels) {
             DrvDisableSurface(dhpdev);
             return NULL;
         }
+        ppdev->DirectFramebuffer=FALSE;
         ppdev->PresentationValid=FALSE;
-        NvxDispLogEvent(17,0,framebufferBytes,ppdev->ModeIndex);
+        NvxDispLogEvent(haveGpuScanout?17:19,haveGpuScanout,
+                        framebufferBytes,ppdev->ModeIndex);
     }
     ppdev->PresentationValid=FALSE;
 
@@ -568,7 +570,8 @@ DrvEnableSurface(
     ScreenSize.cx = ppdev->ScreenWidth;
     ScreenSize.cy = ppdev->ScreenHeight;
 
-    /* Create the primary GDI bitmap on coherent system memory. */
+    /* Use the verified GSP shadow when available, otherwise use the RM-backed
+       BAR1 mapping established by the miniport's successful NVKMS modeset. */
     hSurface = (HSURF)EngCreateBitmap(ScreenSize, ppdev->ScreenDelta, BitmapType,
                                       (ppdev->ScreenDelta > 0) ? BMF_TOPDOWN : 0,
                                       ppdev->ScreenPtr);
@@ -588,6 +591,16 @@ DrvEnableSurface(
     }
 
     ppdev->hSurfEng = hSurface;
+    {
+        SURFOBJ *screenSurface=EngLockSurface(hSurface);
+        if (screenSurface) {
+            RECTL fullScreen={0,0,(LONG)ppdev->ScreenWidth,
+                              (LONG)ppdev->ScreenHeight};
+            (void)NvxUploadSurfaceRect(ppdev,screenSurface,&fullScreen,
+                                       NVX_UPLOAD_KIND_COPYBITS);
+            EngUnlockSurface(screenSurface);
+        }
+    }
     NvxGdiTrace(ppdev->hDriver,12,ppdev->ScreenWidth,ppdev->ScreenHeight,
                 ppdev->BitsPerPixel);
     return hSurface;
@@ -613,13 +626,15 @@ DrvDisableSurface(
     if (ppdev->hDriver) {
         NvxDispFlushMiniportLog(ppdev->hDriver);
     }
-    if (ppdev->ScreenPtr) EngFreeMem(ppdev->ScreenPtr);
+    if (ppdev->ScreenPtr && !ppdev->DirectFramebuffer)
+        EngFreeMem(ppdev->ScreenPtr);
     if (ppdev->PresentedPixels) EngFreeMem(ppdev->PresentedPixels);
     if (ppdev->CopyScratch) EngFreeMem(ppdev->CopyScratch);
     ppdev->CopyScratch=NULL;
     ppdev->CopyScratchBytes=0;
     ppdev->PresentedPixels=NULL;
     ppdev->PresentationValid=FALSE;
+    ppdev->DirectFramebuffer=FALSE;
     ppdev->ScreenPtr = NULL;
     ppdev->MappedFramebuffer = NULL;
 }
@@ -705,6 +720,19 @@ DrvSynchronize(
     IN DHPDEV dhpdev,
     IN RECTL *prcl)
 {
+    PPDEV ppdev=(PPDEV)dhpdev;
+    SURFOBJ *pso;
+    RECTL fullScreen;
+    (void)prcl;
+    if(!ppdev||!ppdev->hSurfEng) return;
+    pso=EngLockSurface(ppdev->hSurfEng);
+    if(!pso) return;
+    fullScreen.left=0;fullScreen.top=0;
+    fullScreen.right=(LONG)ppdev->ScreenWidth;
+    fullScreen.bottom=(LONG)ppdev->ScreenHeight;
+    (void)NvxUploadSurfaceRect(ppdev,pso,&fullScreen,
+                               NVX_UPLOAD_KIND_COPYBITS);
+    EngUnlockSurface(pso);
 }
 
 ULONG APIENTRY

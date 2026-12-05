@@ -1,0 +1,14 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/os.c
++++ b/src/nvidia/arch/nvalloc/unix/src/os.c
+@@ -3727,7 +3727,11 @@
+     void
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return NV_FALSE;
++#else
+     return os_pci_remove_supported();
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ /*

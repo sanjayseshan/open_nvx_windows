@@ -1,42 +1,59 @@
-# Current status — 2026-11-26, Win98 SE / RTX 3070
+# OpenRM/NVKMS XP handoff — 2026-12-04
 
-## Current test
+## Status
 
-- Active auto-retry VFIO session: `test_logs/win98-20261126-171840.log` (`vm_serial.log`). Leave it running for the user to inspect; do not edit `win98_small.img` while QEMU owns it.
-- Offline backup before the test: `/tmp/win98-pre-mode-return-fix.img`.
-- The guest booted at 2560x1440 and native scanout verified active. Gallium Nine's 60-frame triangle precheck passed with completed GPU fences (`0x107` submitted/completed batches, zero submission failures).
-- The one-shot runner launched 3DMark03 through D9Switcher/Nine. The process loaded Mesa/Nine and submitted NVC0 draws; the first eight Presents returned success with matching 1024x768 target/backbuffer/client sizes. No CreateProcess failure or unhandled exception has appeared. The debugger has recorded first-chance VC++ exceptions (`0xE06D7363`, with an `Access violation` string in exception-object memory); these are not evidence of an unhandled crash. No benchmark score or correct-scene visual confirmation yet.
-- The app remains open at 1024x768, so its return to the 2560x1440 desktop has not been exercised in this test. Do not call the modeset fix proven until that transition succeeds or its new failure-stage diagnostic is captured.
-- Latest serial samples show the process still submitting heavily (`batches=0x4000`, `completed=0x3F35`, `submit_failures=0`) while primary mode restore repeatedly reports `owner-transfer notifier did not complete` and channel 0 exception `0x4080`. No 3DMark score or successful desktop restore has been captured.
+OpenRM/NVKMS 535 builds and links for XP x64/x86. Test GPU is the VFIO RTX
+3070. The earlier five-attempt run reached modeset/DP pre/post-set on three
+boots, but did not establish physical output. In the latest retry batch,
+attempts 2, 4, and 5 show a successful GDI-to-RM scanout upload after correcting
+the RM CPU map target to the GPU subdevice handle, matching upstream
+`nvkms-surface.c`: request hash `0xFF83DDC5` equals RM map hash, and GDI/RM
+readback reports a match. The user observed Windows at the desktop on one
+monitor, with very slow redraw. The current path renders into a GDI system
+memory shadow and uploads via CPU; it is not an accelerated presentation path.
 
-## Release
+Both physical monitor EDIDs are detected (`R27qe` and `Odyssey G61SH`), but
+the trace selects only display `0x800` on head 0; heads 1–3 are inactive.
+Display `0x200` is detected but not assigned to a head. Multi-monitor output
+and physical high-refresh behavior remain unverified. 2D/3D GPU submission,
+application rendering, and broad Turing/Ampere/Ada support remain unverified.
 
-- Experimental Win98 SE package version: `4.0.0.45`; ZIP includes the driver, DOS staging script, install notes, Nine runtime, and explicitly untested `attach_sec.exe`.
-- Published release must remain marked pre-release: Nine's bounded triangle passed, but the 3DMark03 scene/restore path is still unreliable and slow.
+## Evidence and next work
 
-## Changes in this iteration
+Latest changes:
+- `src_driver/nvx_openrm_lifecycle.c`: `NVX_OPENRM_SCANOUT` caches a persistent
+  `CpuMapped` subdevice mapping across `IOCTL_NVX_SCANOUT_UPLOAD` calls.
+- `src_driver/nvxmp.c`: removed the per-byte BAR1 volatile read loop from
+  `IOCTL_NVX_SCANOUT_UPLOAD` (gated to first upload only); fixed
+  `NvxInitSecondaryDisplayModes` / `NvxInitOpenRmEdidModes` so Display 2
+  (`0x200`) exposes its 1440p modes; fixed `IOCTL_NVX_SCANOUT_UPLOAD` to pass
+  `PrimaryDeviceExtension` for `IsSecondaryDisplay`.
+- `src_disp/blt.c` & `src_disp/driver.h`: pre-allocated `UploadScratch` in
+  `PPDEV` instead of `EngAllocMem`/`EngFreeMem` per GDI call.
 
-- `src_win98/winvbe_drv/vbe.c`: allocate and configure a replacement LFB selector set before releasing the old one. A failed larger-mode mapping no longer discards the previous usable framebuffer selectors.
-- `src_win98/winvbe_drv/enable.c`: ReEnable now refuses VGA mode 13h fallback. If requested native mode fails, it restores the prior mode bookkeeping, keeps the previous scanout, and returns failure to GDI. Initial Enable retains its VGA fallback.
-- `src_win98/shim/videoprt_shim.c`: native mode request guards now report why the request was rejected.
-- `src_driver/nvx_disp_rpc.c`: primary scanout logs the failing DMA setup, channel reservation, flush, head emission, or notifier stage.
-- `test/update_win98_driver.sh` installs `GpuCopy=1` and `Debug=0` by default. The current 3DMark-first run bypasses the regular GDI/WGL suite, so smooth window-copy behavior still needs a regular-suite check.
+Latest run: `test_logs/xp_v2_20261204-194746.attempt2.log` (clean ACPI shutdown
+on attempt 2; QEMU is now off). Confirmed on hardware:
+- `ntfsfix` + re-copying `src_disp/nvxdisp.dll` into `winxp_x64.qcow2`
+  resolved the 640x480 4-bit VGA fallback; displays are back.
+- Monitor 1 (`0x800`, Odyssey G61SH): 1440p 120 Hz.
+- Monitor 2 (`0x200`, R27qe): 1440p 165 Hz.
+- Smooth window dragging confirmed.
+- `NVX [OPENRM-ACCEL]: channel/CE/2D/3D initialized handle=0xE2000004`,
+  `GspGraphicsClassId` wired to `IOCTL_NVX_3D_QUERY_CAPS`.
 
-## Build and test evidence
+Next: wire OpenRM 3D/2D submission (`IOCTL_NVX_3D_*`) and `nvxogl64.dll` ICD
+loading for hardware-accelerated `wglgears.exe` and `cube`.
 
-- `./src_win98/build.sh` completed successfully. Only pre-existing unused function/variable warnings appeared.
-- Installed the rebuilt package and configured one-shot 3DMark03 debugger launch, then ran `NVX_AUTO_RETRY=1 ./test/run_vfio_win98_autoretry.sh`.
-- Current log: `test_logs/win98-20261126-171840.log`.
+The scanout mapping correction is in `src_driver/nvx_openrm_lifecycle.c`:
+OpenRM `MapToCpu`/`UnmapFromCpu` for scanout writes and hashes now use
+`owner->GspSubdeviceHandle`. Upstream evidence is
+`open-gpu-kernel-modules/src/nvidia-modeset/src/nvkms-surface.c`. Both
+architectures rebuilt and linked with
+`make -C src_driver OPENRM_RELINK=1 openrm-production-driver`.
 
-## Next
-
-1. Inspect the guest visually and let 3DMark start or exit. On exit, check that the desktop returns to 2560x1440 without a 640x480 fallback. If the modeset fails, use the new `[NVX [MODE]]` / `[NATIVE-1HEAD]` stage line to fix the actual failed operation.
-2. Verify slow GDI window movement separately with the regular graphics suite and confirm screen copies use the GPU. The current quiet `Debug=0` setting suppresses the copy trace, so use a temporary debug-enabled test only if necessary.
-3. Confirm a complete 3DMark scene/score and capture its `d9switch.log`; current evidence proves initialization and packet submission only.
-
-## Relevant files
-
-- `src_win98/winvbe_drv/{enable.c,vbe.c}` — mode transition, VBE framebuffer mappings, and GpuCopy/debug defaults.
-- `src_win98/shim/videoprt_shim.c`, `src_driver/nvx_disp_rpc.c` — Win98 mode request and native scanout transaction diagnostics.
-- `test/update_win98_driver.sh`, `test/install_win98_graphics_tests.sh`, `test/run_vfio_win98_autoretry.sh` — image update and test flow.
-- Current log: `test_logs/win98-20261126-171840.log`.
+Next, address why display `0x200` is not routed to a second head, tracing the
+upstream NVKMS connector/head assignment path and replacing custom routing
+where possible. Then replace the slow CPU upload presentation with the
+upstream-compatible GPU presentation lifecycle, validate 2D and 3D submission
+and rendered applications, and test representative Turing, Ampere, and Ada
+hardware. Do not claim broad support from this RTX 3070 evidence alone.

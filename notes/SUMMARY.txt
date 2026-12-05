@@ -35,7 +35,7 @@ BO allocation was already implemented in the XP `DRM_NOUVEAU_GEM_NEW` shim and
 maps to miniport-owned NVX allocations; this change adds session ownership
 validation to the special clear operation. The next substantive boundary is a
 real RM-managed Nouveau channel/object lifecycle and validated command
-submission/fence path. Continue keeping Mesa modifications in `mesa_patches/`.
+submission/fence path. Continue keeping Mesa modifications in `patches/mesa9x/project/`.
 
 Latest default-build hardware check: `../test_logs/v3.0.0.5-20261111-194550.log`.
 Normal `full` builds now enable isolated RM-managed GR channel/context setup and
@@ -107,7 +107,7 @@ Historical Phase 2C notes (November 10 and earlier):
   and initialization failures are resolved. Antigravity initializes and
   renders, but through Mesa softpipe.
 - The Mesa submodule is pinned and XP compatibility changes live in the external
-  `../mesa_patches/` directory. The x64 ICD/front-end imports and PE subsystem pass
+  `../patches/mesa9x/project/` directory. The x64 ICD/front-end imports and PE subsystem pass
   audits against the XP guest; the reported `qsort_s`/`GetTickCount64` imports
   are absent from the current package.
 - XP system WGL now initializes the ICD after the legacy XP metadata was aligned
@@ -678,7 +678,7 @@ Hardware OpenGL roadmap — November 8, 2026:
   than a user-mode OpenGL draw path.
 - Phase 2C update (November 9, 2026): Mesa is pinned at
   `cc2dcf9abdc6afc093e85d48e4cfa34eed60a01e`; customizations live in
-  `../mesa_patches/0001-xp-win32-shims.patch`, applied by
+  `../patches/mesa9x/project/0001-xp-win32-shims.patch`, applied by
   `../test/apply_mesa_xp_patches.sh`, keeping the submodule itself pristine. The
   XP-targeted Windows x64 `softpipe` WGL build completed all 876 targets. The
   resulting DLL imports only GDI32, KERNEL32, msvcrt, and USER32, and Wine
@@ -1221,7 +1221,7 @@ This remains a restricted draw path. Mesa reports `softpipe`; the normal cube
 and depth-tested draws remain on the CPU, as do clears and unsupported state.
 The GPU target is 64x16, colors must be flat within each triangle, and the
 kernel still supplies a fixed shader. Mesa customizations remain external in
-`../mesa_patches/`, with the submodule clean at its pinned revision after builds.
+`../patches/mesa9x/project/`, with the submodule clean at its pinned revision after builds.
 Continue toward normal viewport sizes, depth/state and shader support, and
 GPU-backed presentation before considering Phase 2C complete.
 

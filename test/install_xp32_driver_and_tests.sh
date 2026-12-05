@@ -186,13 +186,13 @@ Windows Registry Editor Version 5.00
 "InfSection"="nvx_Inst"
 "ProviderName"="NVIDIA Corporation (XDDM Community Port)"
 "MatchingDeviceId"="pci\\ven_10de&dev_2488"
-"DriverDesc"="NVIDIA GeForce RTX 3070 (GA104 XDDM)"
+"DriverDesc"="NVIDIA XDDM Community Driver"
 
 [\ControlSet001\Control\Class\{4D36E968-E325-11CE-BFC1-08002BE10318}\0001\Settings]
 "InstalledDisplayDrivers"=hex(7):6e,00,76,00,78,00,64,00,69,00,73,00,70,00,00,00,00,00
 "VgaCompatible"=dword:00000000
 "MultiFunctionSupported"=dword:00000001
-"Device Description"="NVIDIA GeForce RTX 3070 (GA104 XDDM)"
+"Device Description"="NVIDIA Display Adapter (XDDM)"
 
 [\ControlSet001\Enum\PCI\VEN_10DE&DEV_2488&SUBSYS_47553842&REV_A1\3&267a616a&0&10]
 "ClassGUID"="{4D36E968-E325-11CE-BFC1-08002BE10318}"

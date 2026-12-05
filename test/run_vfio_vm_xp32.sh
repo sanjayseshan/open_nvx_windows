@@ -10,6 +10,7 @@ NVX_SERIAL_LOG="${NVX_SERIAL_LOG:-$ROOT_DIR/vm_serial.log}"
 NVX_VM_MEMORY_MB="${NVX_VM_MEMORY_MB:-3072}"
 NVX_VNC_ENABLE="${NVX_VNC_ENABLE:-0}"
 NVX_VNC_PORT="${NVX_VNC_PORT:-5911}"
+source "$SCRIPT_DIR/vfio_gpu_config.sh"
 
 NVX_QEMU_NETWORK_ARGS=(-net none)
 if [ "$NVX_VNC_ENABLE" = "1" ]; then
@@ -76,9 +77,9 @@ if ! qemu-img info "$ROOT_DIR/winxp_x32.qcow2" >/dev/null 2>&1; then
 fi
 
 echo "=================================================================="
-echo " Starting Windows XP x32 VM with RTX 3070 VFIO Passthrough        "
+echo " Starting Windows XP x32 VM with configurable VFIO GPU             "
 echo "=================================================================="
-echo "Display Output: Monitor plugged into the RTX 3070"
+echo "GPU: $NVX_GPU_BDF${NVX_GPU_AUDIO_BDF:+ (audio $NVX_GPU_AUDIO_BDF)}"
 echo "Driver CD: $NVX_CDROM_STATUS"
 echo "Serial log: $NVX_SERIAL_LOG"
 echo "Guest RAM: ${NVX_VM_MEMORY_MB} MB (memlock: ${NVX_MEMLOCK_KB} KB)"
@@ -95,8 +96,7 @@ qemu-system-x86_64 \
     -smp 4 \
     -vga none \
     "${NVX_QEMU_NETWORK_ARGS[@]}" \
-    -device vfio-pci,host=01:00.0,multifunction=on,x-vga=on,addr=02.0 \
-    -device vfio-pci,host=01:00.1,addr=02.1 \
+    "${NVX_QEMU_GPU_ARGS[@]}" \
     -drive file="$ROOT_DIR/winxp_x32.qcow2",format=qcow2,if=ide \
     "${NVX_QEMU_CDROM_ARGS[@]}" \
     -object input-linux,id=logitech_kbd,evdev="$LOGITECH_KBD",grab_all=on,repeat=on \

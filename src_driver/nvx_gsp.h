@@ -5,6 +5,7 @@
 #include "nvx_display.h"
 #include "nvx_gr_context.h"
 #include "nvx_3d_abi.h"
+#include "nvx_openrm_os_services.h"
 #include "include/nvx_nvidia_open_shim.h"
 
 #define MAX_NVX_MODES 32
@@ -80,7 +81,7 @@ extern volatile ULONG NvxGrUserSubmitBusy;
 #define NV_PGSP_FALCON_BCR             0x111668
 #endif
 
-/* SEC2 Security Falcon Register Offsets (Ampere GA102/GA104) */
+/* SEC2 security Falcon register offsets (Ampere family). */
 #ifndef NV_PSEC_FALCON_MAILBOX0
 #define NV_PSEC_FALCON_MAILBOX0        0x840040
 #endif
@@ -381,8 +382,11 @@ typedef struct NVX_GR_CLIENT_CHANNEL {
     PVOID Virtual;
     PHYSICAL_ADDRESS Physical;
     ULONG Tsg, ContextShare, Channel, Notifier, Memory;
-    ULONG Objects[5], ClassIds[5]; /* 3D, compute, I2M, 2D, CE */
-    ULONG SubmitToken, RunlistBase, Put, HardwareChannelId;
+    ULONG Objects[5], ObjectClasses[5], ClassIds[5]; /* 3D, compute, I2M, 2D, CE */
+    ULONG SubmitToken, RunlistBase, RunlistId, Put, HardwareChannelId;
+    ULONG UserdOffset, UserdAperture, UserdAttribute, GpfifoEntries;
+    ULONG UsermodeHandle;
+    PVOID UsermodeMapping;
     ULONG DrawTraceCount, CompletedBatches;
     ULONG64 PerfSubmitCount, PerfDwordCount, PerfSubmitLookupSlots;
     ULONG64 PerfSubmitCycles, PerfSubmitMaxCycles, PerfBufferLookupCycles;
@@ -403,14 +407,26 @@ typedef struct NVX_GR_CLIENT_CHANNEL {
     BOOLEAN Ready, Faulted, FaultRejectLogged, FaultCaptureLogged;
     BOOLEAN Promoted, Scheduled, Submitting;
     BOOLEAN TsgAllocated, NotifierAllocated, MemoryAllocated, HardwareIdAllocated;
+    BOOLEAN OpenRmObjects;
     ULONG64 LastFence, CompletedFence;
     NVX_NVC0_BATCH_CAPTURE Nvc0Captures[NVX_NVC0_CAPTURE_BATCH_SLOTS];
 } NVX_GR_CLIENT_CHANNEL;
-#define NVX_GR_CLIENT_USERD_OFFSET 0xb400U
+#define NVX_GR_CLIENT_USERD_OFFSET 0xb400U /* Legacy direct-GSP path only. */
+#define NVX_RM_CLASS_VOLTA_USERMODE_A 0x0000c361U
+#define NVX_RM_USERMODE_BYTES 0x00010000U
+#define NVX_RM_USERMODE_DOORBELL_OFFSET 0x00000090U
+/* Upstream RAMUSERD_GP_GET / GP_PUT occupy dwords 34 and 35. */
+#define NVX_RM_USERD_GP_GET_OFFSET 0x00000088U
+#define NVX_RM_USERD_GP_PUT_OFFSET 0x0000008cU
 #define NVX_GR_CLIENT_CONTEXT_OFFSET 0x200000U
 #define NVX_GR_CLIENT_BACKING_BYTES (NVX_GR_CLIENT_CONTEXT_OFFSET + 12U*1024U*1024U)
 typedef struct NVX_3D_CLIENT_SESSION_ENTRY {
     ULONG64 ClientToken;
+    ULONG ProcessId;
+    ULONG OpenRmClientHandle;
+    ULONG OpenRmDeviceHandle;
+    ULONG OpenRmSubdeviceHandle;
+    ULONG OpenRmVaSpaceHandle;
     NVX_GR_CLIENT_CHANNEL Graphics;
     BOOLEAN Closing;
 } NVX_3D_CLIENT_SESSION_ENTRY;
@@ -440,15 +456,45 @@ typedef struct _NVX_3D_USER_BUFFER_ENTRY {
     ULONG GartPageCount;
     BOOLEAN GartUnmapPending;
     ULONG RmMemoryHandle;
+    ULONG RmVaHandle;
     ULONG64 RmPhysicalOffset;
     ULONG64 RmGpuVa;
     BOOLEAN RmMemoryRegistered;
+    BOOLEAN RmApiOwned;
     PVOID SystemMdl;
     PVOID SystemVirtual;
     PVOID UserVirtual;
     PHYSICAL_ADDRESS SystemPhysical;
 } NVX_3D_USER_BUFFER_ENTRY;
 typedef NVX_3D_USER_BUFFER_ENTRY *PNVX_3D_USER_BUFFER_ENTRY;
+BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
+    ULONG clientHandle, ULONG deviceHandle, ULONG subdeviceHandle,
+    ULONG vaSpaceHandle);
+#if defined(NVX_OPENRM_FULL_RM)
+BOOLEAN Nvx3dOpenRmGetSessionHandles(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG *client, ULONG *device, ULONG *subdevice,
+    ULONG *vaSpace);
+BOOLEAN Nvx3dOpenRmValidateCurrentSession(PVOID HwDeviceExtension,
+    ULONG64 clientToken);
+BOOLEAN Nvx3dOpenRmAllocObject(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG parent,
+    ULONG object, ULONG classId, PVOID parameters, ULONG parametersSize);
+BOOLEAN Nvx3dOpenRmControlObject(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG object,
+    ULONG command, PVOID parameters, ULONG parametersSize);
+BOOLEAN Nvx3dOpenRmFreeObject(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG parent,
+    ULONG object);
+BOOLEAN Nvx3dOpenRmFilterSupportedClasses(PVOID HwDeviceExtension,
+    ULONG64 clientToken, const ULONG *candidates, ULONG candidateCount,
+    ULONG *supportedClasses);
+BOOLEAN Nvx3dOpenRmGetUserdLocation(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG *aperture, ULONG *attribute);
+BOOLEAN Nvx3dOpenRmMapKernelMemory(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG memoryHandle, ULONG length, PVOID *mapping);
+BOOLEAN Nvx3dOpenRmUnmapKernelMemory(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG memoryHandle, PVOID mapping);
+#endif
 typedef struct _NVX_3D_PENDING_BATCH {
     ULONG State; /* 0 free, 1 reserved, 2 queued, 3 being retired */
     ULONG BufferCount;
@@ -469,6 +515,8 @@ typedef struct _NVX_3D_PENDING_COPY {
 typedef struct _NVX_DEVICE_EXTENSION {
     ULONG DeviceId;
     ULONG RevisionId;
+    ULONG PmcBoot0;
+    ULONG Chipset;
     PHYSICAL_ADDRESS PhysicalBar0;
     ULONG Bar0Length;
     PVOID Bar0MmioVirtual;
@@ -478,6 +526,7 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG CurrentModeIndex;
     ULONG NumModes;
     VIDEO_MODE_INFORMATION Modes[MAX_NVX_MODES];
+    NVX_DISPLAY_TIMING ModeTimings[MAX_NVX_MODES];
     ULONG ModeVbeIds[MAX_NVX_MODES];
     PHYSICAL_ADDRESS ModeFramebuffer[MAX_NVX_MODES];
 
@@ -492,6 +541,36 @@ typedef struct _NVX_DEVICE_EXTENSION {
     BOOLEAN GspBootVerified;
     UCHAR Pad[6];
     PVOID DmaAdapter;
+    /* Early reservation for OpenRM's single-range GSP firmware image. */
+    PVOID OpenRmGspImageReserveMdl;
+    PVOID OpenRmGspImageReserveVirtual;
+    PVOID OpenRmGspImageReservePfns;
+    ULONG OpenRmGspImageReserveBytes;
+    ULONG64 OpenRmGspImageReserveDmaAddress;
+    BOOLEAN OpenRmGspImageReserveDmaCommon;
+    UCHAR OpenRmGspImageReservePad[7];
+    NVX_OPENRM_OS_SERVICES OpenRmOsServices;
+    ULONG OpenRmDmaAddressBits;
+    /* Guarded OpenRM lifecycle state; owns nv_state_t/nv_priv_t allocations. */
+    PVOID OpenRmLifecycleState;
+    /* Per-adapter upstream DisplayPort connector state. */
+    PVOID OpenRmDplibState;
+    /* Upstream NVKMS kernel client and allocated device/display handles. */
+    PVOID NvkmsPerOpen;
+    ULONG NvkmsDeviceHandle;
+    ULONG NvkmsNumDisps;
+    ULONG NvkmsDispHandles[8];
+    ULONG NvkmsSurfaceHandles[2];
+    ULONG NvkmsDpyIds[2];
+    BOOLEAN NvkmsModuleLoaded;
+    BOOLEAN NvkmsDeviceAllocated;
+    UCHAR NvkmsReserved[2];
+    /* EVO channel classes are selected from the per-device RM class list. */
+    ULONG OpenRmDisplayCoreClass;
+    ULONG OpenRmDisplayWindowClass;
+    ULONG OpenRmDisplayWindowImmClass;
+    BOOLEAN OpenRmDisplayChannelsReady;
+    BOOLEAN OpenRmPerfBoostAccepted;
     PHYSICAL_ADDRESS GspDmaPhysical;
     PVOID GspDmaVirtual;
     PVOID GspGrContextVirtual;
@@ -536,6 +615,7 @@ typedef struct _NVX_DEVICE_EXTENSION {
     PHYSICAL_ADDRESS PhysicalInstBar;
     ULONG PciBusNumber;
     ULONG PciSlot;
+    ULONG PhysicalInstBarLength;
     ULONG GspAssertCount;
     BOOLEAN GspMmuFaultQueued;
     ULONG GspClientHandle;
@@ -555,11 +635,15 @@ typedef struct _NVX_DEVICE_EXTENSION {
     BOOLEAN NativeDisplayFaulted;
     BOOLEAN NativeDualActive;
     ULONG MonitorSor[8],MonitorProtocol[8];
+    ULONG MonitorDpMaxLinkRate[8],MonitorDpLaneCount[8];
+    BOOLEAN MonitorDpEnhancedFraming[8],MonitorDpTrainingComplete[8];
     BOOLEAN IsSecondaryDisplay;
     PVOID PrimaryDeviceExtension;
     PVOID SecondaryDeviceExtension;
     ULONG SecondaryDpDisplayId;
     BOOLEAN SecondaryDpTrainReady,SecondaryDpEnhancedFraming,SecondaryDpTrainingAttempted;
+    ULONG SecondaryDpMaxLinkRate;
+    ULONG SecondaryDpLaneCount;
     BOOLEAN DualViewAttached;
     ULONG DisplayWindowMask;
     ULONG DisplayHeadCount;
@@ -568,6 +652,11 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG DisplayRoutableMask;
     ULONG DisplayHeadRoutingMap;
     NVX_DISPLAY_TIMING MonitorTiming[8];
+    /* Exact progressive timings decoded from each monitor's EDID. OpenRM
+     * mode setting must use the selected mode's full timing, not just the
+     * preferred/native timing above. */
+    NVX_DISPLAY_TIMING MonitorModes[8][MAX_NVX_MODES];
+    ULONG MonitorModeCount[8];
     ULONG MonitorCount;
     ULONG MonitorIds[8];
     ULONG MonitorEdidBytes[8];
@@ -586,6 +675,7 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG GspGraphicsContextShareHandle;
     ULONG GspGraphicsChannelHandle;
     ULONG GspGraphicsObjectHandle;
+    ULONG GspGraphicsClassId;
     ULONG GspGraphicsComputeObjectHandle;
     ULONG GspGraphicsM2mfObjectHandle;
     ULONG GspGraphicsCopyObjectHandle;
@@ -662,15 +752,70 @@ typedef struct _NVX_DEVICE_EXTENSION {
     UCHAR RpcRxRecord[270336];
 } NVX_DEVICE_EXTENSION, *PNVX_DEVICE_EXTENSION;
 
+#if defined(NVX_OPENRM_FULL_RM)
+NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner);
+NV_STATUS nvx_openrm_detach_gpu(PNVX_DEVICE_EXTENSION owner);
+void *nvx_openrm_get_rmapi(PNVX_DEVICE_EXTENSION owner);
+NvU32 nvx_openrm_get_gpu_device_instance(PNVX_DEVICE_EXTENSION owner);
+NV_STATUS nvx_openrm_set_gc6_blocked(PNVX_DEVICE_EXTENSION owner,
+                                     NvBool blocked);
+NvU32 nvx_openrm_get_gpu_id(PNVX_DEVICE_EXTENSION owner);
+BOOLEAN nvx_nvkms_attach(PNVX_DEVICE_EXTENSION owner);
+void nvx_nvkms_detach(PNVX_DEVICE_EXTENSION owner);
+BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
+                           NvU32 head, const NVX_DISPLAY_TIMING *timing,
+                           NvU32 width, NvU32 height, NvU32 pitch,
+                           NvU64 framebufferAddress);
+BOOLEAN nvx_openrm_get_scanout_surface(PNVX_DEVICE_EXTENSION owner,
+    NvU32 slot, NvU64 bytes, NvU32 *rmClient, NvU32 *rmMemory,
+    NvU64 *allocationBytes);
+NV_STATUS nvx_openrm_share_scanout_object_to_client(
+    PNVX_DEVICE_EXTENSION owner, NvU32 sourceClient, NvU32 sourceMemory,
+    NvU32 targetClient);
+BOOLEAN nvx_openrm_isr(PNVX_DEVICE_EXTENSION owner, PBOOLEAN queueDpc);
+VOID nvx_openrm_isr_dpc(PNVX_DEVICE_EXTENSION owner);
+BOOLEAN nvx_openrm_isr_top_pending(PNVX_DEVICE_EXTENSION owner);
+VOID NvxOpenRmGpuLockReleased(VOID);
+VOID NvxOpenRmTrace(const char *s);
+BOOLEAN nvx_openrm_core_alloc(PNVX_DEVICE_EXTENSION owner, ULONG parent,
+    ULONG object, ULONG classId, PVOID parameters, ULONG parametersSize);
+BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
+    ULONG command, PVOID parameters, ULONG parametersSize);
+BOOLEAN nvx_openrm_core_free(PNVX_DEVICE_EXTENSION owner, ULONG parent,
+    ULONG object);
+BOOLEAN nvx_openrm_core_map_cpu(PNVX_DEVICE_EXTENSION owner, ULONG target,
+    ULONG memory, ULONG64 offset, ULONG64 length, PVOID *address);
+BOOLEAN nvx_openrm_core_unmap_cpu(PNVX_DEVICE_EXTENSION owner, ULONG target,
+    ULONG memory, PVOID address);
+BOOLEAN nvx_openrm_hash_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
+    NvU64 offset, NvU32 bytes, NvU32 *hash);
+BOOLEAN nvx_openrm_copy_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
+                                NvU64 offset, const void *source,
+                                NvU32 bytes);
+BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
+    NvU64 bytes, NvU32 *memoryHandle, NvU32 *contextHandle,
+    NvU64 *offset);
+BOOLEAN nvx_openrm_share_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
+    NvU32 processId, NvU32 *sourceClient, NvU32 *sourceMemory,
+    NvU64 *bytes);
+BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
+    NvU32 slot, NvU32 width, NvU32 height, NvU32 pitch,
+    const NVX_DISPLAY_TIMING *timing);
+BOOLEAN nvx_openrm_create_evo_channels(PNVX_DEVICE_EXTENSION owner);
+BOOLEAN nvx_openrm_release_evo_channels(PNVX_DEVICE_EXTENSION owner);
+BOOLEAN nvx_openrm_submit_evo(PNVX_DEVICE_EXTENSION owner, NvU32 channelIndex,
+    const NvU32 *packet, NvU32 dwordCount);
+#endif
+
 /* GSP Firmware Blobs */
 #ifdef __VXDKERNEL__
 extern const unsigned char *g_pNvxFirmwareStart;
 extern const unsigned char *g_pNvxFirmwareEnd;
-#define _binary_dist_full_gsp_ga104_bin_start g_pNvxFirmwareStart
-#define _binary_dist_full_gsp_ga104_bin_end   g_pNvxFirmwareEnd
+#define _binary_dist_full_gsp_ga10x_bin_start g_pNvxFirmwareStart
+#define _binary_dist_full_gsp_ga10x_bin_end   g_pNvxFirmwareEnd
 #else
-extern const unsigned char _binary_dist_full_gsp_ga104_bin_start[];
-extern const unsigned char _binary_dist_full_gsp_ga104_bin_end[];
+extern const unsigned char _binary_dist_full_gsp_ga10x_bin_start[];
+extern const unsigned char _binary_dist_full_gsp_ga10x_bin_end[];
 #endif
 
 /* Logging utilities */
@@ -681,10 +826,17 @@ VOID LogHex(unsigned long long val);
 BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension);
 BOOLEAN NvxGspInitDisplayChannels(PVOID HwDeviceExtension);
 BOOLEAN NvxGspReleaseDisplayChannels(PVOID HwDeviceExtension);
+BOOLEAN NvxGspVerifyDisplays(PNVX_DEVICE_EXTENSION dev);
+VOID NvxGspLogDisplayChannelState(PNVX_DEVICE_EXTENSION dev);
 BOOLEAN NvxNativeSetSecondaryScanout(PVOID HwDeviceExtension);
+BOOLEAN NvxFlushDmaRange(PVOID Address, ULONG Bytes);
 VOID NvxGspWakeSecondaryDpSink(PVOID HwDeviceExtension);
 VOID NvxGspTrainSecondaryDpLink(PVOID HwDeviceExtension);
+BOOLEAN NvxGspTrainDpLink(PVOID HwDeviceExtension, ULONG displayId,
+                          ULONG laneCount, ULONG linkRate,
+                          BOOLEAN enhancedFraming);
 BOOLEAN NvxGspDiscoverScanout(PVOID HwDeviceExtension,ULONG modeIndex);
+VOID NvxOpenRmDiscoverDisplays(PVOID HwDeviceExtension);
 BOOLEAN NvxGspSubmitCopy(PVOID HwDeviceExtension,ULONG64 dstVa,ULONG64 srcVa,ULONG bytes);
 typedef struct NVX_GPU_COPY_RECT {
     ULONG64 DstVa, SrcVa;
@@ -785,7 +937,7 @@ BOOLEAN NvxGspUpload(PVOID HwDeviceExtension,ULONG64 dstVa,const void *src,ULONG
 
 NVX_GR_CLIENT_CHANNEL *NvxGspFindClientChannel(PVOID, ULONG64);
 BOOLEAN NvxGspOpenClientChannel(PVOID, NVX_3D_CHANNEL_LEASE *, PVOID,
-                               PHYSICAL_ADDRESS, ULONG64, ULONG64);
+                               PHYSICAL_ADDRESS, ULONG64, ULONG64, ULONG);
 BOOLEAN NvxGspCloseClientChannel(PVOID, ULONG64);
 BOOLEAN NvxGspGetClientChannel(PVOID, NVX_3D_CHANNEL_LEASE *);
 VOID NvxGspShutdown(PVOID HwDeviceExtension);

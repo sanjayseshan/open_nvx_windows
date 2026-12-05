@@ -12,6 +12,7 @@ NVX_VM_MEMORY_MB="${NVX_VM_MEMORY_MB:-1024}"
 NVX_IMG="${NVX_IMG:-$ROOT_DIR/win98_small.img}"
 NVX_IMG_FORMAT="${NVX_IMG_FORMAT:-raw}"
 NVX_QEMU_DEBUG_LOG="${NVX_QEMU_DEBUG_LOG:-}"
+source "$SCRIPT_DIR/vfio_gpu_config.sh"
 NVX_QEMU_DEBUG_ARGS=()
 if [ -n "$NVX_QEMU_DEBUG_LOG" ]; then
     NVX_QEMU_DEBUG_ARGS=(-d int,cpu_reset,guest_errors -D "$NVX_QEMU_DEBUG_LOG")
@@ -69,10 +70,10 @@ if ! qemu-img info "$NVX_IMG" >/dev/null 2>&1; then
 fi
 
 echo "=================================================================="
-echo " Starting Windows 98 SE VM with RTX 3070 VFIO Passthrough         "
+echo " Starting Windows 98 SE VM with configurable VFIO GPU              "
 echo "=================================================================="
-echo "Display Output: Monitor plugged into the RTX 3070"
 echo "Driver CD: $NVX_CDROM_STATUS"
+echo "GPU: $NVX_GPU_BDF${NVX_GPU_AUDIO_BDF:+ (audio $NVX_GPU_AUDIO_BDF)}"
 echo "Serial log: $NVX_SERIAL_LOG"
 echo "Guest RAM: ${NVX_VM_MEMORY_MB} MB (memlock: ${NVX_MEMLOCK_KB} KB)"
 echo "Input: Dedicated Logitech keyboard & mouse via evdev to QEMU PS/2"
@@ -86,8 +87,7 @@ qemu-system-x86_64 \
     -smp 2 \
     -vga none \
     -net none \
-    -device vfio-pci,host=01:00.0,multifunction=on,x-vga=on,addr=02.0 \
-    -device vfio-pci,host=01:00.1,addr=02.1 \
+    "${NVX_QEMU_GPU_ARGS[@]}" \
     -drive file="$NVX_IMG",format="$NVX_IMG_FORMAT",if=ide \
     "${NVX_QEMU_CDROM_ARGS[@]}" \
     -object input-linux,id=logitech_kbd,evdev="$LOGITECH_KBD",grab_all=on,repeat=on \

@@ -1,6 +1,62 @@
 /*
- * NVIDIA Ampere GA104 Copy Engine & Channel Subsystem
+ * NVIDIA copy-engine submission and channel helpers
  */
+
+#if defined(NVX_OPENRM_FULL_RM)
+
+/* The legacy CE path below submits handwritten Ampere copy-engine packets
+ * through the direct GSP transport. Full OpenRM owns device/channel setup in
+ * this profile, and that legacy transport is not initialized. Keep these
+ * entrypoints explicitly unavailable until an OpenRM-managed copy channel is
+ * wired here; never report success or silently fall back to BAR programming. */
+static BOOLEAN NvxOpenRmCopyEngineUnavailable(VOID)
+{
+    static volatile LONG reported;
+    if (!__sync_lock_test_and_set(&reported, 1))
+        LogStr("NVX [OPENRM-2D]: RM-managed copy channel is not wired; legacy CE path disabled.\n");
+    return FALSE;
+}
+
+BOOLEAN NvxGspSubmitCopy(PVOID e, ULONG64 d, ULONG64 s, ULONG b)
+{ (void)e; (void)d; (void)s; (void)b; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitCopyRects(PVOID e, const NVX_GPU_COPY_RECT *r, ULONG n)
+{ (void)e; (void)r; (void)n; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitCopyRectsAsync(PVOID e, const NVX_GPU_COPY_RECT *r,
+                                   ULONG n, ULONG slot, ULONG64 *fence)
+{ (void)e; (void)r; (void)n; (void)slot; if (fence) *fence = 0;
+  return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspWaitCopyFence(PVOID e, ULONG slot, ULONG64 fence, ULONG timeout)
+{ (void)e; (void)slot; (void)fence; (void)timeout; return FALSE; }
+BOOLEAN NvxGspSubmitCopy2D(PVOID e, ULONG64 d, ULONG64 s, ULONG sp, ULONG dp,
+                           ULONG row, ULONG lines)
+{ (void)e; (void)d; (void)s; (void)sp; (void)dp; (void)row; (void)lines;
+  return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitCopy2DLocked(PVOID e, ULONG64 d, ULONG64 s, ULONG sp,
+                                 ULONG dp, ULONG row, ULONG lines)
+{ (void)e; (void)d; (void)s; (void)sp; (void)dp; (void)row; (void)lines;
+  return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitMemmove2D(PVOID e, ULONG64 d, ULONG64 s, ULONG pitch,
+                              ULONG row, ULONG lines, BOOLEAN reverse)
+{ (void)e; (void)d; (void)s; (void)pitch; (void)row; (void)lines; (void)reverse;
+  return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitFill(PVOID e, ULONG64 d, ULONG color, ULONG bytes)
+{ (void)e; (void)d; (void)color; (void)bytes; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitFillLocked(PVOID e, ULONG64 d, ULONG color, ULONG bytes)
+{ (void)e; (void)d; (void)color; (void)bytes; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspSubmitFillRect(PVOID e, ULONG64 d, ULONG color, ULONG row,
+                             ULONG pitch, ULONG lines)
+{ (void)e; (void)d; (void)color; (void)row; (void)pitch; (void)lines;
+  return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspUpload(PVOID e, ULONG64 d, const void *src, ULONG bytes)
+{ (void)e; (void)d; (void)src; (void)bytes; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspUploadSpans(PVOID e, ULONG64 d, const NVX_3D_UPLOAD_SPANS *r)
+{ (void)e; (void)d; (void)r; return NvxOpenRmCopyEngineUnavailable(); }
+BOOLEAN NvxGspReadUserColorTargetTile(PVOID e, ULONG64 src, ULONG w, ULONG h,
+    ULONG tile, ULONG tx, ULONG ty, PULONG out, ULONG pixels)
+{ (void)e; (void)src; (void)w; (void)h; (void)tile; (void)tx; (void)ty;
+  (void)out; (void)pixels; return NvxOpenRmCopyEngineUnavailable(); }
+
+#else
 
 static BOOLEAN NvxGspCopySmokeTest(PNVX_DEVICE_EXTENSION dev)
 {
@@ -42,7 +98,7 @@ static BOOLEAN NvxGspCopySmokeTest(PNVX_DEVICE_EXTENSION dev)
     {
         ULONG base=((const ULONG *)dev->RpcRxRecord)[26+62];
         ULONG dbcfg,chcfg,enable;
-        /* GA104's COPY2 runlist is 0xc00400: 1KB windows, not 4KB pages. */
+        /* Use the RM-reported runlist base and validate its register window. */
         if(!base||(base&0x3ff)||dev->Bar0Length<0x304||base>dev->Bar0Length-0x304) {
             LogStr("NVX [COPY]: invalid CE runlist base=");LogHex(base);LogStr("\n");return FALSE;
         }
@@ -1102,3 +1158,5 @@ BOOLEAN NvxGspUploadSpans(PVOID extension,ULONG64 dstVa,
     __sync_lock_release(&NvxGrUserSubmitBusy);
     return result;
 }
+
+#endif /* NVX_OPENRM_FULL_RM */

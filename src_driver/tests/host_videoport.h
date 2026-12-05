@@ -5,12 +5,17 @@
 #include <stdint.h>
 #include <stddef.h>
 typedef void VOID, *PVOID;
+typedef void *HANDLE;
 typedef uint8_t UCHAR, BOOLEAN, *PUCHAR;
 typedef char CHAR;
 typedef uint16_t USHORT, *PUSHORT;
 typedef int32_t VP_STATUS;
 #define NO_ERROR 0
 typedef uint32_t ULONG, *PULONG;
+typedef int32_t LONG;
+typedef size_t SIZE_T;
+typedef uintptr_t ULONG_PTR;
+typedef struct { int64_t QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
 typedef struct { ULONG Eax,Ebx,Ecx,Edx,Esi,Edi,Ebp; } VIDEO_X86_BIOS_ARGUMENTS;
 VP_STATUS VideoPortInt10(PVOID, VIDEO_X86_BIOS_ARGUMENTS *);
 typedef uint64_t ULONG64, *PULONG64;
@@ -54,12 +59,19 @@ typedef struct {
     ULONG MaximumLength;
 } VP_DEVICE_DESCRIPTION, *PVP_DEVICE_DESCRIPTION;
 typedef enum { Error, Warn, Trace, Info } VIDEO_DEBUG_LEVEL;
+typedef enum { VpNonPagedPool = 0, VpPagedPool = 1,
+               VpNonPagedPoolCacheAligned = 4,
+               VpPagedPoolCacheAligned = 5 } VP_POOL_TYPE;
 #define TRUE 1
 #define FALSE 0
 VOID VideoPortDebugPrint(VIDEO_DEBUG_LEVEL, const CHAR *, ...);
 VOID VideoPortZeroMemory(PVOID, ULONG);
 VOID VideoPortMoveMemory(PVOID, PVOID, ULONG);
 VOID VideoPortStallExecution(ULONG);
+PVOID VideoPortAllocatePool(PVOID, VP_POOL_TYPE, SIZE_T, ULONG);
+VOID VideoPortFreePool(PVOID, PVOID);
+PVOID InterlockedExchangePointer(PVOID volatile *, PVOID);
+PVOID InterlockedCompareExchangePointer(PVOID volatile *, PVOID, PVOID);
 PVOID VideoPortGetDmaAdapter(PVOID, PVP_DEVICE_DESCRIPTION);
 VOID VideoPortPutDmaAdapter(PVOID, PVOID);
 PVOID VideoPortAllocateCommonBuffer(PVOID,PVOID,ULONG,PPHYSICAL_ADDRESS,BOOLEAN,PVOID);

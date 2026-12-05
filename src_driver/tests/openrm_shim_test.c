@@ -3,7 +3,13 @@
 #include "nvx_gsp.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Host-only container allocation. Production links NvPort memory_tracking. */
+void *portMemAllocNonPaged(NvLength bytes) { return malloc((size_t)bytes); }
+void *portMemAllocPaged(NvLength bytes) { return malloc((size_t)bytes); }
+void portMemFree(void *memory) { free(memory); }
 
 static PULONG invalidateRegister;
 static int holdInvalidate;
@@ -41,6 +47,44 @@ VOID VideoPortZeroMemory(PVOID d, ULONG l)
 VOID VideoPortStallExecution(ULONG us)
 {
     (void)us;
+}
+
+PVOID VideoPortAllocateCommonBuffer(PVOID extension,PVOID adapter,ULONG bytes,
+                                    PPHYSICAL_ADDRESS physical,BOOLEAN cached,
+                                    PVOID reserved)
+{
+    (void)extension;
+    (void)reserved;
+    assert(adapter==(PVOID)1 && !cached);
+    physical->QuadPart=0x12345000;
+    return malloc(bytes);
+}
+
+VOID VideoPortFreeCommonBuffer(PVOID extension,ULONG bytes,PVOID buffer,
+                               PHYSICAL_ADDRESS physical,BOOLEAN cached)
+{
+    (void)extension;
+    (void)bytes;
+    (void)physical;
+    assert(!cached);
+    free(buffer);
+}
+
+static void test_openrm_dma_services(void)
+{
+    NVX_DEVICE_EXTENSION owner={0};
+    NVX_OPENRM_OS_SERVICES services;
+    NvU64 physical=0;
+    void *buffer;
+
+    owner.DmaAdapter=(PVOID)1;
+    nvx_openrm_init_os_services(&services,&owner);
+    assert(services.Size==sizeof(services));
+    assert(services.Version==NVX_OPENRM_OS_ABI_VERSION);
+    assert(services.AllocateDma && services.FreeDma);
+    buffer=services.AllocateDma(&owner,NULL,4096,&physical,NV_FALSE);
+    assert(buffer && physical==0x12345000);
+    services.FreeDma(&owner,NULL,4096,buffer,physical,NV_FALSE);
 }
 
 static void test_register_access(void)
@@ -170,6 +214,7 @@ int main(void)
     test_falcon_idle();
     test_openrm_channel_memory();
     test_openrm_kick_order();
+    test_openrm_dma_services();
     printf("OpenRM HAL shim tests passed: MMIO, descriptor layout/cache, kick order, MsgQ and Falcon idle.\n");
     return 0;
 }

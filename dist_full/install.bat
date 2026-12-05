@@ -6,13 +6,13 @@ set "SRC_DIR=%~dp0"
 if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
-echo  Installing Antigravity RTX 3070 XDDM + OpenGL + DirectX (WinXP x64)
+echo  Installing NVIDIA OpenRM XDDM + OpenGL + DirectX (WinXP x64)
 echo  Source Folder: %SRC_DIR%
 echo ==========================================================
 echo.
 
 :: Require the complete x64 and WOW64 graphics runtime before changing the guest.
-for %%F in (gsp_ga104.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sys nvxogl32.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
+for %%F in (gsp_ga10x.bin gsp_tu10x.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sys nvxogl32.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
     if not exist "%SRC_DIR%\%%F" (
         echo [ERROR] Missing required x64 package file: %%F
         echo Build and stage the driver, Mesa ICD, and WineD3D outputs first.
@@ -20,10 +20,10 @@ for %%F in (gsp_ga104.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sys nvxogl32.dll
         exit /b 1
     )
 )
-for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do (
     if not exist "%SRC_DIR%\x86\%%F" (
-        echo [ERROR] Missing required x86 WineD3D file: x86\%%F
-        echo Build and stage both WineD3D architectures first.
+        echo [ERROR] Missing required x86 Wine9x/Nine file: x86\%%F
+        echo Build and stage the Wine9x XP switcher and Mesa Nine first.
         pause
         exit /b 1
     )
@@ -49,16 +49,16 @@ set "BACKUP_DIR=%SystemDrive%\nvx_backup"
 if not exist "%BACKUP_DIR%\drivers" mkdir "%BACKUP_DIR%\drivers"
 if not exist "%BACKUP_DIR%\System32" mkdir "%BACKUP_DIR%\System32"
 if not exist "%BACKUP_DIR%\SysWOW64" mkdir "%BACKUP_DIR%\SysWOW64"
-for %%F in (nvxmp.sys gsp_ga104.bin) do if exist "%DRV_DIR%\%%F" copy /y "%DRV_DIR%\%%F" "%BACKUP_DIR%\drivers\%%F" >nul
+for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do if exist "%DRV_DIR%\%%F" copy /y "%DRV_DIR%\%%F" "%BACKUP_DIR%\drivers\%%F" >nul
 for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYS32%\%%F" copy /y "%SYS32%\%%F" "%BACKUP_DIR%\System32\%%F" >nul
-for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYSWOW64%\%%F" copy /y "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
+for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYSWOW64%\%%F" copy /y "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
 echo [1/5] Existing driver and graphics files backed up to %BACKUP_DIR%
 
 :: 2. Install miniport, display DDI, firmware, OpenGL ICDs, and both WineD3D runtimes.
 echo [2/5] Installing x64 and x86 driver, OpenGL, and DirectX components...
-for %%F in (nvxmp.sys gsp_ga104.bin) do copy /y "%SRC_DIR%\%%F" "%DRV_DIR%\%%F" >nul || goto :copy_fail
+for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do copy /y "%SRC_DIR%\%%F" "%DRV_DIR%\%%F" >nul || goto :copy_fail
 for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SYS32%\%%F" >nul || goto :copy_fail
-for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
+for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do (
     if "%%F"=="nvxogl32.dll" (
         copy /y "%SRC_DIR%\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
     ) else (
@@ -81,7 +81,7 @@ for %%F in (test_gpu_accel.exe wglgears.exe ucrtbase.dll) do if exist "%SRC_DIR%
 for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\%%F" >nul || goto :copy_fail
 if exist "%SRC_DIR%\x86\nvxgdi.dl" copy /y "%SRC_DIR%\x86\nvxgdi.dl" "%SystemDrive%\test_accel\x86\nvxgdi.dl" >nul || goto :copy_fail
 for %%F in (test_gpu_accel32.exe wglgears32.exe ucrtbase.dll) do if exist "%SRC_DIR%\x86\%%F" copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul
-for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul || goto :copy_fail
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul || goto :copy_fail
 
 :: 3. Register nvxmp kernel service & display settings in Registry
 echo [3/5] Registering nvxmp service and x64/WOW64 OpenGL ICDs...
@@ -117,22 +117,27 @@ reg add "%OGL_WOW_KEY%" /v Version /t REG_DWORD /d 2 /f %REG_VIEW% >nul
 echo [4/5] Running INF installation and PnP hardware scan...
 rundll32.exe setupapi,InstallHinfSection DefaultInstall 132 %SystemDrive%\nvx_driver\nvx.inf
 
-:: If devcon.exe is available on the system, update PCI\VEN_10DE&DEV_2488 directly
+:: DevCon Update requires an exact hardware ID. Read supported IDs from the INF
+:: so this installer is not tied to one GPU model.
 where devcon.exe >nul 2>&1
 if %ERRORLEVEL%==0 (
-    echo       Found devcon.exe - updating PCI\VEN_10DE^&DEV_2488...
-    devcon.exe update "%SystemDrive%\nvx_driver\nvx.inf" "PCI\VEN_10DE&DEV_2488"
+    echo       Found devcon.exe - updating supported NVIDIA display adapters...
+    for /f "tokens=2 delims=," %%I in ('findstr /i "nvx_Inst, PCI\VEN_10DE" "%SystemRoot%\inf\nvx.inf"') do (
+        devcon.exe update "%SystemDrive%\nvx_driver\nvx.inf" "%%I"
+        if not errorlevel 1 goto :driver_update_done
+    )
 ) else (
     :: Trigger Windows XP PnP bus rescan
     rundll32.exe syssetup,SetupInfObjectInstallAction DefaultInstall 128 %SystemDrive%\nvx_driver\nvx.inf >nul 2>&1
 )
+:driver_update_done
 
 :: 5. Done
 echo [5/5] Installation complete!
 echo.
 echo ==========================================================
 echo  Next Steps:
-echo  1. Open Device Manager (devmgmt.msc). If your RTX 3070 is
+echo  1. Open Device Manager (devmgmt.msc). If your NVIDIA adapter is
 echo     still listed under "Video Controller (VGA Compatible)" or
 echo     "Standard VGA Graphics Adapter", right-click it -^>
 echo     "Update Driver..." and point it to: C:\nvx_driver

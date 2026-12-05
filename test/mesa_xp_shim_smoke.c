@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include "../mesa/src/c11/impl/nvx_win32_xp.h"
+#include "../patches/mesa9x/project/xp_include/nvx_win32_xp.h"
 
 static CONDITION_VARIABLE condition;
 static CRITICAL_SECTION condition_mutex;

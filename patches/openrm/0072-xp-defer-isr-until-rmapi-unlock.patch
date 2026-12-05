@@ -1,0 +1,9 @@
+--- a/src/nvidia/src/kernel/rmapi/rmapi.c
++++ b/src/nvidia/src/kernel/rmapi/rmapi.c
+@@ -37,1 +37,3 @@
+ #include "resource_desc.h"
++extern void NvxOpenRmGpuLockReleased(void);
++
+@@ -618,1 +620,2 @@
+     tlsEntryRelease(g_RmApiLock.tlsEntryId);
++    NvxOpenRmGpuLockReleased();

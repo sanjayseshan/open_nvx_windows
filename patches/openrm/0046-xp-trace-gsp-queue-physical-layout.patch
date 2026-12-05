@@ -1,0 +1,52 @@
+--- a/src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c
++++ b/src/nvidia/src/kernel/gpu/gsp/message_queue_cpu.c
+@@ -300,5 +300,21 @@
+                     pMQCollection->pageTableEntryCount,  // count
+                     pPageTbl);                  // physical address table
++
++    LogStr("NVX [OPENRM-GSP-MEM]: queue shared VA=");
++    LogHex((NvUPtr)pVaKernel);
++    LogStr(" bytes=");
++    LogHex(sharedBufSize);
++    LogStr(" pageTableBytes=");
++    LogHex(pMQCollection->pageTableSize);
++    LogStr(" pageCount=");
++    LogHex(pMQCollection->pageTableEntryCount);
++    LogStr(" firstPA=");
++    LogHex(pPageTbl[0]);
++    LogStr(" secondPA=");
++    LogHex(pPageTbl[1]);
++    LogStr(" lastPA=");
++    LogHex(pPageTbl[pMQCollection->pageTableEntryCount - 1]);
++    LogStr("\n");
+ 
+     pRmQueueInfo->pCommandQueue = NvP64_VALUE(
+         NvP64_PLUS_OFFSET(pVaKernel, pMQCollection->pageTableSize));
+@@ -325,6 +341,27 @@
+     NV_ASSERT(NvP64_PLUS_OFFSET(pVaKernel, sharedBufSize) ==
+               NvP64_PLUS_OFFSET(lastQueueVa, lastQueueSize));
+ 
++    LogStr("NVX [OPENRM-GSP-MEM]: RM queue cmdVA=");
++    LogHex((NvUPtr)pRmQueueInfo->pCommandQueue);
++    LogStr(" cmdOffset=");
++    LogHex((NvUPtr)pRmQueueInfo->pCommandQueue - (NvUPtr)pVaKernel);
++    LogStr(" cmdPA=");
++    LogHex(memdescGetPhysAddr(pMQCollection->pSharedMemDesc, AT_GPU,
++                              pMQCollection->pageTableSize));
++    LogStr(" cmdBytes=");
++    LogHex(pRmQueueInfo->commandQueueSize);
++    LogStr(" statusVA=");
++    LogHex((NvUPtr)pRmQueueInfo->pStatusQueue);
++    LogStr(" statusOffset=");
++    LogHex((NvUPtr)pRmQueueInfo->pStatusQueue - (NvUPtr)pVaKernel);
++    LogStr(" statusPA=");
++    LogHex(memdescGetPhysAddr(pMQCollection->pSharedMemDesc, AT_GPU,
++                              pMQCollection->pageTableSize +
++                              pRmQueueInfo->commandQueueSize));
++    LogStr(" statusBytes=");
++    LogHex(pRmQueueInfo->statusQueueSize);
++    LogStr("\n");
++
+     LogStr("NVX [OPENRM-GSP]: RM queue CPU init begin.\n");
+     nvStatus = _gspMsgQueueInit(pRmQueueInfo);
+     LogStr("NVX [OPENRM-GSP]: RM queue CPU init status="); LogHex(nvStatus); LogStr("\n");

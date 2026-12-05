@@ -1,0 +1,10 @@
+--- a/src/nvidia/src/kernel/rmapi/resource_list.h
++++ b/src/nvidia/src/kernel/rmapi/resource_list.h
+@@ -1478,1 +1478,2 @@
+-RS_ENTRY(
++#if RMCFG_CLASS_NV_CONFIDENTIAL_COMPUTE
++RS_ENTRY(
+@@ -1487,2 +1488,3 @@
+ )
++#endif
+ RS_ENTRY(

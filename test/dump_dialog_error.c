@@ -98,6 +98,15 @@ static BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     EnumChildWindows(hwnd, EnumChildProc, 0);
     mark_seen(hwnd);
 
+    if (is_dialog && contains_ci(title, "End Program") &&
+        contains_ci(g_child_text, "To return to Windows and check the status")) {
+        HWND cancel = FindWindowExA(hwnd, NULL, "Button", "Cancel");
+        if (cancel) {
+            log_com("[MODAL_DISMISSER] Selecting Cancel on the confirmed End Program dialog.\r\n");
+            SendMessageA(cancel, BM_CLICK, 0, 0);
+        }
+    }
+
     BOOL error_dialog = contains_ci(title, "error") || contains_ci(title, "problem") ||
                         contains_ci(title, "exception") || contains_ci(title, "corrupt") ||
                         contains_ci(g_child_text, "encountered a problem") ||

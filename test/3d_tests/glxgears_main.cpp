@@ -487,7 +487,7 @@ static void make_window(const char *name, int x, int y, int width, int height) {
 	}
 
 	/*
-	 * Open NVX 3D client session so the display driver leases the GA104 hardware
+	 * Open NVX 3D client session so the display driver leases the GPU resources
 	 * 3D channel to Mesa's winsys / DRM layer instead of falling back to softpipe.
 	 */
 	NvxOpen3dClientSession(hDC);

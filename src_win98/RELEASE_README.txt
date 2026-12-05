@@ -3,9 +3,11 @@ NVX Windows 98 SE experimental driver — version 4.0.0.45
 
 EXPERIMENTAL PRE-RELEASE. Use only for testing on a recoverable system.
 
-This package targets one primary display and has been tested on an NVIDIA
-GeForce RTX 3070 (GA104). The Win98 GDI solid-fill path and bounded OpenGL /
-Gallium Nine smoke tests have reached the GPU. The general 3D pipeline is
+This package targets one primary display. Runtime testing has been performed
+on an NVIDIA GeForce RTX 3070; the install list also includes upstream Turing,
+Ampere, and Ada device IDs, which are not individually validated. The Win98 GDI
+solid-fill path and bounded OpenGL / Gallium Nine smoke tests have reached the
+GPU. The general 3D pipeline is
 work in progress and slow. 3DMark03 has not passed: its scene has shown
 flashing/black output, and resource allocation and display-mode restore
 failures remain under investigation. Do not expect reliable 3D applications.
@@ -18,7 +20,8 @@ Supported configuration
 ------------------------
 - Windows 98 Second Edition
 - One primary monitor
-- GA104 devices listed in NVX.INF (RTX 3060 / 3060 Ti / 3070 variants)
+- Turing, Ampere, and Ada device IDs listed in NVX.INF (experimental; not all
+  tested)
 - 32-bit color modes; QHD mode depends on the monitor's reported timing
 
 Install
@@ -32,7 +35,7 @@ Install
 4. In Device Manager, open Display adapters and update the display driver.
    Choose "Have Disk" / "Specify a location" and select:
        C:\DRIVERS\NVX\NVX.INF
-5. Select the matching NVIDIA GA104 device and reboot when prompted.
+5. Select the matching NVIDIA device and reboot when prompted.
 
 The NINE subdirectory contains experimental D3D9 components for development
 and testing. INSTALL.BAT stages them but does not register or replace system

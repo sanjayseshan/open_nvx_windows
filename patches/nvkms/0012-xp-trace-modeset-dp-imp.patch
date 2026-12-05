@@ -1,0 +1,55 @@
+--- a/src/nvkms-modeset.c
++++ b/src/nvkms-modeset.c
+@@ -2052,6 +2052,7 @@
+             modesetUpdateState);
+     }
+ 
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6a: DP pre-set begin");
+     if (!nvDpyIdListIsEmpty(modesetUpdateState->connectorIds)) {
+         NVConnectorEvoRec *pConnectorEvo;
+ 
+@@ -2070,9 +2071,13 @@
+         }
+     }
+ 
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6a: DP pre-set complete");
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6b: IMP update begin");
+     nvDoIMPUpdateEvo(pDispEvo,
+                      &modesetUpdateState->updateState);
+-
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6b: IMP update complete");
++
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6c: DP post-set begin");
+     if (!nvDpyIdListIsEmpty(modesetUpdateState->connectorIds)) {
+         NVConnectorEvoRec *pConnectorEvo;
+ 
+@@ -2091,6 +2096,7 @@
+         }
+     }
+ 
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS MODESET: ", "TRACE phase 6c: DP post-set complete");
+     for (NvU32 head = 0; head < pDevEvo->numHeads; head++) {
+         nvEvoPostModesetUnregisterFlipOccurredEvent(pDispEvo, head,
+             modesetUpdateState);
+--- a/src/nvkms-evo.c
++++ b/src/nvkms-evo.c
+@@ -487,13 +487,19 @@
+     NVDevEvoPtr pDevEvo = pDispEvo->pDevEvo;
+ 
+     // IMP pre-modeset
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE pre-IMP begin");
+     pDevEvo->hal->PrePostIMP(pDispEvo, TRUE /* isPre */);
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE pre-IMP complete");
+ 
+     // Do the update
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE core update/kickoff begin");
+     nvEvoUpdateAndKickOff(pDispEvo, TRUE, updateState, TRUE /* releaseElv */);
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE core update/kickoff complete");
+ 
+     // IMP post-modeset
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE post-IMP begin");
+     pDevEvo->hal->PrePostIMP(pDispEvo, FALSE /* isPre */);
++    nvkms_log(NVKMS_LOG_LEVEL_ERROR, "NVKMS IMP: ", "TRACE post-IMP complete");
+ }
+ 
+ /*!

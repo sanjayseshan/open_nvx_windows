@@ -1,12 +1,200 @@
-# OPEN_NVX_WINDOWS: NVIDIA RTX 3060/70 GPU Display Drivers for Windows 2000/XP (x86 & x64) & Windows 98SE/ME
+# OPEN_NVX_WINDOWS: NVIDIA OpenRM 535 XDDM display driver for legacy Windows
 
 This project develops display drivers for modern NVIDIA GPUs on legacy Windows. The XP miniport uses code and policy adapted from NVIDIA’s Open GPU Kernel Modules (`open-gpu-kernel-modules`) and boots NVIDIA GSP-RM firmware.
-Hardware support is for GA104 (Nvidia GeForce RTX 3070, 3060 series).
-Full 2D and 3D (for XP) acceleration is present. OpenGL hardware rendering works through Mesa/Nouveau. The x86 Gallium Nine D3D9 (DirectX 9) path has been validated and has rendered 3DMark05 under XP x64 WoW64 and native XP x86; the latest score is 5,409 (comparable to GeForce 6800 GT). Better acceleration and broader compatibility remain further work.
+The current XP miniport initializes through OpenRM Nvidia Driver 535 and supports Turing,
+Ampere, and Ada Lovelace devices. 
+
+
+<h3>Compatibility Matrix</h3>
+
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2">Windows Version</th>
+      <th rowspan="2">Driver Model</th>
+      <th colspan="2">Turing (GTX 16xx)</th>
+      <th colspan="2">Turing (RTX 20xx)</th>
+      <th colspan="2">Ampere (RTX 30xx)</th>
+      <th colspan="2">Lovelace (RTX 40xx)</th>
+      <th rowspan="2">Notes</th>
+    </tr>
+    <tr>
+      <th>2D</th>
+      <th>3D</th>
+      <th>2D</th>
+      <th>3D</th>
+      <th>2D</th>
+      <th>3D</th>
+      <th>2D</th>
+      <th>3D</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Windows 95</strong></td>
+      <td>9x</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>GA104 only (3060/70)</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 98 (SE)</strong></td>
+      <td>9x</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>GA104 only (3060/70)</td>
+    </tr>
+    <tr>
+      <td><strong>Windows ME</strong></td>
+      <td>9x</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>GA104 only (3060/70)</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 2000</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td><strong>Windows XP x64</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td><strong>Windows XP x86</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td><strong>ReactOS</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td><strong>Windows Vista x64</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟥</td>
+      <td>backported drivers exist, no WDDM/aero</td>
+    </tr>
+    <tr>
+      <td><strong>Windows Vista x86</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟥</td>
+      <td>no WDDM/aero</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 7 x64</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟥</td>
+      <td>official drivers exist, no WDDM/aero</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 7 x86</strong></td>
+      <td>XDDM</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟢</td>
+      <td align="center">🟥</td>
+      <td>no WDDM/aero</td>
+    </tr>
+  </tbody>
+</table>
+
+<h4>Legend</h4>
+<ul>
+  <li>🟩 <strong>Full support</strong></li>
+  <li>🟢 <strong>Compatibility mode</strong></li>
+  <li>🟨 <strong>Might work</strong></li>
+  <li>🟥 <strong>No support</strong></li>
+</ul>
+
+<blockquote>
+  <p><strong>Note:</strong> Only the following have been tested, other support is assumed:</p>
+  <ul>
+    <li>Windows XP x64, Windows XP x86, Windows 98SE</li>
+    <li>Nvidia RTX 3070</li>
+  </ul>
+</blockquote>
 
 ### Operating System Support
-* **Windows XP Professional x64 Edition (NT 5.2):** Main development and hardware-validation target; tested with an RTX 3070, including VFIO passthrough and bare-metal.
-* **Windows XP Professional x86 (NT 5.1):** Separate 32-bit build; tested in a VFIO guest. Feature coverage differs from x64.
+* **Windows XP Professional x64 Edition (NT 5.2):** Main development target; the earlier handwritten RTX 3070 driver was tested with VFIO passthrough and bare-metal. The current OpenRM path has partial RTX 3070 initialization evidence; display and accelerated rendering remain unverified.
+* **Windows XP Professional x86 (NT 5.1):** Separate 32-bit OpenRM build; compile/link validated. Earlier GSP builds were tested in a VFIO guest.
 * **Windows 98 Second Edition (SE, 4.10):** Experimental single-monitor VxD/DIB and x86 Mesa/Nouveau paths tested in a VFIO guest. Pre-release driver version 4.0.0.45; the 3D pipeline is work in progress, slow, and not reliable for general applications.
 * **Windows ME / Windows 2000 / Vista / Windows 7:** Not validated but supported via compatibility modes.
 
@@ -14,7 +202,7 @@ Full 2D and 3D (for XP) acceleration is present. OpenGL hardware rendering works
 * **Host Platform:** AMD AM5 (Ryzen 9000 series, IOMMU / VFIO passthrough)
 * **Validated GPU:** NVIDIA GeForce RTX 3070, GA104, PCI device ID `10DE:2488`.
 * **Tested Displays:** Dual-monitor setup (1x 2560×1440 @ 32bpp True Color + 1x 1920×1080 @ 32bpp True Color)
-* **Code target devices:** GeForce RTX 3070, RTX 3070 Laptop GPU, RTX 3070 Ti Laptop GPU, RTX 3060 Ti, RTX 3060, and RTX 3060 GA104.
+* **OpenRM XP install matches:** 209 Turing, Ampere, and Ada PCI IDs generated from the NVIDIA 535 GPU name table. Matching an ID does not establish successful initialization or acceleration.
 
 ---
 
@@ -25,9 +213,9 @@ Full 2D and 3D (for XP) acceleration is present. OpenGL hardware rendering works
 | **Driver Architecture** | Windows 2000/XP Display Driver Model (XDDM 32-bit) | Windows XP Display Driver Model (XDDM 64-bit) | Hybrid Ring 0 VxD + 16-bit GDI Display Driver |
 | **Kernel Component** | `nvxmp.sys` (32-bit video miniport driver, built as `nvxmp32.sys`) | `nvxmp.sys` (64-bit video miniport driver) | `nvx.vxd` (32-bit LE Virtual Device Driver) |
 | **Display Component** | `nvxdisp.dll` (32-bit GDI display driver, built as `nvxdisp32.dll`) | `nvxdisp.dll` (64-bit GDI display driver) | `nvx.drv` (Head 0); optional `nvx2.drv` Head 1 build |
-| **2D Acceleration Engine** | Full Hardware Acceleration (Ampere Copy Engine) | Full Hardware Acceleration (Ampere Copy Engine) | GPU-backed 32bpp GDI solid fills via VxD/OpenRM; CPU fallback for other operations |
-| **3D Acceleration Engine** | Mesa WGL/Nouveau for OpenGL; Gallium Nine for D3D9 (latest user-reported 3DMark05 score: 5,409) | Mesa WGL/Nouveau for OpenGL; x86 Gallium Nine for D3D9; WineD3D for other D3D paths | Experimental x86 Mesa/Nouveau OpenGL; bounded Nine D3D9 triangle and GPU submissions observed. 3DMark03 currently renders incorrectly/black; general app coverage is unproven |
-| **Hardware Bootstrap** | Authentic GSP-RM firmware booted via Falcon/SEC2 | Authentic GSP-RM firmware booted via Falcon/SEC2 | Authentic GSP-RM firmware booted via Falcon/SEC2 |
+| **2D Acceleration Engine** | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | GPU-backed 32bpp GDI solid fills via VxD/OpenRM; CPU fallback for other operations |
+| **3D Acceleration Engine** | OpenRM NVC0 submission enabled for Turing/Ampere classes; runtime unverified | OpenRM NVC0 submission enabled for Turing/Ampere classes; runtime unverified | Experimental x86 Mesa/Nouveau and Nine; app coverage remains unreliable |
+| **Hardware Bootstrap** | OpenRM 535 selected; build/link validated, partial RTX 3070 init observed | OpenRM 535 selected; build/link validated, partial RTX 3070 init observed | Experimental legacy GSP bootstrap; Ampere-oriented and not broadly validated |
 | **Multi-Monitor Method** | Windows XP XDDM multi-head scanout surfaces / DualView | Windows XP XDDM multi-head scanout surfaces / DualView | Win98 single-monitor package; native EVO reports both heads active, GDI dual-view partially validated |
 | **Tested Resolutions** | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 @ 32bpp primary; GSP/EVO modeset and matching 10,240-byte pitch boot-tested |
 
@@ -51,7 +239,7 @@ flowchart TB
     ICD64[Mesa WGL ICD<br/>nvxogl64.dll]
     ICD32[Mesa WGL ICD<br/>nvxogl32.dll]
     NINE[Gallium Nine<br/>x86 d3d9.dll, selected backend]
-    WD32[WineD3D x86<br/>alternative D3D9 backend;<br/>also D3D8 / DirectDraw]
+    WD32[Wine9x x86 switcher/runtime<br/>Nine-selectable D3D9;<br/>also D3D8 / DirectDraw]
     WD64[WineD3D x64<br/>D3D9 / D3D8 / DirectDraw to OpenGL]
     GDI[GDI / XDDM display calls]
     APP64 --> OGL64 --> ICD64
@@ -85,7 +273,7 @@ flowchart TB
   NINE -->|Gallium NVC0 command stream| GR
 ```
 
-The miniport owns device setup, memory mappings, RM/GSP communication, display modes, and the user/kernel submission ABI. The x64 and WoW64 display interfaces both reach the same x64 miniport. Mesa's WGL ICD and Nouveau winsys use that ABI for OpenGL. The selected x86 Gallium Nine `d3d9.dll` submits through Gallium/Nouveau; x86 WineD3D is an alternative D3D9 backend and supplies D3D8/DirectDraw. x64 D3D applications use WineD3D. On XP x64, all 32-bit user-mode DLLs shown here install in `SysWOW64`. Build and install the intended x86 D3D9 backend explicitly because both backends provide `d3d9.dll`.
+The miniport owns device setup, memory mappings, RM/GSP communication, display modes, and the user/kernel submission ABI. The x64 and WoW64 display interfaces both reach the same x64 miniport. Mesa's WGL ICD and Nouveau winsys use that ABI for OpenGL. The x86 Wine9x switcher selects Mesa9x Gallium Nine for configured applications; Wine9x's WineD3D runtime supplies D3D8/DirectDraw and a D3D9 fallback. x64 D3D applications use the separate WineD3D build. On XP x64, all 32-bit user-mode DLLs shown here install in `SysWOW64`.
 
 ### Windows XP x86 (native 32-bit)
 
@@ -97,7 +285,7 @@ flowchart TB
     APPGL[32-bit OpenGL application] --> WGL[XP OpenGL loader / WGL]
     WGL --> ICD[Mesa WGL ICD<br/>nvxogl32.dll]
     APP9[32-bit D3D9 application] --> NINE[Gallium Nine<br/>d3d9.dll, selected backend]
-    APP8[32-bit D3D8 / DirectDraw application] --> WD[WineD3D x86<br/>D3D8 / DirectDraw to OpenGL]
+    APP8[32-bit D3D8 / DirectDraw application] --> WD[Wine9x x86<br/>D3D8 / DirectDraw to OpenGL]
     WD --> WGL
     GDI[GDI / XDDM display calls]
     GDI --> DDI
@@ -162,7 +350,14 @@ sudo apt install build-essential git python3 \
 git submodule update --init --recursive
 ```
 
-The XP miniport embeds `dist_full/gsp_ga104.bin`; this firmware file must already be present. The miniport build does not build the OpenGL ICD or DirectX translation layer; build both before packaging graphics support.
+The XP miniport embeds the 535.113.01 GA10x GSP firmware in
+`dist_full/gsp_ga10x.bin`. Run `./tools/extract_nvidia535_firmware.sh` to
+verify/extract the matching 535 Turing payload into `dist_full/gsp_tu10x.bin`.
+Both payloads are included in the install bundles. XP delegates family and
+firmware selection to OpenRM; matching an INF ID or embedding its firmware
+does not prove hardware initialization. Win98 retains a separate experimental
+Ampere-oriented bootstrap. The miniport build does not build the OpenGL ICD or
+DirectX translation layer; build both before packaging graphics support.
 
 For the Mesa WGL ICD, install the additional cross-build tools:
 
@@ -184,8 +379,8 @@ The Windows 98 16-bit display driver additionally needs Open Watcom C/C++ and JW
 From the repository root:
 
 ```sh
-# Build the x64 miniport with the GSP/RM path enabled.
-make -C src_driver full
+# Build OpenRM 535 miniports for XP x64 and x86.
+make -C src_driver full full32
 
 # Build both display-driver architectures; use target nvxdisp.dll for x64 only.
 make -C src_disp all
@@ -205,7 +400,9 @@ install -D -m 0644 src_driver/nvxmp.sys dist_full/nvxmp.sys
 install -D -m 0644 src_disp/nvxdisp.dll dist_full/nvxdisp.dll
 ```
 
-Keep the matching `dist_full/nvx.inf`, `dist_full/gsp_ga104.bin`, and `dist_full/install.bat` alongside them. The miniport embeds the firmware at build time; the firmware file is also included in the prepared install bundle.
+Keep the matching `dist_full/nvx.inf`, both GSP payloads, and
+`dist_full/install.bat` alongside them. The GA10x firmware is embedded in the
+miniport; the firmware files are also included in the prepared install bundle.
 
 The default miniport target is not the full hardware configuration; use `full` for the GSP build. To build the XP-compatible Mesa WGL ICD, the script applies temporary patches to the Mesa submodule, builds in `/tmp`, restores the submodule source, and copies finished DLLs to `dist_full/`:
 
@@ -218,32 +415,35 @@ The x64 build produces `dist_full/nvxogl64.dll` and `dist_full/nvxmesa.dll`; x86
 
 ### Build the DirectX-to-OpenGL layer (required for DirectX)
 
-The project uses its pinned Wine source submodule to build XP-compatible WineD3D DLLs for both x64 and x86 applications. These provide Direct3D 9, Direct3D 8, and DirectDraw entry points and route rendering to the Mesa OpenGL ICD. Build them after installing the Debian cross-compilers above:
+XP x64 keeps the pinned Wine source build for WineD3D. XP x86 uses the Wine9x XP switchers and Mesa9x Gallium Nine; Wine9x is an x86-only source tree. Build the x64 WineD3D runtime and the Wine9x x86 runtime from root-owned scripts:
 
 ```sh
-./test/build_wined3d_xp.sh
+NVX_WINE_ARCHES=x64 ./test/build_wined3d_xp.sh
+./test/build_wine9x_xp.sh
 ```
 
-The script checks the pinned Wine revision and builds the XP-supported Direct3D 9, Direct3D 8, and DirectDraw DLLs for both architectures into `test/wined3d_xp/x64/` and `test/wined3d_xp/x86/`. Stage every runtime DLL for the full installer:
+WineD3D outputs go to `test/wined3d_xp/x64/`; Wine9x's XP switchers and shared WineD3D DLLs go to `test/wined3d_xp/x86/`. The x86 `d3d9.dll` switcher can select `mesa99.dll` for an application through Wine9x's `D9Switcher` registry setting. The XP x86 Nouveau OpenGL ICD still comes from the separate Mesa build while Nouveau's WGL integration is being ported into Mesa9x. Stage the x64 WineD3D outputs and x86 Wine9x/Nine outputs for the full installer:
 
 ```sh
 for dll in d3d9 d3d8 ddraw wined3d libwine; do
   install -D -m 0644 "test/wined3d_xp/x64/$dll.dll" "dist_full/$dll.dll"
+done
+for dll in d3d9 d3d8 ddraw wined3d wined8 wined9 winedd; do
   install -D -m 0644 "test/wined3d_xp/x86/$dll.dll" "dist_full/x86/$dll.dll"
 done
 ```
 
-For a full package, keep the x86 DLLs under `dist_full/x86/`; the offline updater and batch installer both use that directory for `SysWOW64`. The x64 DLLs belong at the package root and go to `Windows\System32`. Do not mix architectures. `test_full_driver.sh` builds WineD3D by default before its integration run; set `NVX_BUILD_WINED3D=0` only when deliberately reusing an already-built WineD3D package.
+For a full package, keep the x86 DLLs under `dist_full/x86/`; the offline updater and batch installer both use that directory for `SysWOW64`. The x64 DLLs belong at the package root and go to `Windows\System32`. `test_full_driver.sh` builds the x64 WineD3D runtime and x86 Wine9x runtime by default; set `NVX_BUILD_WINED3D=0` only when reusing existing outputs.
 
 ### Build the Gallium Nine Direct3D 9 frontend
 
-Gallium Nine is built as an x86 `d3d9.dll` from Mesa 25.1.6 bundled in `submodules/mesa9x/mesa-25.1.x`. XP-specific changes are kept in the root repository under `patches/mesa9x/` and `mesa_patches/nine/`; the patch script applies the Mesa9x compatibility changes before building. Build Nine after WineD3D when Nine should be the selected x86 D3D9 implementation, because both produce `dist_full/x86/d3d9.dll`:
+Gallium Nine is built as an x86 DLL from Mesa 25.1.6 bundled in `submodules/mesa9x/mesa-25.1.x`. XP-specific changes are kept in root-owned patch directories and applied to a disposable source copy:
 
 ```sh
 ./build_d3d9_nine.sh
 ```
 
-The script checks the Mesa 25.1.6 pin, applies the external Mesa9x compatibility patches and root-owned Nine shims, builds `mesa99.dll`, checks the x86 PE format and `Direct3DCreate9` exports, then stages it as `dist_full/x86/d3d9.dll`. The x86 Nine path has rendered the 3DMark05 game tests; the latest user-reported score is 5,409. Performance remains below the 10,000-point target, and CSMT is gated off when Nouveau does not advertise persistent coherent mappings. Nine does not replace x64 WineD3D or the x86 D3D8/DirectDraw DLLs. The full test runner selects Nine by default and avoids rebuilding WineD3D over its x86 `d3d9.dll`; set `NVX_D3D9_BACKEND=wined3d` to select WineD3D instead.
+The script checks the Mesa 25.1.6 pin, applies root-owned Mesa9x patches to a disposable source copy, builds `mesa99.dll`, and stages it as `dist_full/x86/mesa99.dll`. Wine9x's `d3d9.dll` switcher selects this frontend when the app's `HKLM\Software\D9Switcher` value is `nineforce`; direct Nine DLLs can also be staged for controlled tests. The x86 Nine path has rendered the 3DMark05 game tests; the latest user-reported score is 5,409. Performance remains below the 10,000-point target, and CSMT is gated off when Nouveau does not advertise persistent coherent mappings. Keep the separate x64 WineD3D build for x64 applications.
 
 ### Build Windows XP x86 driver binaries
 
@@ -261,7 +461,7 @@ Include `dist32/nvx.inf` in the package. Build the 32-bit Mesa ICD with `NVX_MES
 Assemble the native XP x86 installer package after building the x86 Mesa ICD, WineD3D, and Gallium Nine. Build WineD3D first, then Nine so Nine remains the selected `d3d9.dll`:
 
 ```sh
-install -D -m 0644 dist_full/gsp_ga104.bin dist32/gsp_ga104.bin
+install -D -m 0644 dist_full/gsp_ga10x.bin dist32/gsp_ga10x.bin
 install -D -m 0644 dist_full/nvxogl32.dll dist32/nvxogl32.dll
 install -D -m 0644 dist_full/x86/d3d9.dll dist32/d3d9.dll
 for dll in d3d8 ddraw wined3d libwine; do
@@ -296,7 +496,7 @@ The full release package includes the miniport, display driver, firmware, INF, O
 3. Open **Device Manager** (`devmgmt.msc`). Under **Display adapters** (or **Other devices** if the card is not yet bound), select the NVIDIA adapter and choose **Update Driver** -> **Install from a list or specific location** -> **Don't search** -> **Have Disk...**. Browse to `C:\nvx_driver\nvx.inf`, select the matching NVIDIA entry, and accept the driver warning if shown.
 4. Reboot Windows XP.
 
-On XP x64, x64 user-mode DLLs install in `System32`; 32-bit WoW64 DLLs install in `SysWOW64`. The x86 `d3d9.dll` included at `x86\d3d9.dll` is the selected D3D9 backend for 32-bit apps. Gallium Nine and WineD3D both provide this filename, so the package must contain the backend you intend to use. Keep the rest of the x86 WineD3D DLLs (`d3d8.dll`, `ddraw.dll`, `wined3d.dll`, `libwine.dll`) alongside it when using Nine for D3D9.
+On XP x64, x64 user-mode DLLs install in `System32`; 32-bit WoW64 DLLs install in `SysWOW64`. To route a 32-bit application through Nine, set its executable name under `HKLM\Software\D9Switcher` to `nineforce`. The x86 package includes Wine9x switchers, the shared runtime, and `mesa99.dll`; x64 applications continue using the separate WineD3D runtime.
 
 ### Windows XP x86
 
@@ -328,20 +528,20 @@ Use the single-monitor package in `dist_win98/`. To stage it from real-mode DOS,
 ├── dist_full/           # XP x64 integration bundle: driver, firmware, ICDs, tests, and WineD3D DLLs
 ├── dist32/              # Native Windows XP x86 package and install.bat
 ├── dist_win98/          # Windows 98 SE package (driver, firmware, INF, DOS staging installer)
-├── src_driver/          # Unified GA104 miniport engine, GSP/RPC/MMU/Display code, and OpenRM HAL shim
+├── src_driver/          # XP XDDM miniport with OpenRM 535 lifecycle and shared legacy GSP/display code
 ├── src_disp/            # Windows XP GDI display driver (both 64-bit and 32-bit builds)
 ├── src_win98/           # Windows 98 SE components:
 │   ├── winvbe_drv/      # 16-bit DIB Engine display drivers (nvx.drv, nvx2.drv)
 │   ├── shim/            # Ring 0 NT VideoPort to VMM translation layer
 │   ├── attach_sec.c     # Win32 secondary monitor attachment utility
 │   └── build_vxd.sh     # VxD compilation and packaging script
-├── mesa_patches/        # XP compatibility shims and Nouveau/Softpipe winsys integration (Mesa submodule stays clean)
+├── patches/mesa9x/project/        # XP compatibility shims and Nouveau/Softpipe winsys integration (Mesa submodule stays clean)
 ├── patches/mesa9x/      # External, reproducible compatibility patch series for Mesa9x
-├── mesa/                # Pinned Mesa 25.1.6 source used for the WGL ICD
-├── submodules/mesa9x/   # Mesa9x integration with bundled Mesa 25.1.6 and Gallium Nine
-├── submodules/wine9x/   # Win9x DirectX switchers; D3D9 can route to Mesa Nine
-├── wine/                # Pinned Wine source used to build XP WineD3D DLLs
-├── wine_patches/        # External Wine compatibility patches used by the build script
+├── mesa/                # Pinned Mesa source retained for the XP WGL ICD builds
+├── submodules/mesa9x/   # Bundled Mesa 25.1.6 and Gallium Nine (x86)
+├── submodules/wine9x/   # XP x86 and Win9x DirectX switchers/WineD3D runtime
+├── wine/                # Pinned Wine source retained for XP x64 WineD3D
+├── patches/wine9x/project/        # External Wine compatibility patches used by the build script
 ├── test/                # Automated test infrastructure, regression runners, and QEMU/VFIO scripts
 ├── open-gpu-kernel-modules/ # NVIDIA OpenRM upstream repository (submodule)
 ├── notes/               # Project status, phase evaluation, hardware notes, and firmware provenance

@@ -4,7 +4,7 @@ set -euo pipefail
 NVX_PCI_ID="${1:-0000:01:00.0}"
 NVX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NVX_ROM_NODE="/sys/bus/pci/devices/$NVX_PCI_ID/rom"
-NVX_OUTPUT="$NVX_ROOT/firmware/ga104-vbios.rom"
+NVX_OUTPUT="$NVX_ROOT/firmware/captured-vbios.rom"
 
 if [ "$EUID" -ne 0 ]; then
     echo "Run as root: sudo $0 [PCI_ID]" >&2

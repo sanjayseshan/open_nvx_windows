@@ -229,7 +229,7 @@ Prioritize integrating Mesa Nouveau NVC0 as the long-term OpenGL path. The activ
 
 ## Current NVX transport helper (November 11, 2026)
 
-`../mesa_patches/nvx_winsys.[ch]` and `nvx_winsys_win32.[ch]` centralize XP Escape calls for caps, opaque buffer allocation/free, bounded uploads/downloads, and fence waits. New `nvx_nouveau_bo.[ch]` wraps that transport with BO references, last-use fence waits, a CPU shadow map, download-on-map, and upload-on-write-unmap. `../test/nvx_winsys_test.c` exercises transfer chunking and BO mapping/lifetime with mocked transport; the mock supports multiple simultaneous BOs with independent storage and checks content isolation, unique handles/GPU VAs, and independent fence-before-free ordering. `make -C src_driver check` passes under ASan/UBSan, and the BO source compiles with x86 and x64 MinGW. This is a BO adapter primitive only: it is not yet wired into Mesa's `nouveau.c`, and there is still no Nouveau device/context/object integration, BO placement/import/export, relocatable pushbuffer, or generic NVC0 submission.
+`../patches/mesa9x/project/nvx_winsys.[ch]` and `nvx_winsys_win32.[ch]` centralize XP Escape calls for caps, opaque buffer allocation/free, bounded uploads/downloads, and fence waits. New `nvx_nouveau_bo.[ch]` wraps that transport with BO references, last-use fence waits, a CPU shadow map, download-on-map, and upload-on-write-unmap. `../test/nvx_winsys_test.c` exercises transfer chunking and BO mapping/lifetime with mocked transport; the mock supports multiple simultaneous BOs with independent storage and checks content isolation, unique handles/GPU VAs, and independent fence-before-free ordering. `make -C src_driver check` passes under ASan/UBSan, and the BO source compiles with x86 and x64 MinGW. This is a BO adapter primitive only: it is not yet wired into Mesa's `nouveau.c`, and there is still no Nouveau device/context/object integration, BO placement/import/export, relocatable pushbuffer, or generic NVC0 submission.
 
 The latest hardware log `../test_logs/v3.0.0.2-20261111-114618.log` confirms the active renderer is still the bridge path: 106 callbacks/batches and 104 validated clears are logged; the no-depth cube matched its reference (`reference_diff=0`), while the depth-enabled cube differed by 11876 pixels. ABI 12 reported `PCI=2488`, `chipset=0x170`, `VRAM-aperture=67108864`, and `GART=0`. WGL's HDC-backed Nouveau device adapter reported `ready=1`, proving the HDC-to-NVX discovery call works in the guest. All 100 WGL frames completed. The separate NVC0 clear and 3D probes passed; firmware assertions remained at the startup count of one. This is not evidence that Nouveau is rendering OpenGL: WGL still uses softpipe and its diagnostic bridge.
 
@@ -361,7 +361,7 @@ an XP WGL context to NVC0 or present its target.
 The required external Mesa delta needs an XP factory taking the active `HDC`
 and an NVX winsys/device, plus a present path that copies or flips the
 GPU-owned target through a validated miniport operation. Package these as a
-patch in `../mesa_patches/` and apply/reverse it in `../test/build_mesa_xp64.sh`; do
+patch in `../patches/mesa9x/project/` and apply/reverse it in `../test/build_mesa_xp64.sh`; do
 not edit the Mesa submodule in place. The factory must not claim success until
 it can create and destroy a real NVC0 context with resources and fences. The
 presentation path should avoid per-draw CPU readback.
@@ -505,7 +505,7 @@ parsing, translation, and hardware pixels but not NVC0 runtime integration.
 Continue with BO mapping and transfers, context/object setup, fences, then
 shader-backed draw submission; do not advertise general GL acceleration
 before those gates pass. Keep the Mesa submodule pinned and clean; all
-adaptations belong in `../mesa_patches/` and `../src_driver/`.
+adaptations belong in `../patches/mesa9x/project/` and `../src_driver/`.
 
 ## NVC0 screen-start call requirements (verified against pinned sources)
 

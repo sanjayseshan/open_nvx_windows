@@ -1,0 +1,447 @@
+diff --git a/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_buffer.c b/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_buffer.c
+index 6d73bb14..16faa036 100644
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_buffer.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_buffer.c
+@@ -11,6 +11,10 @@
+ #include "nouveau_buffer.h"
+ #include "nouveau_mm.h"
+ 
++#ifdef NVX_XP_WIN32_SHIMS
++#include <xf86drm.h>
++#endif
++
+ struct nouveau_transfer {
+    struct pipe_transfer base;
+ 
+@@ -529,8 +533,17 @@ nouveau_buffer_transfer_flush_region(struct pipe_context *pipe,
+    struct nouveau_transfer *tx = nouveau_transfer(transfer);
+    struct nv04_resource *buf = nv04_resource(transfer->resource);
+ 
+-   if (tx->map)
++   if (tx->map) {
++#ifdef NVX_XP_WIN32_SHIMS
++      if (buf->bo) {
++         struct nouveau_context *nv = nouveau_context(pipe);
++         struct nouveau_drm *drm = nouveau_drm(&nv->screen->device->object);
++         NvxXf86DrmMarkBufferDirtyRange(drm->fd, buf->bo->handle,
++            buf->offset + tx->base.box.x + box->x, box->width);
++      }
++#endif
+       nouveau_transfer_write(nouveau_context(pipe), tx, box->x, box->width);
++   }
+ 
+    util_range_add(&buf->base, &buf->valid_buffer_range,
+                   tx->base.box.x + box->x,
+@@ -557,8 +570,16 @@ nouveau_buffer_transfer_unmap(struct pipe_context *pipe,
+ 
+    if (tx->base.usage & PIPE_MAP_WRITE) {
+       if (!(tx->base.usage & PIPE_MAP_FLUSH_EXPLICIT)) {
+-         if (tx->map)
++         if (tx->map) {
++#ifdef NVX_XP_WIN32_SHIMS
++            if (buf->bo) {
++               struct nouveau_drm *drm = nouveau_drm(&nv->screen->device->object);
++               NvxXf86DrmMarkBufferDirtyRange(drm->fd, buf->bo->handle,
++                  buf->offset + tx->base.box.x, tx->base.box.width);
++            }
++#endif
+             nouveau_transfer_write(nv, tx, 0, tx->base.box.width);
++         }
+ 
+          util_range_add(&buf->base, &buf->valid_buffer_range,
+                         tx->base.box.x, tx->base.box.x + tx->base.box.width);
+diff --git a/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_winsys.h b/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_winsys.h
+index cad8dc3e..9c6e8c12 100644
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_winsys.h
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nouveau_winsys.h
+@@ -99,6 +99,8 @@ PUSH_KICK(struct nouveau_pushbuf *push)
+    simple_mtx_unlock(&ppush->screen->fence.lock);
+ }
+ 
++bool nouveau_pushbuf_xp_batch_limit_reached(struct nouveau_pushbuf *push);
++
+ static inline int
+ PUSH_VAL(struct nouveau_pushbuf *push)
+ {
+diff --git a/mesa-25.1.x/src/gallium/drivers/nouveau/nvc0/nvc0_vbo.c b/mesa-25.1.x/src/gallium/drivers/nouveau/nvc0/nvc0_vbo.c
+index ce2c8807..dec81aca 100644
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nvc0/nvc0_vbo.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nvc0/nvc0_vbo.c
+@@ -1166,7 +1166,8 @@ nvc0_draw_vbo(struct pipe_context *pipe, const struct pipe_draw_info *info,
+          drawid++;
+    }
+ 
+-   PUSH_KICK(push);
++   if (PUSH_VAL(push) || nouveau_pushbuf_xp_batch_limit_reached(push))
++      PUSH_KICK(push);
+    simple_mtx_unlock(&nvc0->screen->state_lock);
+ 
+    nvc0->base.kick_notify = nvc0_default_kick_notify;
+diff --git a/mesa-25.1.x/src/gallium/frontends/nine/adapter9.c b/mesa-25.1.x/src/gallium/frontends/nine/adapter9.c
+index fe3fe375..2efe23aa 100644
+--- a/mesa-25.1.x/src/gallium/frontends/nine/adapter9.c
++++ b/mesa-25.1.x/src/gallium/frontends/nine/adapter9.c
+@@ -826,6 +826,12 @@ NineAdapter9_GetDeviceCaps( struct NineAdapter9 *This,
+     pCaps->MaxVertexBlendMatrixIndex = 8; /* D3DTS_WORLDMATRIX(0..8) */
+ 
+     pCaps->MaxPointSize = screen->caps.max_point_size;
++    /* NVC0 reports 63 to Gallium, but 3DMark05's D3D9 support gate expects
++     * 64. Keep this one-pixel D3D compatibility adjustment scoped to Nouveau;
++     * native point rasterization remains limited by the hardware. */
++    if (screen->caps.vendor_id == 0x10de &&
++        pCaps->MaxPointSize >= 63.0f && pCaps->MaxPointSize < 64.0f)
++        pCaps->MaxPointSize = 64.0f;
+ 
+     pCaps->MaxPrimitiveCount = 0x555555; /* <- wine, really 0xFFFFFFFF; */
+     pCaps->MaxVertexIndex = 0xFFFFFF; /* <- wine, really 0xFFFFFFFF */
+diff --git a/mesa-25.1.x/src/gallium/frontends/nine/device9.c b/mesa-25.1.x/src/gallium/frontends/nine/device9.c
+index 64f6c7a3..a0feb8af 100644
+--- a/mesa-25.1.x/src/gallium/frontends/nine/device9.c
++++ b/mesa-25.1.x/src/gallium/frontends/nine/device9.c
+@@ -2979,6 +2979,62 @@ NineBeforeDraw( struct NineDevice9 *This )
+     update_managed_buffers(This);
+ }
+ 
++/* Temporary XP/Nouveau diagnostic: correlate a D3D DrawPrimitive request
++ * with the Nine vertex-buffer objects before CSMT queues the pipe draw. */
++static void
++nvx_trace_draw_primitive_range(struct NineDevice9 *This,
++                               D3DPRIMITIVETYPE PrimitiveType,
++                               UINT StartVertex, UINT PrimitiveCount)
++{
++    static volatile LONG trace_count;
++    const unsigned vertex_count =
++        prim_count_to_vertex_count(PrimitiveType, PrimitiveCount);
++    unsigned i;
++
++    if (!vertex_count)
++        return;
++
++    for (i = 0; i < This->caps.MaxStreams; ++i) {
++        struct NineVertexBuffer9 *vb = This->state.stream[i];
++        const unsigned stride = This->state.vtxstride[i];
++        const unsigned state_offset = This->state.vtxbuf[i].buffer_offset;
++        const DWORD stream_frequency = This->state.stream_freq[i];
++        unsigned resource_offset = 0;
++        struct pipe_resource *resource;
++        unsigned long long end_byte;
++        char message[256];
++
++        /* Instance-data streams advance per instance, not per vertex. */
++        if (!vb || !stride ||
++            (stream_frequency & D3DSTREAMSOURCE_INSTANCEDATA))
++            continue;
++        end_byte = (unsigned long long)state_offset +
++                   ((unsigned long long)StartVertex + vertex_count) * stride;
++        if (end_byte <= vb->base.size)
++            continue;
++
++        resource = NineVertexBuffer9_GetResource(vb, &resource_offset);
++        if (InterlockedIncrement(&trace_count) > 32)
++            return;
++
++        wsprintfA(message,
++                  "[NINE_DRAW_OOB] type=%lu start=%lu prim_count=%lu vertices=%lu stream=%lu logical_size=%lu state_offset=%lu stride=%lu resource_size=%lu resource_offset=%lu usage=%08lx pool=%lu\r\n",
++                  (unsigned long)PrimitiveType,
++                  (unsigned long)StartVertex,
++                  (unsigned long)PrimitiveCount,
++                  (unsigned long)vertex_count,
++                  (unsigned long)i,
++                  (unsigned long)vb->base.size,
++                  (unsigned long)state_offset,
++                  (unsigned long)stride,
++                  (unsigned long)(resource ? resource->width0 : 0),
++                  (unsigned long)resource_offset,
++                  (unsigned long)vb->base.base.usage,
++                  (unsigned long)vb->base.base.pool);
++        OutputDebugStringA(message);
++    }
++}
++
+ static void
+ NineAfterDraw( struct NineDevice9 *This )
+ {
+@@ -3031,6 +3087,9 @@ NineDevice9_DrawPrimitive( struct NineDevice9 *This,
+     DBG("iface %p, PrimitiveType %u, StartVertex %u, PrimitiveCount %u\n",
+         This, PrimitiveType, StartVertex, PrimitiveCount);
+ 
++    nvx_trace_draw_primitive_range(This, PrimitiveType, StartVertex,
++                                   PrimitiveCount);
++
+     /* Tracking for dynamic SYSTEMMEM */
+     for (i = 0; i < This->caps.MaxStreams; i++) {
+         unsigned stride = This->state.vtxstride[i];
+diff --git a/mesa-25.1.x/src/gallium/frontends/nine/nine_state.c b/mesa-25.1.x/src/gallium/frontends/nine/nine_state.c
+index 7e5762b1..bae841cc 100644
+--- a/mesa-25.1.x/src/gallium/frontends/nine/nine_state.c
++++ b/mesa-25.1.x/src/gallium/frontends/nine/nine_state.c
+@@ -2423,6 +2423,11 @@ init_draw_info(struct pipe_draw_info *info,
+                struct NineDevice9 *dev, D3DPRIMITIVETYPE type, UINT count)
+ {
+     info->mode = d3dprimitivetype_to_pipe_prim(type);
++    info->index_size = 0;
++    info->index_bounds_valid = false;
++    info->min_index = 0;
++    info->max_index = 0;
++    info->index.resource = NULL;
+     draw->count = prim_count_to_vertex_count(type, count);
+     info->start_instance = 0;
+     info->instance_count = 1;
+@@ -2437,6 +2442,84 @@ init_draw_info(struct pipe_draw_info *info,
+     info->restart_index = 0;
+ }
+ 
++/* Log only inconsistent draw metadata at the Nine-to-Gallium boundary. */
++static void
++nvx_trace_nine_draw_bounds(const struct pipe_draw_info *info,
++                           const struct pipe_draw_start_count_bias *draw,
++                           const struct nine_context *context)
++{
++    static volatile LONG trace_count;
++    char message[384];
++    bool metadata_mismatch;
++    unsigned i;
++
++    if (!draw->count)
++        return;
++
++    metadata_mismatch = info->index_size ?
++        (!info->index_bounds_valid || info->min_index > info->max_index) :
++        (info->index_bounds_valid ||
++         (uint64_t)info->max_index !=
++         (uint64_t)draw->start + draw->count - 1);
++
++    for (i = 0; i < PIPE_MAX_ATTRIBS; ++i) {
++        const struct pipe_vertex_buffer *vb = &context->vtxbuf[i];
++        const unsigned stride = context->vtxstride[i];
++        uint64_t last_index;
++        uint64_t offset, needed_bytes;
++        bool buffer_mismatch;
++
++        /* Only the current vertex declaration's active streams are consumed
++         * by this draw. Other D3D streams may remain bound with unrelated
++         * sizes and must not be diagnosed against this index range. */
++        if (!(context->stream_usage_mask & (1U << i)) ||
++            !(context->vtxbuf_mask & (1U << i)) ||
++            !vb->buffer.resource || !stride ||
++            (context->stream_freq[i] & D3DSTREAMSOURCE_INSTANCEDATA))
++            continue;
++
++        if (info->index_size) {
++            if (!info->index_bounds_valid || info->min_index > info->max_index)
++                continue;
++            if ((int64_t)info->max_index + draw->index_bias < 0)
++                continue;
++            last_index = (uint64_t)((int64_t)info->max_index + draw->index_bias);
++        } else {
++            last_index = (uint64_t)draw->start + draw->count - 1;
++        }
++        offset = vb->buffer_offset;
++        buffer_mismatch = offset > vb->buffer.resource->width0 ||
++            last_index >= (vb->buffer.resource->width0 -
++                           MIN2(offset, vb->buffer.resource->width0)) / stride;
++
++        if (!metadata_mismatch && !buffer_mismatch)
++            continue;
++        if (InterlockedIncrement(&trace_count) > 32)
++            return;
++
++        needed_bytes = (last_index + 1) * stride;
++        wsprintfA(message,
++                  "[NINE_PIPE_DRAW_MISMATCH] mode=%lu start=%lu count=%lu index_size=%u bounds_valid=%u min=%lu max=%lu bias=%ld stream=%lu freq=%08lx used=%04lx offset=%lu stride=%lu width=%lu needed=%lu meta_bad=%u",
++                  (unsigned long)info->mode,
++                  (unsigned long)draw->start,
++                  (unsigned long)draw->count,
++                  (unsigned)info->index_size,
++                  (unsigned)info->index_bounds_valid,
++                  (unsigned long)info->min_index,
++                  (unsigned long)info->max_index,
++                  (long)draw->index_bias,
++                  (unsigned long)i,
++                  (unsigned long)context->stream_freq[i],
++                  (unsigned long)context->stream_usage_mask,
++                  (unsigned long)offset,
++                  (unsigned long)stride,
++                  (unsigned long)vb->buffer.resource->width0,
++                  (unsigned long)needed_bytes,
++                  (unsigned)metadata_mismatch);
++        OutputDebugStringA(message);
++    }
++}
++
+ CSMT_ITEM_NO_WAIT(nine_context_draw_primitive,
+                   ARG_VAL(D3DPRIMITIVETYPE, PrimitiveType),
+                   ARG_VAL(UINT, StartVertex),
+@@ -2459,6 +2542,7 @@ CSMT_ITEM_NO_WAIT(nine_context_draw_primitive,
+     info.max_index = draw.start + draw.count - 1;
+     info.index.resource = NULL;
+ 
++    nvx_trace_nine_draw_bounds(&info, &draw, context);
+     context->pipe->draw_vbo(context->pipe, &info, 0, NULL, &draw, 1);
+ }
+ 
+@@ -2489,6 +2573,7 @@ CSMT_ITEM_NO_WAIT(nine_context_draw_indexed_primitive,
+     info.max_index = MinVertexIndex + NumVertices - 1;
+     info.index.resource = context->idxbuf;
+ 
++    nvx_trace_nine_draw_bounds(&info, &draw, context);
+     context->pipe->draw_vbo(context->pipe, &info, 0, NULL, &draw, 1);
+ }
+ 
+@@ -2537,6 +2622,7 @@ CSMT_ITEM_NO_WAIT(nine_context_draw_indexed_primitive_from_vtxbuf_idxbuf,
+     util_set_vertex_buffers(context->pipe, 1, false, vbuf);
+     context->changed.vtxbuf_dirty = true;
+ 
++    nvx_trace_nine_draw_bounds(&info, &draw, context);
+     context->pipe->draw_vbo(context->pipe, &info, 0, NULL, &draw, 1);
+ }
+ 
+diff --git a/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.c b/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.c
+index 0eb72d92..8753ef42 100644
+--- a/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.c
++++ b/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.c
+@@ -69,8 +69,7 @@ stw_framebuffer_from_hwnd_locked(HWND hwnd)
+           * lock, when the driver starts to look up properties,
+           * we'd end up double locking when looking up the framebuffer.
+           */
+-         assert(stw_dev->zink || fb->mutex.RecursionCount <= 1);
+-         // JH: my 9x driver has little problem with locking, so RecursionCount *could* be 0 (maybe same problem as with ZINK?)
++         assert(stw_dev->zink || fb->mutex.recursionCount == 1);
+          return fb;
+       }
+ 
+@@ -93,7 +92,8 @@ stw_framebuffer_release_locked(struct stw_framebuffer *fb,
+ 
+    assert(fb);
+    assert(stw_own_mutex(&fb->mutex));
+-   assert(stw_own_mutex(&stw_dev->fb_mutex) || fb->owner == STW_FRAMEBUFFER_EGL_WINDOW);
++   assert(stw_own_critical_section(&stw_dev->fb_mutex) ||
++          fb->owner == STW_FRAMEBUFFER_EGL_WINDOW);
+ 
+    /* check the reference count */
+    fb->refcnt--;
+@@ -371,6 +371,7 @@ stw_framebuffer_create(HWND hWnd, const struct stw_pixelformat_info *pfi, enum s
+ 
+    InitializeCriticalSection(&fb->mutex.cs);
+    fb->mutex.threadId = 0;
++   fb->mutex.recursionCount = 0;
+ 
+    /* This is the only case where we lock the stw_framebuffer::mutex before
+     * stw_dev::fb_mutex, since no other thread can know about this framebuffer
+@@ -412,8 +413,14 @@ stw_framebuffer_unlock(struct stw_framebuffer *fb)
+ {
+    assert(fb);
+    assert(stw_own_mutex(&fb->mutex));
+-   LeaveCriticalSection(&fb->mutex.cs);
++   if (fb->mutex.recursionCount > 1) {
++      fb->mutex.recursionCount--;
++      LeaveCriticalSection(&fb->mutex.cs);
++      return;
++   }
++   fb->mutex.recursionCount = 0;
+    fb->mutex.threadId = 0;
++   LeaveCriticalSection(&fb->mutex.cs);
+ }
+ 
+ 
+diff --git a/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.h b/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.h
+index a4934a2e..3da43a4c 100644
+--- a/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.h
++++ b/mesa-25.1.x/src/gallium/frontends/wgl/stw_framebuffer.h
+@@ -64,6 +64,7 @@ struct stw_framebuffer_mutex
+ {
+ 	CRITICAL_SECTION cs;
+ 	DWORD threadId;
++	unsigned recursionCount;
+ };
+ 
+ /**
+@@ -219,7 +220,12 @@ stw_framebuffer_lock(struct stw_framebuffer *fb)
+ {
+    assert(fb);
+    EnterCriticalSection(&fb->mutex.cs);
+-   fb->mutex.threadId = GetCurrentThreadId();
++   if (fb->mutex.threadId == GetCurrentThreadId())
++      fb->mutex.recursionCount++;
++   else {
++      fb->mutex.threadId = GetCurrentThreadId();
++      fb->mutex.recursionCount = 1;
++   }
+ }
+ 
+ 
+diff --git a/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.c b/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.c
+index 1c2b6c4b..59a1c391 100644
+--- a/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.c
++++ b/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.c
+@@ -75,6 +75,20 @@ stw_own_mutex(struct stw_framebuffer_mutex *mutex)
+    return false;
+ }
+ 
++bool
++stw_own_critical_section(const CRITICAL_SECTION *cs)
++{
++   CRITICAL_SECTION dummy;
++   bool owned;
++
++   InitializeCriticalSection(&dummy);
++   EnterCriticalSection(&dummy);
++   owned = cs->OwningThread == dummy.OwningThread;
++   LeaveCriticalSection(&dummy);
++   DeleteCriticalSection(&dummy);
++   return owned;
++}
++
+ static void
+ stw_pipe_blit(struct pipe_context *pipe,
+               struct pipe_resource *dst,
+diff --git a/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.h b/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.h
+index d3b52944..e36150b4 100644
+--- a/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.h
++++ b/mesa-25.1.x/src/gallium/frontends/wgl/stw_st.h
+@@ -39,6 +39,9 @@ struct stw_framebuffer_mutex;
+ bool
+ stw_own_mutex(struct stw_framebuffer_mutex *mutex);
+ 
++bool
++stw_own_critical_section(const CRITICAL_SECTION *cs);
++
+ struct pipe_frontend_drawable *
+ stw_st_create_framebuffer(struct stw_framebuffer *fb, struct pipe_frontend_screen *fscreen);
+ 
+diff --git a/mesa-25.1.x/src/gallium/winsys/nouveau/drm/nouveau.c b/mesa-25.1.x/src/gallium/winsys/nouveau/drm/nouveau.c
+index 27cbdc10..299864d7 100644
+--- a/mesa-25.1.x/src/gallium/winsys/nouveau/drm/nouveau.c
++++ b/mesa-25.1.x/src/gallium/winsys/nouveau/drm/nouveau.c
+@@ -1701,6 +1701,31 @@ nouveau_pushbuf_refn(struct nouveau_pushbuf *push, struct nouveau_pushbuf_refn *
+    return pushbuf_refn(push, true, refs, nr);
+ }
+ 
++bool nouveau_pushbuf_xp_batch_limit_reached(struct nouveau_pushbuf *push);
++
++bool
++nouveau_pushbuf_xp_batch_limit_reached(struct nouveau_pushbuf *push)
++{
++   struct nouveau_pushbuf_priv *nvpb;
++   struct nouveau_pushbuf_krec *krec;
++   uint64_t dwords = 0;
++   uint32_t i;
++
++   if (!push)
++      return true;
++   nvpb = nouveau_pushbuf(push);
++   krec = nvpb->krec;
++   for (i = 0; i < (uint32_t)krec->nr_push; i++) {
++      uint64_t bytes = krec->push[i].length &
++                       ~((uint64_t)NOUVEAU_GEM_PUSHBUF_NO_PREFETCH);
++      dwords += bytes / sizeof(uint32_t);
++   }
++   dwords += (uint64_t)(push->cur - nvpb->bgn);
++   return krec->nr_buffer >= 48 || krec->nr_reloc >= 96 ||
++          krec->nr_push >= 24 || dwords >= 4096 ||
++          (uint32_t)(push->end - push->cur) < 4096;
++}
++
+ void
+ nouveau_pushbuf_reloc(struct nouveau_pushbuf *push, struct nouveau_bo *bo, uint32_t data,
+                       uint32_t flags, uint32_t vor, uint32_t tor)

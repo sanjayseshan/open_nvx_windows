@@ -24,10 +24,11 @@ static void put32(unsigned char *p, uint32_t v)
 }
 int main(void)
 {
-    size_t size, elfsize, i;
+    size_t size, elfsize, tuSize, i;
     NVX_BOOTER_INFO b;
     unsigned char *p=read_file("booter_load_535_113_01.bin",&size);
-    unsigned char *elf=read_file("../dist_full/gsp_ga104.bin",&elfsize);
+    unsigned char *elf=read_file("../dist_full/gsp_ga10x.bin",&elfsize);
+    unsigned char *turing=read_file("../dist_full/gsp_tu10x.bin",&tuSize);
     unsigned char *copy=malloc(elfsize);
     uint32_t off,len;
     assert(copy);
@@ -49,6 +50,18 @@ int main(void)
     assert(off==0x40 && len==0x2448000);
     assert(NvxFindElfSection(elf,elfsize,".fwsignature_ga10x",&off,&len));
     assert(off==0x244b04b && len==4096);
+    assert(NvxFindElfSection(elf,elfsize,".fwsignature_ad10x",&off,&len));
+    assert(off==0x244a04b && len==4096);
+    assert(NvxFindElfSection(elf,elfsize,".fwsignature_gh100",&off,&len));
+    assert(off==0x244904b && len==4096);
+    assert(NvxFindElfSection(elf,elfsize,".fwsignature_cc_gh100",&off,&len));
+    assert(off==0x244804b && len==4096);
+    assert(NvxFindElfSection(turing,tuSize,".fwimage",&off,&len));
+    assert(len==0x16a3350);
+    assert(NvxFindElfSection(turing,tuSize,".fwsignature_tu10x",&off,&len));
+    assert(NvxFindElfSection(turing,tuSize,".fwsignature_tu11x",&off,&len));
+    assert(NvxFindElfSection(turing,tuSize,".fwsignature_ga100",&off,&len));
+    free(turing);
     assert(!NvxFindElfSection(elf,elfsize,".missing",&off,&len));
     assert(!NvxFindElfSection(elf,64,".fwimage",&off,&len));
     memcpy(copy,elf,elfsize); memset(copy+40,0xff,8);

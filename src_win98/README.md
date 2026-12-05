@@ -13,7 +13,13 @@ new driver. The confirming run is `test_logs/win98-20261126-121305.log`:
 2560×1440×32, `[2D_RESULT] PASS`, and one-shot 2D test PASS. This verifies
 icons and the 2D test; it does not establish new Direct3D results.
 
-The reproducible build target is **one primary monitor**. Run `./src_win98/build.sh` from the repository root; it builds `nvx.drv` and `nvx.vxd`, generates a primary-only `nvx.inf`, and stages `GSPGA104.BIN` in `dist_win98/`. Set `WIN98_SINGLE_MONITOR=0` only to build the older secondary display path as well.
+The reproducible build target is **one primary monitor**. Run
+`./tools/extract_nvidia535_firmware.sh` and `./src_win98/build.sh` from the
+repository root; it builds `nvx.drv` and `nvx.vxd`, generates a primary-only
+`nvx.inf`, and stages `GSPGA10X.BIN` and `GSPTU10X.BIN` in `dist_win98/`.
+The Turing payload is packaged for future OpenRM integration; the current
+Win98 GSP bootstrap remains hardware-limited and experimental. Set `WIN98_SINGLE_MONITOR=0` only
+to build the older secondary display path as well.
 
 The package has booted on the RTX 3070 under Win98 SE through GSP initialization, display-driver startup, and `Control 39`. The DIB access callbacks use Open Watcom `__loadds` to load the driver's data segment. Win98 GDI solid fills reach the GPU through the display driver's BitBlt callback, VxD PM service, and shared miniport. Mesa/Nouveau OpenGL cube/gears and a bounded Gallium Nine triangle have rendered in earlier runs. The current 3DMark03 route initializes Nine and submits NVC0 draws, but the visible scene is corrupted/black; it is not a passing application test.
 
@@ -29,7 +35,7 @@ The QEMU input setup reads the host Logitech evdev mouse and forwards its events
 
 ```text
 Win98 GDI solid fill -> nvx.drv BitBlt -> VxD PM service
-  -> NVX.VXD DIOC -> shared HwStartIO -> OpenRM/GSP -> GA104 CE
+  -> NVX.VXD DIOC -> shared HwStartIO -> OpenRM/GSP -> copy engine
   -> scanout VRAM + synchronized driver shadow
 
 Win98 OpenGL -> Win98 ICD loader -> Mesa Nouveau -> DIOC winsys -> NVX.VXD
@@ -50,7 +56,7 @@ The long-term goal is to reuse the existing NVX GPU submission and Mesa/Nouveau 
 ```text
 Win98 GDI solid fill -> nvx.drv BitBlt -> VxD PM service
   -> NVX.VXD -> shared miniport
-  -> OpenRM/GSP -> GA104
+  -> OpenRM/GSP -> NVC0
 
 Other GDI operations -> CPU fallback
 Win98 OpenGL/Nouveau -> NV170 render; cube/gears tests pass
@@ -91,9 +97,10 @@ The single-monitor package exposes the GSP-confirmed primary monitor timing thro
 | File | Description |
 |---|---|
 | `dist_win98/nvx.drv` | Primary 16-bit GDI display driver (Head 0; GSP-confirmed QHD mode supported) |
-| `dist_win98/nvx.vxd` | 32-bit Ring 0 Virtual Device Driver with VideoPort shim and GA104 GSP miniport |
+| `dist_win98/nvx.vxd` | 32-bit Ring 0 Virtual Device Driver with VideoPort shim and GSP miniport |
 | `dist_win98/nvx.inf` | Windows 98 Plug-and-Play setup information file |
-| `dist_win98/GSPGA104.BIN` | GSP firmware payload installed into `C:\WINDOWS\SYSTEM` |
+| `dist_win98/GSPGA10X.BIN` | GSP firmware payload installed into `C:\WINDOWS\SYSTEM` |
+| `dist_win98/GSPTU10X.BIN` | Matching 535 Turing GSP payload; not used by the current Win98 bootstrap |
 | `src_win98/nvx_reg.reg` | Recommended registry configuration for modes, refresh rates, and settings |
 | `src_win98/qipnp.reg` | Quick-install PCI PNP registry configuration helper |
 
@@ -113,10 +120,11 @@ Install Open Watcom 2.0 and make sure `src_win98/owenv.sh` resolves it. NASM is 
 From the repository root:
 
 ```sh
+./tools/extract_nvidia535_firmware.sh
 ./src_win98/build.sh
 ```
 
-The default `WIN98_SINGLE_MONITOR=1` build outputs `nvx.drv`, `nvx.vxd`, `nvx.inf`, and `GSPGA104.BIN` in `dist_win98/`. To also build the older secondary `.DRV` path, set `WIN98_SINGLE_MONITOR=0`; that does not imply the dual-monitor path has been runtime validated.
+The default `WIN98_SINGLE_MONITOR=1` build outputs `nvx.drv`, `nvx.vxd`, `nvx.inf`, and `GSPGA10X.BIN` in `dist_win98/`. To also build the older secondary `.DRV` path, set `WIN98_SINGLE_MONITOR=0`; that does not imply the dual-monitor path has been runtime validated.
 
 The build also stages `install.bat`. It is DOS-compatible and only copies the
 package into `C:\DRIVERS\NVX`; it deliberately does not edit `SYSTEM.INI` or
@@ -140,7 +148,7 @@ INF installer.
 1. Open **My Computer** -> **Properties** -> **Device Manager**.
 2. Expand **Display adapters**, open the NVIDIA/standard VGA adapter, and select **Update Driver**.
 3. Choose **Specify the location** / **Have Disk**, then select `C:\DRIVERS\NVX\NVX.INF`.
-4. Select the matching NVIDIA GA104 device and complete setup.
+4. Select the matching NVIDIA device and complete setup.
 5. Reboot when prompted.
 
 The INF copies the GSP firmware into `C:\WINDOWS\SYSTEM`. Win98 has booted at 2560×1440×32 with native GSP/EVO scanout and matching 10,240-byte pitch. OpenGL cube/gears and a bounded Nine triangle smoke test have passed in earlier runs. The current 3DMark03 test is not passing: Nine initializes and submits draws, but the scene is corrupted/black and GART page-backed allocation failures occur under load. Treat OpenGL/Nine as experimental; general applications and performance are unproven. The VxD user-buffer mapping path remains fail-closed.
@@ -149,7 +157,7 @@ The INF copies the GSP firmware into `C:\WINDOWS\SYSTEM`. Win98 has booted at 25
 
 ## Credits & Acknowledgments
 
-- **NVIDIA Corporation** for Ampere GA104 GPU hardware, GSP-RM firmware, SEC2 bootloader, and published open-source kernel modules.
+- **NVIDIA Corporation** for GPU hardware, GSP-RM firmware, SEC2 bootloader, and published open-source kernel modules.
 - **The Linux Nouveau Project** for invaluable documentation on NVIDIA Falcon microcode loading, RPC queue mechanics, and display engine registers.
 - **Michal Necasek & Jmh (WINVBE Project)** for the 16-bit modular DIB Engine display driver base.
 - **nullmoth ([nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver))** for community reverse-engineering references.
