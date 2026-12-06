@@ -32,4 +32,5 @@ f9b83f6717c7b64c0767d4b32074df9f3e5d0488086768d820a48b2b12b9ed6d  /mnt/ssd_ext/u
 92978711ffaadea8570395e64bde67b8a3fabddb1c349a75b152b70a69dcfd70  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0011-nouveau-xp-fence-rotation-recovery.patch
 3ca83a63144092b171aa260a265626894d0c8fd5e2f399f6cec4734c7782eac2  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0012-nvc0-reject-out-of-range-vertex-fetch.patch
 c1b3915acba4a75a521bd4c3313fdec09bdd746f43f72e971243e95bba012576  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0014-nvc0-disable-ga102-pbo-shader-image.patch
-d7e951df5b8b39246ed334e226c3af4e6d103988b93ead992c0f0cf8729badc8  /mnt/ssd_ext/user/temp/xddm/dist_full/nvxogl64.dll
+76955b20ab3e97acc666a49292be7b21a3d36e3cd1c9858f15ea33cd776526ee  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0015-wgl-default-swap-interval-zero.patch
+8bb68b7ec76f66b2c2524c9d9d9186c8a2dc3b10463f091c857833f21be432d5  /mnt/ssd_ext/user/temp/xddm/dist_full/nvxogl64.dll

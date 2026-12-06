@@ -31,3 +31,4 @@ patches/mesa9x/project/mesa25/0009-nouveau-fence-allocation-lifetime.patch
 patches/mesa9x/project/mesa25/0011-nouveau-xp-fence-rotation-recovery.patch
 patches/mesa9x/project/mesa25/0012-nvc0-reject-out-of-range-vertex-fetch.patch
 patches/mesa9x/project/mesa25/0014-nvc0-disable-ga102-pbo-shader-image.patch
+patches/mesa9x/project/mesa25/0015-wgl-default-swap-interval-zero.patch

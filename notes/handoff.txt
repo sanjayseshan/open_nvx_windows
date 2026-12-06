@@ -1,5 +1,5 @@
-Status: XP x64 VFIO 2D/3D hardware acceleration suite PASSES (`[TEST_COMPLETE] Status: PASS`, `[D3D9_ONLY_RESULT] PASS`, `[2D_RESULT] PASS`, `[NVX_3D_RESULT] PASS`, `[OPENGL_RESULT] RENDERED`, `[OPENGL_PBO_FBO_PROOF]` FBO+PBO match, `wglgears` renders gears at 128.000 FPS) on OpenRM 535 (`winxp_x64_new.qcow2`, 2026-12-06).
-Latest log: test_logs/xp_v2_20261206-143916.attempt1.log.
+Status: XP x64 VFIO 2D/3D hardware acceleration suite PASSES (`[TEST_COMPLETE] Status: PASS`, `[D3D9_ONLY_RESULT] PASS`, `[2D_RESULT] PASS`, `[NVX_3D_RESULT] PASS`, `[OPENGL_RESULT] RENDERED`, `[OPENGL_PBO_FBO_PROOF]` FBO+PBO match, `wglgears` renders gears at 3,340-3,540 FPS) on OpenRM 535 (`winxp_x64_new.qcow2`, 2026-12-06).
+Latest log: test_logs/xp_v2_20261206-145309.attempt1.log.
 
 Architecture:
 - Miniport: OpenRM 535 (`src_driver/nvxmp.sys`, `src_driver/nvx_openrm_lifecycle.c`, `NVX_OPENRM_FULL_RM=1`); generalized across Turing/Ampere/Ada without GA104-specific paths.
@@ -26,7 +26,7 @@ Confirmed (RTX 3070 / NV174 VFIO in XP x64, 2026-12-06):
 - `[OPENGL_PBO_FBO_PROOF]` FBO (`32,64,127,255`) and PBO (`32,64,127,255`) match (`err=0x0`), `[OPENGL_RESULT] RENDERED`.
 - WineD3D x64 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_RESULT] RENDERED`, `[TEST_COMPLETE] Status: PASS`.
 - Gallium Nine x86 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_ONLY_RESULT] PASS`.
-- `wglgears` renders gears (`red=17214 green=4750 blue=3637`) at `128.000 FPS` (`640 frames in 5.0 seconds`) via async CE GART-to-scanout present.
+- `wglgears` renders gears (`red=17214 green=4750 blue=3637`) at `3,339-3,540 FPS` (`16,697-17,700` frames per 5.0s) via async CE GART-to-scanout present with `DRI_CONF_WGL_SWAP_INTERVAL(0)` (`patches/mesa9x/project/mesa25/0015-wgl-default-swap-interval-zero.patch`).
 
 Remaining:
-- Optional performance follow-up: `wglgears` runs at 128.000 FPS (check swap/timer cadence if higher uncapped FPS is desired); revalidate Turing/Ada GPUs on hardware.
+- Revalidate Turing/Ada GPUs on hardware; `wglgears` now runs uncapped at 3,340-3,540 FPS (further micro-optimizations like double-buffering `nvx_present_stage` or removing per-frame `nvx_wgl_wait_gpu_buffer` are optional).
