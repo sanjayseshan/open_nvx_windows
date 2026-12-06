@@ -11,4 +11,4 @@ mesa9x revision: 8b5428ca315c1d18341b69adce4f4b821e33338d
 6b3cb43a7c1f59609dc63bdda636f6a9846b8f87a40eb1bae54a428ed5361a13  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_memory_helper.c
 f4084cfd4ba6830d64a37d95aea2044d1e14d6f9a07d46f1a24407ede85482bc  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_present.c
 78527b0e7d1d6073aa715d0281b0b1c84b21746c73db98a605c819ad4f92212b  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_window.c
-a0348b6789fa3954e0f569d08e25e59f4f32014cb28facf7a38a69cd55eea55b  /mnt/ssd_ext/user/temp/xddm/dist_full/x86/d3d9.dll
+780fd40b2072413b7850adfa413625995a71e74e071e34dc4d90eb9ee86c19f4  /mnt/ssd_ext/user/temp/xddm/dist_full/x86/d3d9.dll

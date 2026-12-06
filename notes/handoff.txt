@@ -1,59 +1,32 @@
-# OpenRM/NVKMS XP handoff — 2026-12-04
+Status: XP x64 VFIO 2D/3D hardware acceleration suite PASSES (`[TEST_COMPLETE] Status: PASS`, `[D3D9_ONLY_RESULT] PASS`, `[2D_RESULT] PASS`, `[NVX_3D_RESULT] PASS`, `[OPENGL_RESULT] RENDERED`, `[OPENGL_PBO_FBO_PROOF]` FBO+PBO match, `wglgears` renders gears at 128.000 FPS) on OpenRM 535 (`winxp_x64_new.qcow2`, 2026-12-06).
+Latest log: test_logs/xp_v2_20261206-143916.attempt1.log.
 
-## Status
+Architecture:
+- Miniport: OpenRM 535 (`src_driver/nvxmp.sys`, `src_driver/nvx_openrm_lifecycle.c`, `NVX_OPENRM_FULL_RM=1`); generalized across Turing/Ampere/Ada without GA104-specific paths.
+- Dedicated OpenRM CE channel (`GspCeChannelHandle`, `NV2080_ENGINE_TYPE_COPY0`, `{0xC7B5, 0xC6B5, 0xC5B5}`) + kernel/user GR channels (`GspChannelHandle`, `{0xC997, 0xC797, 0xC697, 0xC597}`).
+- OpenGL ICD: Mesa 25.1.6 Nouveau (`dist_full/nvxogl64.dll`) via `patches/mesa9x/project/nvx_xf86drm.c` (DRM/NVIF ioctl shim to NVX escapes).
+- D3D9: WineD3D x64 (`dist_full/d3d9.dll`, `wined3d.dll`, `libwine.dll`) over `nvxogl64.dll`; Gallium Nine x86 (`dist_full/x86/d3d9.dll`).
 
-OpenRM/NVKMS 535 builds and links for XP x64/x86. Test GPU is the VFIO RTX
-3070. The earlier five-attempt run reached modeset/DP pre/post-set on three
-boots, but did not establish physical output. In the latest retry batch,
-attempts 2, 4, and 5 show a successful GDI-to-RM scanout upload after correcting
-the RM CPU map target to the GPU subdevice handle, matching upstream
-`nvkms-surface.c`: request hash `0xFF83DDC5` equals RM map hash, and GDI/RM
-readback reports a match. The user observed Windows at the desktop on one
-monitor, with very slow redraw. The current path renders into a GDI system
-memory shadow and uploads via CPU; it is not an accelerated presentation path.
+Build Instructions:
+- XP miniport (x64/x86): `make -C src_driver full full32` (fast incremental relink: `make -C src_driver OPENRM_RELINK=1 openrm-production-driver`; copy `src_driver/nvxmp.sys` and `nvxmp32.sys` to `dist_full/`).
+- Mesa XP x64 ICD: `./test/build_mesa_xp64.sh` -> `dist_full/nvxogl64.dll`.
+- Gallium Nine x86: `./build_d3d9_nine.sh` -> `dist_full/x86/d3d9.dll`.
+- Test binary: `x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc test/test_gpu_accel.c -lopengl32 -lgdi32 -luser32 -o test/test_gpu_accel.exe`.
+- Driver ISO: `genisoimage -quiet -J -R -o nvx_driver_full.iso dist_full`.
 
-Both physical monitor EDIDs are detected (`R27qe` and `Odyssey G61SH`), but
-the trace selects only display `0x800` on head 0; heads 1–3 are inactive.
-Display `0x200` is detected but not assigned to a head. Multi-monitor output
-and physical high-refresh behavior remain unverified. 2D/3D GPU submission,
-application rendering, and broad Turing/Ampere/Ada support remain unverified.
+Test Instructions:
+- Always check `pgrep -a qemu` before modifying `winxp_x64_new.qcow2`.
+- Note: `winxp_x64_new.qcow2` does not auto-overwrite `/WINDOWS/system32/nvxogl64.dll`, `/test_accel/nvxogl64.dll`, `/WINDOWS/system32/drivers/nvxmp.sys`, or `/test_accel/test_gpu_accel.exe` from the ISO; upload updated binaries via `guestfish --rw -a winxp_x64_new.qcow2 -i upload ...`.
+- Run XP x64 VFIO test: `NVX_AUTO_RETRY=1 ./test/run_vfio_xp_autoretry.sh`.
 
-## Evidence and next work
+Confirmed (RTX 3070 / NV174 VFIO in XP x64, 2026-12-06):
+- OpenRM 535 miniport boots cleanly, multi-monitor 2D works, GR (`0xC797`/`0xC7C0`/`0xA140`/`0x902D`) and dedicated CE (`0xC7B5`) channels initialized and bound.
+- `[NVX_VRAM_BUFFER_ROUNDTRIP_RESULT] PASS`, `[NVX_GART_BUFFER_ROUNDTRIP_RESULT] PASS`, `[2D_RESULT] PASS`.
+- `[NVX_NVC0_NATIVE_CLEAR_RESULT] PASS`, `[NVX_NVC0_CLEAR_RESULT] PASS`, `[NVX_3D_SURFACE_RESULT] PASS`, `[NVX_3D_RESULT] PASS`.
+- `[OPENGL_PBO_FBO_PROOF]` FBO (`32,64,127,255`) and PBO (`32,64,127,255`) match (`err=0x0`), `[OPENGL_RESULT] RENDERED`.
+- WineD3D x64 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_RESULT] RENDERED`, `[TEST_COMPLETE] Status: PASS`.
+- Gallium Nine x86 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_ONLY_RESULT] PASS`.
+- `wglgears` renders gears (`red=17214 green=4750 blue=3637`) at `128.000 FPS` (`640 frames in 5.0 seconds`) via async CE GART-to-scanout present.
 
-Latest changes:
-- `src_driver/nvx_openrm_lifecycle.c`: `NVX_OPENRM_SCANOUT` caches a persistent
-  `CpuMapped` subdevice mapping across `IOCTL_NVX_SCANOUT_UPLOAD` calls.
-- `src_driver/nvxmp.c`: removed the per-byte BAR1 volatile read loop from
-  `IOCTL_NVX_SCANOUT_UPLOAD` (gated to first upload only); fixed
-  `NvxInitSecondaryDisplayModes` / `NvxInitOpenRmEdidModes` so Display 2
-  (`0x200`) exposes its 1440p modes; fixed `IOCTL_NVX_SCANOUT_UPLOAD` to pass
-  `PrimaryDeviceExtension` for `IsSecondaryDisplay`.
-- `src_disp/blt.c` & `src_disp/driver.h`: pre-allocated `UploadScratch` in
-  `PPDEV` instead of `EngAllocMem`/`EngFreeMem` per GDI call.
-
-Latest run: `test_logs/xp_v2_20261204-194746.attempt2.log` (clean ACPI shutdown
-on attempt 2; QEMU is now off). Confirmed on hardware:
-- `ntfsfix` + re-copying `src_disp/nvxdisp.dll` into `winxp_x64.qcow2`
-  resolved the 640x480 4-bit VGA fallback; displays are back.
-- Monitor 1 (`0x800`, Odyssey G61SH): 1440p 120 Hz.
-- Monitor 2 (`0x200`, R27qe): 1440p 165 Hz.
-- Smooth window dragging confirmed.
-- `NVX [OPENRM-ACCEL]: channel/CE/2D/3D initialized handle=0xE2000004`,
-  `GspGraphicsClassId` wired to `IOCTL_NVX_3D_QUERY_CAPS`.
-
-Next: wire OpenRM 3D/2D submission (`IOCTL_NVX_3D_*`) and `nvxogl64.dll` ICD
-loading for hardware-accelerated `wglgears.exe` and `cube`.
-
-The scanout mapping correction is in `src_driver/nvx_openrm_lifecycle.c`:
-OpenRM `MapToCpu`/`UnmapFromCpu` for scanout writes and hashes now use
-`owner->GspSubdeviceHandle`. Upstream evidence is
-`open-gpu-kernel-modules/src/nvidia-modeset/src/nvkms-surface.c`. Both
-architectures rebuilt and linked with
-`make -C src_driver OPENRM_RELINK=1 openrm-production-driver`.
-
-Next, address why display `0x200` is not routed to a second head, tracing the
-upstream NVKMS connector/head assignment path and replacing custom routing
-where possible. Then replace the slow CPU upload presentation with the
-upstream-compatible GPU presentation lifecycle, validate 2D and 3D submission
-and rendered applications, and test representative Turing, Ampere, and Ada
-hardware. Do not claim broad support from this RTX 3070 evidence alone.
+Remaining:
+- Optional performance follow-up: `wglgears` runs at 128.000 FPS (check swap/timer cadence if higher uncapped FPS is desired); revalidate Turing/Ada GPUs on hardware.

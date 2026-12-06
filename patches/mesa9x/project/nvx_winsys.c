@@ -6,6 +6,7 @@
 #define NVX_WINSYS_FENCE_QUARANTINED UINT64_MAX
 #include "nvx_nouveau_bo.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1337,8 +1338,12 @@ NvxWinsysSubmitBatch(NVX_WINSYS_DEVICE *device,
    if (!fence_value || !nvx_winsys_ready(device) || !batch ||
        !(device->caps.Features & NVX_3D_FEATURE_NVC0_BATCH_SUBMIT) ||
        !device->NouveauChannelHandle ||
-       batch_bytes < sizeof(header) || batch_bytes > NVX_3D_MAX_BATCH_BYTES)
+       batch_bytes < sizeof(header) || batch_bytes > NVX_3D_MAX_BATCH_BYTES) {
+      fprintf(stderr, "[NVX_WINSYS] SubmitBatch precheck fail ready=%d feat=0x%x ch=0x%x bytes=%u\n",
+              nvx_winsys_ready(device), device ? device->caps.Features : 0U,
+              device ? device->NouveauChannelHandle : 0U, batch_bytes);
       return 0;
+   }
    uint32_t slot_idx = device->NouveauBatchPushIndex %
                        NVX_WINSYS_BATCH_PUSH_SLOTS;
    if (!device->NouveauBatchPushBuffer[slot_idx].BufferId) {
@@ -1408,6 +1413,8 @@ NvxWinsysSubmitBatch(NVX_WINSYS_DEVICE *device,
    if (!escape_ok ||
        result.Size != sizeof(result) || result.Version != NVX_3D_ABI_VERSION ||
        !result.FenceValue) {
+      fprintf(stderr, "[NVX_WINSYS] SubmitBatch escape fail ok=%d size=%u ver=%u fence=%llu\n",
+              escape_ok, result.Size, result.Version, (unsigned long long)result.FenceValue);
       device->NouveauBatchLastFence[slot_idx] =
          NVX_WINSYS_FENCE_QUARANTINED;
       device->NouveauBatchPushIndex = (slot_idx + 1U) %

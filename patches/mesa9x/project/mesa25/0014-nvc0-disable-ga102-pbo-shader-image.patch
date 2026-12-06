@@ -1,0 +1,14 @@
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c b/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
+@@ -91,6 +91,10 @@ nvc0_screen_is_format_supported(struct pipe_screen *pscreen,
+                  PIPE_BIND_SHARED);
+ 
+    if (bindings & PIPE_BIND_SHADER_IMAGE) {
++      if (target == PIPE_BUFFER &&
++          nouveau_screen(pscreen)->class_3d >= GA102_3D_CLASS) {
++         return false;
++      }
+       if (format == PIPE_FORMAT_B8G8R8A8_UNORM &&
+           nouveau_screen(pscreen)->class_3d < NVE4_3D_CLASS) {
+          /* This should work on Fermi, but for currently unknown reasons it

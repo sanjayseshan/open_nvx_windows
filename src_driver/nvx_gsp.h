@@ -387,6 +387,7 @@ typedef struct NVX_GR_CLIENT_CHANNEL {
     ULONG UserdOffset, UserdAperture, UserdAttribute, GpfifoEntries;
     ULONG UsermodeHandle;
     PVOID UsermodeMapping;
+    PVOID UserdMapping;
     ULONG DrawTraceCount, CompletedBatches;
     ULONG64 PerfSubmitCount, PerfDwordCount, PerfSubmitLookupSlots;
     ULONG64 PerfSubmitCycles, PerfSubmitMaxCycles, PerfBufferLookupCycles;
@@ -669,6 +670,10 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG GspChannelGroupHandle;
     ULONG GspContextShareHandle;
     ULONG GspChannelHandle;
+    PVOID GspGpfifoVirtual;
+    PVOID GspUserdVirtual;
+    PVOID GspChannelUserdVirtual;
+    ULONG64 GspGpfifoGpuVa;
     ULONG GspCopyEngineHandle;
     ULONG GspCopyEngineType;
     ULONG GspGraphicsTsgHandle;
@@ -740,6 +745,15 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG GspNextFence;
     ULONG GspRunlistBase;
     ULONG GspSubmitToken;
+    ULONG GspChannelPut;
+    ULONG GspCeChannelHandle;
+    PVOID GspCeGpfifoVirtual;
+    ULONG64 GspCeGpfifoGpuVa;
+    PVOID GspCeUserdVirtual;
+    ULONG GspCeSubmitToken;
+    ULONG GspCePut;
+    ULONG GspCeCopyClassId;
+    ULONG GspCeNextFence;
     ULONG GspGraphicsRunlistBase;
     ULONG GspGraphicsSubmitToken;
     ULONG GspGraphicsGPPut;

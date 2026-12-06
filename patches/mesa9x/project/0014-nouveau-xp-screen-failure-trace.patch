@@ -24,3 +24,10 @@ index 07fa13d0fd4a..2ff074996934 100644
  
  struct nouveau_screen *
  nvc0_screen_create(struct nouveau_device *dev)
+@@ -978,4 +978,5 @@
+ 
+    BEGIN_NVC0(push, SUBC_3D(NV01_SUBCHAN_OBJECT), 1);
+    PUSH_DATA (push, screen->eng3d->oclass);
++   PUSH_KICK (push);
+ 
+    BEGIN_NVC0(push, NVC0_3D(COND_MODE), 1);

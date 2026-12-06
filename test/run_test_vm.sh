@@ -11,9 +11,8 @@ qemu-system-x86_64 \
     -smp 2 \
     -m 2048 \
     -vga cirrus \
-    -drive file=winxp_x64.qcow2,format=qcow2,media=disk,if=ide,index=0 \
-    -drive file=nvx_driver_full.iso,media=cdrom,if=ide,index=1 \
+    -drive file=winxp_x64_new.qcow2,format=qcow2,media=disk,if=ide,index=0 \
+    -drive file=/mnt/files/en_win_xp_pro_x64_with_sp2_vl_x13-41611.iso,media=cdrom,if=ide,index=1 \
     -boot c \
-    -netdev user,id=net0,hostfwd=tcp:0.0.0.0:3389-:3389 -device rtl8139,netdev=net0 \
     -serial stdio \
     -qmp unix:/tmp/qmp-sock,server,nowait

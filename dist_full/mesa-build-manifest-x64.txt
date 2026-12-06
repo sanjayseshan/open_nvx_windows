@@ -1,7 +1,7 @@
 357bbc55bd419dae5625a14ffa0acf1818f9ebbe
 4de150dc193468540e1c800f661195366c0dd5127ffab81892107d7f865c8056  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0000-xp-win32-shims.patch
 542e91d7a9d7fdb81a8cf2cd8a92f2d27d29b7e66a8d263045f7b11dd0cdc266  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/0002-xp-kernel32-api-compat.patch
-bd191cb7cc8d2df87b3e45d24d4bbec8f44531d265cb7681647a6127e2ce5aa2  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0001-nvx-wgl-native-nouveau.patch
+9fffde61182a8549af018edf6e46e29a948c47f3de064fe689d02bf79ba8c866  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0001-nvx-wgl-native-nouveau.patch
 308bde1796df6de4653c41c19429a231e8c00fcd628a4d830ea2df144b26d3ae  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0013-nine-present-rectangles.patch
 2e942b21038b2884c02d129f5ed816c6f83a1e627de8ad50b6c41ca180a22b2a  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0002-nine-wgl-exports.patch
 9cb9254796cd4f43d9fd76d06782c51849b984b3b06c7fc93ec71e0a4097f2fa  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0003-no-nvk-winsys.patch
@@ -31,4 +31,5 @@ f9b83f6717c7b64c0767d4b32074df9f3e5d0488086768d820a48b2b12b9ed6d  /mnt/ssd_ext/u
 76717c44f662e977fc2ea9f33878aef79dac11dbfa46bd53608e617d0556aade  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0009-nouveau-fence-allocation-lifetime.patch
 92978711ffaadea8570395e64bde67b8a3fabddb1c349a75b152b70a69dcfd70  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0011-nouveau-xp-fence-rotation-recovery.patch
 3ca83a63144092b171aa260a265626894d0c8fd5e2f399f6cec4734c7782eac2  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0012-nvc0-reject-out-of-range-vertex-fetch.patch
-ae53c77004be2a53c2da59a2ad0f979bc90b344a5cba5b7fd220adcd5631b370  /mnt/ssd_ext/user/temp/xddm/dist_full/nvxogl64.dll
+c1b3915acba4a75a521bd4c3313fdec09bdd746f43f72e971243e95bba012576  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/mesa25/0014-nvc0-disable-ga102-pbo-shader-image.patch
+d7e951df5b8b39246ed334e226c3af4e6d103988b93ead992c0f0cf8729badc8  /mnt/ssd_ext/user/temp/xddm/dist_full/nvxogl64.dll

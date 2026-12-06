@@ -220,7 +220,7 @@ index 75ec547cfd79e..7e2403f5b937b 100644
 +   }
  #endif
 +#if !defined(WIN9X)
-+   if (screen->flush_frontbuffer) {
++   if (!use_nouveau && screen->flush_frontbuffer) {
 +      screen->flush_frontbuffer(screen, ctx, res, 0, 0, hDC, 0, NULL);
 +      return;
 +   }

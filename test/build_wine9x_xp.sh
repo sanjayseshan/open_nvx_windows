@@ -61,7 +61,7 @@ for dll in "$OUT"/{d3d9,d3d8,ddraw,wined3d,wined8,wined9,winedd}.dll; do
         exit 1
     }
 done
-i686-w64-mingw32-objdump -p "$OUT/d3d9.dll" | grep -q Direct3DCreate9 || {
+i686-w64-mingw32-objdump -p "$OUT/d3d9.dll" | grep -F Direct3DCreate9 >/dev/null || {
     echo "Wine9x XP D3D9 switcher is missing Direct3DCreate9" >&2
     exit 1
 }

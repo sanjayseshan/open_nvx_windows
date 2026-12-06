@@ -1,10 +1,10 @@
 Wine9x revision: 3fbe3fd43e6c9466a9fbb03941e96e2a8c620a7c
 Wine9x pthread9x revision: 9c1ec5a655849f99f1e9c4e3b04609f446c92551
 fc016ccc225445ccd44bf536bd0cb01c4a2a37916465e471a3ad03ab3c8cb1bb  /mnt/ssd_ext/user/temp/xddm/patches/wine9x/0001-pthread9x-fastfail-compat.patch
-a7d6caddfde442eaa8096ff1cd561f0b3e07e676a8d9994523d5e3ac965e416c  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/d3d9.dll
-4217cc1bb691518606de15787702757cdb76de2316c6f31c627d33f086347b56  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/d3d8.dll
-015e28877f7806d1eff02ed9fc8fed2c150f47a9b8c323b5aebae38e20d1ab92  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/ddraw.dll
-ee9ada95a9a6e7c09b519c705de60672f877206f0f5f5ceae3d460f58e4aae9c  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined3d.dll
-3569c90378dc4a47eae9e5df7f559123b9178fe79ff3e0109711fc8a6493990c  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined8.dll
-fb1bfd5be8dd16dd71be29f40ea1ba0ab46cebb069f3bc6a08b181e2cf4924c0  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined9.dll
-81535f992ea2c433bb744d6c9acd88ea20ee88f781329b417d285056b7011b2d  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/winedd.dll
+18001638a605bd2be0656b980956f6b431bdcca92738a0318df67f84932e5fe0  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/d3d9.dll
+823d2bd5e3209f4a2886df230bb014aa15fd485d33570f39b9c7f43dbb8074ee  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/d3d8.dll
+0e3236f49bc2b60040ca6a6dd1ba448fce817345805cebd9bc2863038d292dcd  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/ddraw.dll
+182171e5a5697592df445ca4251004e7731f785533f9b309148571d19ead952a  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined3d.dll
+59cd63e28c9aa0a24f52253261ae178f557605b106410d71f1dec0bc3c529ea8  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined8.dll
+65055deb1a6a79b80d09ebb1fb52a6d6fb96c341cedbcc14787a902e4e8855d9  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/wined9.dll
+a658460fd41938510054af156e97c623764f514024d958c4f7ec1833d37ac800  /mnt/ssd_ext/user/temp/xddm/test/wined3d_xp/x86/winedd.dll

@@ -74,6 +74,7 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
                     c->UsermodeHandle,c->UsermodeMapping))
                 goto unsafe;
             c->UsermodeMapping=NULL;
+            c->UserdMapping=dev->GspChannelUserdVirtual;
         }
         if(c->UsermodeHandle) {
             if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,deviceHandle,

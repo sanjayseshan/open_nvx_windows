@@ -85,7 +85,7 @@ qemu-system-x86_64 \
     -vga none \
     -netdev user,id=net0,hostfwd=tcp:0.0.0.0:3389-:3389,hostfwd=tcp:0.0.0.0:5900-:5900 -device rtl8139,netdev=net0,addr=03.0 \
     "${NVX_QEMU_GPU_ARGS[@]}" \
-    -drive file="$ROOT_DIR/winxp_x64.qcow2",format=qcow2,if=ide \
+    -drive file="$ROOT_DIR/winxp_x64_new.qcow2",format=qcow2,if=ide \
     "${NVX_QEMU_CDROM_ARGS[@]}" \
     -object input-linux,id=logitech_kbd,evdev="$LOGITECH_KBD",grab_all=on,repeat=on \
     -object input-linux,id=logitech_mouse,evdev="$LOGITECH_MOUSE" \

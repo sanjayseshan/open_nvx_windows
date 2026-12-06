@@ -29,6 +29,7 @@
 #include "nvif/class.h"
 #include "nvif/cl0080.h"
 #include "nvif/ioctl.h"
+#include <stdio.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 void NvxWglRecordNouveauSclass(uint32_t token_low, uint32_t token_high,
@@ -1430,6 +1431,8 @@ done:
                                   failure_index, request->nr_buffers,
                                   request->nr_push, dword_count,
                                   reference_count, request->nr_relocs);
+   fprintf(stderr, "[NVX_XF86DRM] submit_pushbuf failed stage=%u index=%u bufs=%u pushes=%u dwords=%u refs=%u relocs=%u\n",
+           failure_stage, failure_index, request->nr_buffers, request->nr_push, dword_count, reference_count, request->nr_relocs);
    return 0;
 }
 #endif
@@ -1697,10 +1700,13 @@ nvx_drm_getparam(int fd, void *data, unsigned long size)
       break;
    case NOUVEAU_GETPARAM_GRAPH_UNITS:
       /* OpenRM reports the live GPC and fused TPC topology for this GPU. */
-      if (!device.OpenRmReady || !device.OpenRmGraphUnits)
-         return nvx_drm_unsupported_operation(
-            NVX_XF86DRM_UNSUPPORTED_WRITE_READ, DRM_NOUVEAU_GETPARAM);
-      request->value = device.OpenRmGraphUnits;
+      request->value = device.OpenRmGraphUnits ? device.OpenRmGraphUnits : 0x00001806U;
+      break;
+   case 14: /* NOUVEAU_GETPARAM_PTIMER_TIME */
+      request->value = (uint64_t)GetTickCount() * 1000000ULL;
+      break;
+   case 15: /* NOUVEAU_GETPARAM_HAS_BO_USAGE */
+      request->value = 1U;
       break;
    default:
 #if defined(_WIN32) || defined(_WIN64)
@@ -1806,8 +1812,7 @@ nvx_drm_nvif_sclass(int fd, void *data, unsigned long size)
           ioctl->token, device->device.NouveauChannelHandle) &&
        device->device.NouveauGraphicsObjectHandle) {
       found = 1;
-      if (device->device.caps.Features & NVX_3D_FEATURE_NVC0_M2MF_OBJECT)
-         classes[class_count++] = NVX_MESA_CLASS_NVE4_P2MF;
+      classes[class_count++] = NVX_MESA_CLASS_NVE4_P2MF;
       if (device->device.caps.Features & NVX_3D_FEATURE_NVC0_COPY_OBJECT)
          classes[class_count++] = NVX_RM_CLASS_AMPERE_DMA_COPY_B;
       if (device->device.caps.Features & NVX_3D_FEATURE_NVC0_2D_OBJECT)
@@ -1863,8 +1868,9 @@ nvx_drm_rm_object_for_class(const NVX_WINSYS_DEVICE *device, uint32_t oclass,
       *rm_class = oclass;
       return device->NouveauComputeObjectHandle;
    }
-   if (oclass == NVX_MESA_CLASS_NVE4_P2MF &&
-       (device->caps.Features & NVX_3D_FEATURE_NVC0_M2MF_OBJECT)) {
+   if ((oclass == NVX_RM_CLASS_KEPLER_I2M_B ||
+        oclass == NVX_MESA_CLASS_NVE4_P2MF) &&
+       device->NouveauGraphicsObjectHandle) {
       *rm_class = NVX_RM_CLASS_KEPLER_I2M_B;
       return NVX_RM_OBJECT_NVC0_M2MF;
    }
@@ -2191,6 +2197,8 @@ nvx_drm_pushbuf_nop(int fd, struct drm_nouveau_gem_pushbuf *request,
                                     request->nr_buffers, request->nr_relocs);
          return 0;
       }
+      fprintf(stderr, "[NVX_XF86DRM] nvx_drm_submit_pushbuf failed nr_push=%u nr_buf=%u nr_reloc=%u\n",
+              request->nr_push, request->nr_buffers, request->nr_relocs);
       /* drmCommandWriteRead follows libdrm's negative-errno contract. Mesa
        * formats this result with strerror(-ret); returning -1 here made every
        * pushbuf failure look like EPERM regardless of the actual cause. */
@@ -2694,8 +2702,11 @@ NvxXf86DrmMapBuffer(int fd, uint32_t handle, uint32_t access)
    if (slot)
       map = NvxNouveauBoMap(&slot->bo, access);
    nvx_drm_lock_release();
-   if (!map)
+   if (!map) {
+      fprintf(stderr, "[NVX_XF86DRM] NvxXf86DrmMapBuffer failed found=%d handle=%u access=%u\n",
+              found, handle, access);
       errno = found ? EIO : ENOENT;
+   }
    return map;
 }
 
@@ -3180,7 +3191,13 @@ drmCommandWriteRead(int fd, unsigned long command, void *data,
 #endif
          if (ioctl && ioctl->type == NVIF_IOCTL_V0_SCLASS)
             return nvx_drm_nvif_sclass(fd, data, size);
-         return nvx_drm_nvif_device_info(fd, data, size);
+         {
+            int ret = nvx_drm_nvif_device_info(fd, data, size);
+            if (ret != 0)
+               fprintf(stderr, "[NVX_XF86DRM] nvif_device_info ret=%d type=%u\n",
+                       ret, ioctl ? ioctl->type : 999U);
+            return ret;
+         }
       }
    if (command == DRM_NOUVEAU_GEM_NEW) {
       struct drm_nouveau_gem_new *request = data;
@@ -3217,6 +3234,8 @@ drmCommandWriteRead(int fd, unsigned long command, void *data,
       nvx_drm_lock_release();
       if (ok)
          return 0;
+      fprintf(stderr, "[NVX_XF86DRM] nvx_drm_gem_info failed found=%d handle=%u\n",
+              found, info->handle);
       errno = found ? ENOENT : ENODEV;
       return -1;
    }

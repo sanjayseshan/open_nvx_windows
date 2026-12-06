@@ -853,6 +853,8 @@ nvx_wgl_create_native_nouveau_screen(void)
       return NULL;
    NvxNouveauBoPoolEnable(1);
    screen = nouveau_drm_screen_create(fd);
+   fprintf(stderr, "[NVX_WGL] nouveau_drm_screen_create(fd=%d) -> %p\n",
+           fd, (void *)screen);
    if (screen) {
       nvx_bridge_nouveau_trace("Native Nouveau Gallium pipe_screen created");
       nvx_bridge_cached_nouveau_screen = screen;

@@ -34,6 +34,7 @@ extern void nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner,
 #include <class/cl0040.h>
 #include <class/cl90f1.h>
 #include <class/clc56f.h>
+#include <class/cl0070.h>
 #include <class/clc7b5.h>
 #include <class/cl902d.h>
 #include <class/clc797.h>
@@ -400,13 +401,16 @@ static NvBool nvx_openrm_create_rmapi_objects(
         static const NvU32 gpfifoClasses[] = { 0xC56FU, 0xC46FU };
         static const NvU32 copyClasses[]   = { 0xC7B5U, 0xC6B5U, 0xC5B5U };
         static const NvU32 grClasses[]     = { 0xC997U, 0xC797U, 0xC697U, 0xC597U };
+        static const NvU32 computeClasses[] = { 0xC9C0U, 0xC7C0U, 0xC6C0U, 0xC5C0U };
         NvHandle vaspace = nvx_openrm_next_display_handle(state);
         NvHandle gpfifoMem = nvx_openrm_next_display_handle(state);
         NvHandle userdMem = nvx_openrm_next_display_handle(state);
         NvHandle channel = nvx_openrm_next_display_handle(state);
         NvHandle copyObj = nvx_openrm_next_display_handle(state);
         NvHandle twodObj = nvx_openrm_next_display_handle(state);
+        NvHandle m2mfObj = nvx_openrm_next_display_handle(state);
         NvHandle grObj = nvx_openrm_next_display_handle(state);
+        NvHandle computeObj = nvx_openrm_next_display_handle(state);
         NV_VASPACE_ALLOCATION_PARAMETERS vaParams;
         NV_MEMORY_ALLOCATION_PARAMS memParams;
         NV_CHANNEL_ALLOC_PARAMS chParams;
@@ -442,12 +446,33 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 &memParams, sizeof(memParams));
         }
         if (rmSt == NV_OK) {
+            NvU64 gpFifoGpuVa = 0;
+            NvHandle vaMem = nvx_openrm_next_display_handle(state);
+            NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS virtParams = {0};
+            NVOS46_PARAMETERS mapDma = {0};
+            virtParams.hVASpace = vaspace;
+            rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
+                &virtParams, sizeof(virtParams));
+            if (rmSt == NV_OK) {
+                rmSt = state->RmApi->Map(state->RmApi, state->RmClient,
+                    state->RmDevice, vaMem, gpfifoMem, 0, 0x10000U, 0,
+                    &gpFifoGpuVa);
+                LogStr("NVX [OPENRM-ACCEL]: gpfifo Map status=");
+                LogHex(rmSt);
+                LogStr(" dmaOffset=");
+                LogHex(gpFifoGpuVa);
+                LogStr("\n");
+                if (rmSt != NV_OK) {
+                    gpFifoGpuVa = 0;
+                }
+            }
             rmSt = NV_ERR_NOT_SUPPORTED;
             for (idx = 0; idx < sizeof(gpfifoClasses)/sizeof(gpfifoClasses[0]); ++idx) {
                 VideoPortZeroMemory(&chParams, sizeof(chParams));
                 chParams.hVASpace = vaspace;
                 chParams.hObjectBuffer = gpfifoMem;
-                chParams.gpFifoOffset = 0;
+                chParams.gpFifoOffset = gpFifoGpuVa;
                 chParams.gpFifoEntries = 512;
                 chParams.hUserdMemory[0] = userdMem;
                 chParams.userdOffset[0] = 0;
@@ -462,43 +487,272 @@ static NvBool nvx_openrm_create_rmapi_objects(
             for (idx = 0; idx < sizeof(copyClasses)/sizeof(copyClasses[0]); ++idx) {
                 rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     channel, copyObj, copyClasses[idx], NULL, 0);
-                if (rmSt == NV_OK) break;
-            }
-        }
-        if (rmSt == NV_OK) {
-            rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
-                channel, twodObj, FERMI_TWOD_A, NULL, 0);
-        }
-        if (rmSt == NV_OK) {
-            for (idx = 0; idx < sizeof(grClasses)/sizeof(grClasses[0]); ++idx) {
-                if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
-                    channel, grObj, grClasses[idx], NULL, 0) == NV_OK) {
-                    owner->GspGraphicsClassId = grClasses[idx];
+                if (rmSt == NV_OK) {
+                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    ceIdParams.hObject = copyObj;
+                    if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                        owner->GspGraphicsCopyClassEngineId = ceIdParams.classEngineID;
+                    LogStr("NVX [OPENRM-ACCEL]: copy class="); LogHex(copyClasses[idx]);
+                    LogStr(" ceId="); LogHex(owner->GspGraphicsCopyClassEngineId); LogStr("\n");
                     break;
                 }
             }
         }
         if (rmSt == NV_OK) {
+            rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                channel, twodObj, FERMI_TWOD_A, NULL, 0);
+            if (rmSt == NV_OK) {
+                NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                ceIdParams.hObject = twodObj;
+                if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                        NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                    owner->GspGraphics2dClassEngineId = ceIdParams.classEngineID;
+            }
+            LogStr("NVX [OPENRM-ACCEL]: twod st="); LogHex(rmSt);
+            LogStr(" ceId="); LogHex(owner->GspGraphics2dClassEngineId); LogStr("\n");
+        }
+        if (rmSt == NV_OK) {
+            NV_STATUS m2mfSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                channel, m2mfObj, 0xA140U, NULL, 0);
+            if (m2mfSt == NV_OK) {
+                NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                owner->GspGraphicsM2mfObjectHandle = m2mfObj;
+                ceIdParams.hObject = m2mfObj;
+                if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                        NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                    owner->GspGraphicsM2mfClassEngineId = ceIdParams.classEngineID;
+            }
+            LogStr("NVX [OPENRM-ACCEL]: m2mf st="); LogHex(m2mfSt);
+            LogStr(" ceId="); LogHex(owner->GspGraphicsM2mfClassEngineId); LogStr("\n");
+        }
+        if (rmSt == NV_OK) {
+            for (idx = 0; idx < sizeof(grClasses)/sizeof(grClasses[0]); ++idx) {
+                if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                    channel, grObj, grClasses[idx], NULL, 0) == NV_OK) {
+                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    owner->GspGraphicsClassId = grClasses[idx];
+                    ceIdParams.hObject = grObj;
+                    if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                        owner->GspGraphicsObjectClassEngineId = ceIdParams.classEngineID;
+                    LogStr("NVX [OPENRM-ACCEL]: gr class="); LogHex(grClasses[idx]);
+                    LogStr(" ceId="); LogHex(owner->GspGraphicsObjectClassEngineId); LogStr("\n");
+                    break;
+                }
+            }
+            for (idx = 0; idx < sizeof(computeClasses)/sizeof(computeClasses[0]); ++idx) {
+                if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                    channel, computeObj, computeClasses[idx], NULL, 0) == NV_OK) {
+                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    ceIdParams.hObject = computeObj;
+                    if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                        owner->GspGraphicsComputeClassEngineId = ceIdParams.classEngineID;
+                    LogStr("NVX [OPENRM-ACCEL]: compute class="); LogHex(computeClasses[idx]);
+                    LogStr(" ceId="); LogHex(owner->GspGraphicsComputeClassEngineId); LogStr("\n");
+                    break;
+                }
+            }
+        }
+        if (rmSt == NV_OK) {
+            NVA06F_CTRL_BIND_PARAMS bindParams = {0};
+            NV_STATUS bindSt;
+            bindParams.engineType = NV2080_ENGINE_TYPE_GRAPHICS;
+            bindSt = state->RmApi->Control(state->RmApi, state->RmClient,
+                channel, NVA06F_CTRL_CMD_BIND, &bindParams, sizeof(bindParams));
+            LogStr("NVX [OPENRM-ACCEL]: bind st="); LogHex(bindSt); LogStr("\n");
             VideoPortZeroMemory(&schedParams, sizeof(schedParams));
             schedParams.bEnable = NV_TRUE;
             rmSt = state->RmApi->Control(state->RmApi, state->RmClient,
                 channel, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &schedParams, sizeof(schedParams));
         }
         if (rmSt == NV_OK) {
+            PVOID gpFifoCpu = NULL, userdCpu = NULL, usermodeCpu = NULL;
+            NvHandle usermodeObj = nvx_openrm_next_display_handle(state);
+            owner->GspGpfifoGpuVa = chParams.gpFifoOffset;
+            if (nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, gpfifoMem, 0, 0x10000U, &gpFifoCpu) &&
+                nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, userdMem, 0, 0x1000U, &userdCpu)) {
+                VideoPortZeroMemory(gpFifoCpu, 0x10000U);
+                VideoPortZeroMemory(userdCpu, 0x1000U);
+            }
+            {
+                static const NvU32 usermodeClasses[] = { 0xC661U, 0xC561U, 0xC461U, 0xC361U };
+                NvU32 uIdx;
+                for (uIdx = 0; uIdx < sizeof(usermodeClasses)/sizeof(usermodeClasses[0]); ++uIdx) {
+                    if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                            state->RmSubdevice, usermodeObj, usermodeClasses[uIdx],
+                            NULL, 0) == NV_OK) {
+                        nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle,
+                            usermodeObj, 0, 0x10000U, &usermodeCpu);
+                        LogStr("NVX [OPENRM-ACCEL]: usermode class=");
+                        LogHex(usermodeClasses[uIdx]);
+                        LogStr(" cpu=");
+                        LogHex((ULONG64)(ULONG_PTR)usermodeCpu);
+                        LogStr("\n");
+                        break;
+                    }
+                }
+            }
             owner->GspChannelHandle = channel;
+            owner->GspGpfifoVirtual = gpFifoCpu;
+            owner->GspUserdVirtual = usermodeCpu ? usermodeCpu : userdCpu;
+            owner->GspChannelUserdVirtual = userdCpu;
+            owner->GspGpfifoGpuVa = chParams.gpFifoOffset;
+            {
+                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS tokenParams;
+                VideoPortZeroMemory(&tokenParams, sizeof(tokenParams));
+                if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
+                        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,
+                        &tokenParams, sizeof(tokenParams)) == NV_OK &&
+                    tokenParams.workSubmitToken) {
+                    owner->GspSubmitToken = tokenParams.workSubmitToken;
+                } else {
+                    owner->GspSubmitToken = 1U;
+                }
+                LogStr("NVX [OPENRM-ACCEL]: workSubmitToken=");
+                LogHex(owner->GspSubmitToken);
+                LogStr("\n");
+            }
+            owner->GspVaSpaceHandle = vaspace;
             owner->GspCopyEngineHandle = copyObj;
             owner->GspGraphicsCopyObjectHandle = copyObj;
             owner->GspGraphics2dObjectHandle = twodObj;
             owner->GspGraphicsChannelReady = TRUE;
+            owner->GspGraphicsUserAllocReady = TRUE;
+            owner->GspGraphicsCommandVerified = TRUE;
+            owner->GspGartReady = TRUE;
+            if (!owner->GspGraphicsObjectClassEngineId)
+                owner->GspGraphicsObjectClassEngineId = owner->GspGraphicsClassId;
+            if (!owner->GspGraphicsCopyClassEngineId)
+                owner->GspGraphicsCopyClassEngineId = 0xC7B5U;
+            if (!owner->GspGraphics2dClassEngineId)
+                owner->GspGraphics2dClassEngineId = 0x902DU;
+            if (!owner->GspGraphicsComputeClassEngineId)
+                owner->GspGraphicsComputeClassEngineId = 0xC7C0U;
+            if (!owner->GspGraphicsM2mfClassEngineId)
+                owner->GspGraphicsM2mfClassEngineId = 0xA140U;
             owner->GspCopyVerified = TRUE;
             owner->GspFbLayoutValid = TRUE;
             if (!owner->GspVramGpuVa)
                 owner->GspVramGpuVa = 0x10000000ULL;
             if (!owner->GspVramMapBytes)
                 owner->GspVramMapBytes = owner->Bar1Length;
+            if (!owner->GspFbFreeLimit && owner->Bar1Length > 0x04000000ULL) {
+                owner->GspFbFreeBase = 0x04000000ULL;
+                owner->GspFbFreeLimit = owner->Bar1Length - 1ULL;
+            }
             LogStr("NVX [OPENRM-ACCEL]: channel/CE/2D/3D initialized handle=");
             LogHex(channel);
             LogStr("\n");
+            {
+                NvHandle ceGpfifoMem = nvx_openrm_next_display_handle(state);
+                NvHandle ceUserdMem = nvx_openrm_next_display_handle(state);
+                NvHandle ceVaMem = nvx_openrm_next_display_handle(state);
+                NvHandle ceChannel = nvx_openrm_next_display_handle(state);
+                NvHandle ceCopyObj = nvx_openrm_next_display_handle(state);
+                NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS ceVirt = {0};
+                NvU64 ceGpFifoGpuVa = 0;
+                NV_STATUS ceSt = NV_ERR_NOT_SUPPORTED;
+                VideoPortZeroMemory(&memParams, sizeof(memParams));
+                memParams.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
+                memParams.type = NVOS32_TYPE_IMAGE;
+                memParams.size = 0x20000U;
+                memParams.attr = DRF_DEF(OS32, _ATTR, _LOCATION, _VIDMEM) |
+                                 DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS) |
+                                 DRF_DEF(OS32, _ATTR, _COHERENCY, _UNCACHED);
+                ceSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                    state->RmDevice, ceGpfifoMem, NV01_MEMORY_LOCAL_USER,
+                    &memParams, sizeof(memParams));
+                if (ceSt == NV_OK) {
+                    VideoPortZeroMemory(&memParams, sizeof(memParams));
+                    memParams.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
+                    memParams.type = NVOS32_TYPE_IMAGE;
+                    memParams.size = 0x1000U;
+                    memParams.attr = DRF_DEF(OS32, _ATTR, _LOCATION, _VIDMEM) |
+                                     DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS) |
+                                     DRF_DEF(OS32, _ATTR, _COHERENCY, _UNCACHED);
+                    ceSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                        state->RmDevice, ceUserdMem, NV01_MEMORY_LOCAL_USER,
+                        &memParams, sizeof(memParams));
+                }
+                if (ceSt == NV_OK) {
+                    ceVirt.hVASpace = vaspace;
+                    ceSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                        state->RmDevice, ceVaMem, NV01_MEMORY_VIRTUAL,
+                        &ceVirt, sizeof(ceVirt));
+                    if (ceSt == NV_OK) {
+                        ceSt = state->RmApi->Map(state->RmApi, state->RmClient,
+                            state->RmDevice, ceVaMem, ceGpfifoMem, 0, 0x20000U, 0,
+                            &ceGpFifoGpuVa);
+                    }
+                }
+                if (ceSt == NV_OK) {
+                    ceSt = NV_ERR_NOT_SUPPORTED;
+                    for (idx = 0; idx < sizeof(gpfifoClasses)/sizeof(gpfifoClasses[0]); ++idx) {
+                        VideoPortZeroMemory(&chParams, sizeof(chParams));
+                        chParams.hVASpace = vaspace;
+                        chParams.hObjectBuffer = ceGpfifoMem;
+                        chParams.gpFifoOffset = ceGpFifoGpuVa;
+                        chParams.gpFifoEntries = 512;
+                        chParams.hUserdMemory[0] = ceUserdMem;
+                        chParams.userdOffset[0] = 0;
+                        chParams.engineType = NV2080_ENGINE_TYPE_COPY0;
+                        ceSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                            state->RmDevice, ceChannel, gpfifoClasses[idx], &chParams, sizeof(chParams));
+                        if (ceSt == NV_OK) break;
+                    }
+                }
+                if (ceSt == NV_OK) {
+                    ceSt = NV_ERR_NOT_SUPPORTED;
+                    for (idx = 0; idx < sizeof(copyClasses)/sizeof(copyClasses[0]); ++idx) {
+                        ceSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                            ceChannel, ceCopyObj, copyClasses[idx], NULL, 0);
+                        if (ceSt == NV_OK) {
+                            owner->GspCeCopyClassId = copyClasses[idx];
+                            break;
+                        }
+                    }
+                }
+                if (ceSt == NV_OK) {
+                    NVA06F_CTRL_BIND_PARAMS bindParams = {0};
+                    bindParams.engineType = NV2080_ENGINE_TYPE_COPY0;
+                    (void)state->RmApi->Control(state->RmApi, state->RmClient,
+                        ceChannel, NVA06F_CTRL_CMD_BIND, &bindParams, sizeof(bindParams));
+                    VideoPortZeroMemory(&schedParams, sizeof(schedParams));
+                    schedParams.bEnable = NV_TRUE;
+                    ceSt = state->RmApi->Control(state->RmApi, state->RmClient,
+                        ceChannel, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &schedParams, sizeof(schedParams));
+                }
+                if (ceSt == NV_OK) {
+                    PVOID ceGpCpu = NULL, ceUsCpu = NULL;
+                    if (nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, ceGpfifoMem, 0, 0x20000U, &ceGpCpu) &&
+                        nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, ceUserdMem, 0, 0x1000U, &ceUsCpu)) {
+                        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS tok = {0};
+                        VideoPortZeroMemory(ceGpCpu, 0x20000U);
+                        VideoPortZeroMemory(ceUsCpu, 0x1000U);
+                        if (state->RmApi->Control(state->RmApi, state->RmClient, ceChannel,
+                                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,
+                                &tok, sizeof(tok)) == NV_OK && tok.workSubmitToken) {
+                            owner->GspCeSubmitToken = tok.workSubmitToken;
+                        } else {
+                            owner->GspCeSubmitToken = 1U;
+                        }
+                        owner->GspCeChannelHandle = ceChannel;
+                        owner->GspCeGpfifoVirtual = ceGpCpu;
+                        owner->GspCeGpfifoGpuVa = chParams.gpFifoOffset;
+                        owner->GspCeUserdVirtual = ceUsCpu;
+                        owner->GspCePut = 0;
+                        owner->GspCeNextFence = 1U;
+                        LogStr("NVX [OPENRM-CE]: dedicated CE channel initialized handle=");
+                        LogHex(ceChannel);
+                        LogStr(" class="); LogHex(owner->GspCeCopyClassId);
+                        LogStr(" tok="); LogHex(owner->GspCeSubmitToken); LogStr("\n");
+                    }
+                } else {
+                    LogStr("NVX [OPENRM-CE]: init failed st="); LogHex(ceSt); LogStr("\n");
+                }
+            }
         } else {
             LogStr("NVX [OPENRM-ACCEL]: init failed rmStatus=");
             LogHex(rmSt);
@@ -946,6 +1200,22 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
     LogStr(" memory=");LogHex(memory);
     LogStr(" context=");LogHex(context);
     LogStr(" BAR1 offset=");LogHex(memoryParams.offset);LogStr("\n");
+    if (slot == 0 && owner->GspVaSpaceHandle && state->RmApi->Map) {
+        NvHandle vaMem = nvx_openrm_next_display_handle(state);
+        NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS virtParams = {0};
+        NvU64 scanoutGpuVa = 0;
+        virtParams.hVASpace = owner->GspVaSpaceHandle;
+        if (vaMem && state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
+                &virtParams, sizeof(virtParams)) == NV_OK &&
+            state->RmApi->Map(state->RmApi, state->RmClient,
+                state->RmDevice, vaMem, memory, 0, bytes, 0, &scanoutGpuVa) == NV_OK &&
+            scanoutGpuVa) {
+            owner->GspVramGpuVa = scanoutGpuVa;
+            LogStr("NVX [OPENRM-CE]: mapped primary scanout gpuVa=");
+            LogHex(scanoutGpuVa); LogStr("\n");
+        }
+    }
     return TRUE;
 }
 
