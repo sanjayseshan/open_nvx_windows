@@ -27,7 +27,7 @@ typedef LONG NTSTATUS;
  * the XP kernel ABI opaque here instead of including WDM's duplicate Win32
  * type definitions. The buffers are deliberately oversized and aligned for
  * the NT 5.x dispatcher objects initialized by these exports. */
-typedef struct { __attribute__((aligned(8))) UCHAR Bytes[(sizeof(PVOID) == 8) ? 24 : 16]; } NVX_KEVENT;
+typedef struct { __attribute__((aligned(sizeof(PVOID)))) UCHAR Bytes[(sizeof(PVOID) == 8) ? 24 : 16]; } NVX_KEVENT;
 typedef struct {
     LONG Count;
     PVOID Owner;
@@ -223,6 +223,26 @@ void nvx_nvkms_diag_evo_fault(const NvU32 *words, NvU32 count,
 NVX_FAST_MUTEX g_NvxNvkmsMutex;
 static volatile LONG g_NvxNvkmsMutexReady;
 
+#if defined(__i386__)
+typedef VOID (NTAPI *NVX_BUGCHECK_CB)(PVOID, ULONG);
+extern BOOLEAN NTAPI KeRegisterBugCheckCallback(PVOID, NVX_BUGCHECK_CB, PVOID, ULONG, PUCHAR);
+__declspec(dllimport) extern ULONG_PTR KiBugCheckData[5];
+static struct { ULONG_PTR Words[16]; } g_NvxBugcheckRecord;
+static UCHAR g_NvxBugcheckComponent[] = "nvxmp";
+
+static VOID NTAPI nvx_bugcheck_callback(PVOID buffer, ULONG length)
+{
+    (void)buffer;
+    (void)length;
+    LogStr("NVX [BUGCHECK]: code=");LogHex((NvU64)KiBugCheckData[0]);
+    LogStr(" p1=");LogHex((NvU64)KiBugCheckData[1]);
+    LogStr(" p2=");LogHex((NvU64)KiBugCheckData[2]);
+    LogStr(" p3=");LogHex((NvU64)KiBugCheckData[3]);
+    LogStr(" p4=");LogHex((NvU64)KiBugCheckData[4]);
+    LogStr("\n");
+}
+#endif
+
 BOOLEAN nvx_nvkms_lock_initialize(void)
 {
     if (InterlockedCompareExchange(&g_NvxNvkmsMutexReady, 1, 0) == 0) {
@@ -231,6 +251,11 @@ BOOLEAN nvx_nvkms_lock_initialize(void)
         g_NvxNvkmsMutex.Contention = 0;
         KeInitializeEvent(&g_NvxNvkmsMutex.Event, SynchronizationEvent, FALSE);
         g_NvxNvkmsMutex.OldIrql = 0;
+#if defined(__i386__)
+        VideoPortZeroMemory(&g_NvxBugcheckRecord, sizeof(g_NvxBugcheckRecord));
+        KeRegisterBugCheckCallback(&g_NvxBugcheckRecord, nvx_bugcheck_callback,
+                                   NULL, 0, g_NvxBugcheckComponent);
+#endif
         InterlockedExchange(&g_NvxNvkmsMutexReady, 2);
     } else {
         while (InterlockedCompareExchange(&g_NvxNvkmsMutexReady, 2, 2) != 2)
@@ -889,10 +914,59 @@ static BOOLEAN nvx_nvkms_resolve_mode(nvkms_per_open_handle_t *open,
     return found;
 }
 
+#if defined(__i386__)
+static BOOLEAN nvx_nvkms_set_mode_impl(PNVX_DEVICE_EXTENSION owner,
+    NvU32 displayIndex, NvU32 head, const NVX_DISPLAY_TIMING *timing,
+    NvU32 width, NvU32 height, NvU32 pitch, NvU64 framebufferAddress);
+
 BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
                            NvU32 head, const NVX_DISPLAY_TIMING *timing,
                            NvU32 width, NvU32 height, NvU32 pitch,
                            NvU64 framebufferAddress)
+{
+    enum { NVX_NVKMS_STACK_BYTES = 65536U };
+    UCHAR *stackMem = (UCHAR *)nvx_nvkms_alloc(NVX_NVKMS_STACK_BYTES, NV_FALSE);
+    NvU32 stackTop;
+    NvU32 *args;
+    BOOLEAN result;
+
+    if (!stackMem) {
+        return nvx_nvkms_set_mode_impl(owner, displayIndex, head, timing,
+                                       width, height, pitch, framebufferAddress);
+    }
+    stackTop = ((NvU32)(ULONG_PTR)(stackMem + NVX_NVKMS_STACK_BYTES)) & ~15U;
+    args = (NvU32 *)(ULONG_PTR)(stackTop - 36U);
+    args[0] = (NvU32)(ULONG_PTR)owner;
+    args[1] = displayIndex;
+    args[2] = head;
+    args[3] = (NvU32)(ULONG_PTR)timing;
+    args[4] = width;
+    args[5] = height;
+    args[6] = pitch;
+    args[7] = (NvU32)(framebufferAddress & 0xFFFFFFFFULL);
+    args[8] = (NvU32)(framebufferAddress >> 32);
+    __asm__ __volatile__(
+        "mov %%esp, %%esi\n\t"
+        "mov %1, %%esp\n\t"
+        "call *%2\n\t"
+        "mov %%esi, %%esp\n\t"
+        : "=a"(result)
+        : "r"(args), "r"(nvx_nvkms_set_mode_impl)
+        : "ecx", "edx", "esi", "memory", "cc");
+    nvx_nvkms_free(stackMem);
+    return result;
+}
+
+static BOOLEAN nvx_nvkms_set_mode_impl(PNVX_DEVICE_EXTENSION owner,
+                           NvU32 displayIndex, NvU32 head,
+                           const NVX_DISPLAY_TIMING *timing, NvU32 width,
+                           NvU32 height, NvU32 pitch, NvU64 framebufferAddress)
+#else
+BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
+                           NvU32 head, const NVX_DISPLAY_TIMING *timing,
+                           NvU32 width, NvU32 height, NvU32 pitch,
+                           NvU64 framebufferAddress)
+#endif
 {
     nvkms_per_open_handle_t *open;
     struct NvKmsRegisterSurfaceParams surface;

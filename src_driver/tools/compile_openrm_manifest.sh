@@ -203,7 +203,13 @@ compile_arch() {
         cp "$OPEN_GPU/$version_rel" "$version_copy"
         patch -p1 -d "$OUT/openrm-patched" \
             < "$ROOT/patches/openrm/0002-xp-version-header.patch" >/dev/null
-        source_flags=("-I$OUT/openrm-patched/src/common/inc" "${FLAGS[@]}")
+        local gsp_init_args_rel=src/nvidia/inc/kernel/gpu/gsp/gsp_init_args.h
+        local gsp_init_args_copy="$OUT/openrm-patched/$gsp_init_args_rel"
+        mkdir -p "$(dirname "$gsp_init_args_copy")"
+        cp "$OPEN_GPU/$gsp_init_args_rel" "$gsp_init_args_copy"
+        patch -p1 -d "$OUT/openrm-patched" \
+            < "$ROOT/patches/openrm/0074-xp-x86-gsp-init-args-abi.patch" >/dev/null
+        source_flags=("-I$OUT/openrm-patched/src/common/inc" "-I$OUT/openrm-patched/src/nvidia/inc/kernel" "${FLAGS[@]}")
     fi
     local rm_trace_patch_applied=0
     for source in "${SOURCES[@]}"; do
@@ -277,6 +283,8 @@ compile_arch() {
                 < "$ROOT/patches/openrm/0035-xp-trace-gpu-manager-attach.patch" >/dev/null
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0051-xp-trace-gpu-manager-state-load.patch" >/dev/null
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0073-xp-x86-oor-arch.patch" >/dev/null
             source_path="$gpumgr_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
@@ -342,8 +350,6 @@ compile_arch() {
             mkdir -p "$(dirname "$gsp_ampere_copy")"
             cp "$source_path" "$gsp_ampere_copy"
             patch -p1 -d "$OUT/openrm-patched" \
-                < "$ROOT/patches/openrm/0041-xp-trace-gsp-boot-ampere.patch" >/dev/null
-            patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0047-xp-trace-gsp-bootstrap-memory.patch" >/dev/null
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0048-xp-trace-gsp-queue-init-arguments.patch" >/dev/null
@@ -369,8 +375,6 @@ compile_arch() {
             cp "$source_path" "$message_queue_copy"
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0039-xp-trace-gsp-message-queue-init.patch" >/dev/null
-            patch -p1 -d "$OUT/openrm-patched" \
-                < "$ROOT/patches/openrm/0046-xp-trace-gsp-queue-physical-layout.patch" >/dev/null
             source_path="$message_queue_copy"
         fi
         if [[ "$source" == "src/kernel/core/system.c" ||

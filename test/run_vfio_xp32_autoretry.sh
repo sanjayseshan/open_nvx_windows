@@ -71,7 +71,7 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
             fi
 
             # Send Enter key at key startup points to ensure automated logon
-            if [ "$s" -ge 8 ] && [ "$s" -le 24 ] && [ $((s % 4)) -eq 0 ]; then
+            if [ "$s" -ge 8 ] && [ "$s" -le 48 ] && [ $((s % 4)) -eq 0 ]; then
                 echo "sendkey ret" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
             fi
 

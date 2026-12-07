@@ -3015,7 +3015,12 @@ static BOOLEAN Nvx3dFindRmRangeLocked(PNVX_DEVICE_EXTENSION engine,
     secondaryBytes=Nvx3dMaxSurfaceBytes(secondary);
     start=engine->GspFbFreeBase;
     end=engine->GspFbFreeLimit+1ULL;
-    if(end>engine->GspVramMapBytes) end=engine->GspVramMapBytes;
+    if(engine->OpenRmLifecycleState) {
+        if(end<0x100000000ULL)
+            end=0x100000000ULL;
+    } else if(end>engine->GspVramMapBytes) {
+        end=engine->GspVramMapBytes;
+    }
     if(start>=end) return FALSE;
 
     if(secondaryBytes) {
@@ -3053,7 +3058,11 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
     if(memoryHandle==0x70000000U) memoryHandle++;
     if(!Nvx3dFindRmRangeLocked(engine,request,slot,&candidate)) {
         LogStr("NVX [RM-BO]: framebuffer heap exhausted bytes=");
-        LogHex(request->Bytes);LogStr("\n");
+        LogHex(request->Bytes);
+        LogStr(" fbBase=");LogHex(engine->GspFbFreeBase);
+        LogStr(" fbLimit=");LogHex(engine->GspFbFreeLimit);
+        LogStr(" vramMap=");LogHex(engine->GspVramMapBytes);
+        LogStr("\n");
         Nvx3dUnlockBuffers();return FALSE;
     }
     VideoPortZeroMemory(entry,sizeof(*entry));
@@ -3711,7 +3720,7 @@ static BOOLEAN Nvx3dFreeBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 id,
         return TRUE;
     }
     if(saved.RmMemoryHandle) {
-        if(saved.MemoryKind &&
+        if(!engine->OpenRmLifecycleState && saved.MemoryKind &&
            !NvxGspSetVramRangeKind(engine,saved.GpuVa,saved.Bytes,0U,FALSE)) {
             if(Nvx3dLockBuffers()) {
                 entry=Nvx3dFindBuffer(engine,id);
@@ -4009,10 +4018,73 @@ static BOOLEAN Nvx3dCloseGraphicsClient(PNVX_DEVICE_EXTENSION engine,ULONG64 tok
     return ok;
 }
 
+#if defined(__i386__)
+static BOOLEAN NvxHwVidStartIOImpl(
+    PVOID HwDeviceExtension,
+    PVIDEO_REQUEST_PACKET RequestPacket
+);
+
 BOOLEAN NTAPI HwVidStartIO(
     PVOID HwDeviceExtension,
     PVIDEO_REQUEST_PACKET RequestPacket
 ) {
+    enum { NVX_IOCTL_STACK_BYTES = 65536U, NVX_IOCTL_STACK_SLOTS = 4U };
+    static PVOID g_NvxIoctlStacks[4];
+    UCHAR *stackMem = NULL;
+    BOOLEAN fromCache = FALSE;
+    ULONG slot;
+    ULONG stackTop;
+    ULONG *args;
+    BOOLEAN result;
+
+    for (slot = 0; slot < NVX_IOCTL_STACK_SLOTS; ++slot) {
+        stackMem = (UCHAR *)InterlockedExchangePointer(&g_NvxIoctlStacks[slot], NULL);
+        if (stackMem) {
+            fromCache = TRUE;
+            break;
+        }
+    }
+    if (!stackMem) {
+        stackMem = (UCHAR *)VideoPortAllocatePool(
+            HwDeviceExtension, VpNonPagedPool, NVX_IOCTL_STACK_BYTES, 0x53544B33UL);
+    }
+
+    if (!stackMem)
+        return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
+    stackTop = ((ULONG)(ULONG_PTR)(stackMem + NVX_IOCTL_STACK_BYTES)) & ~15U;
+    args = (ULONG *)(ULONG_PTR)(stackTop - 8U);
+    args[0] = (ULONG)(ULONG_PTR)HwDeviceExtension;
+    args[1] = (ULONG)(ULONG_PTR)RequestPacket;
+    __asm__ __volatile__(
+        "mov %%esp, %%esi\n\t"
+        "mov %1, %%esp\n\t"
+        "call *%2\n\t"
+        "mov %%esi, %%esp\n\t"
+        : "=a"(result)
+        : "r"(args), "r"(NvxHwVidStartIOImpl)
+        : "ecx", "edx", "esi", "memory", "cc");
+    for (slot = 0; slot < NVX_IOCTL_STACK_SLOTS; ++slot) {
+        if (InterlockedCompareExchangePointer(&g_NvxIoctlStacks[slot], stackMem, NULL) == NULL) {
+            stackMem = NULL;
+            break;
+        }
+    }
+    if (stackMem)
+        VideoPortFreePool(HwDeviceExtension, stackMem);
+    (void)fromCache;
+    return result;
+}
+
+static BOOLEAN NvxHwVidStartIOImpl(
+    PVOID HwDeviceExtension,
+    PVIDEO_REQUEST_PACKET RequestPacket
+) {
+#else
+BOOLEAN NTAPI HwVidStartIO(
+    PVOID HwDeviceExtension,
+    PVIDEO_REQUEST_PACKET RequestPacket
+) {
+#endif
     PNVX_DEVICE_EXTENSION devExt = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     PSTATUS_BLOCK statusBlock = RequestPacket->StatusBlock;
     ULONG status = NO_ERROR;
@@ -4022,7 +4094,8 @@ BOOLEAN NTAPI HwVidStartIO(
        Suppress high-frequency batch, upload, download, and wait fence IOCTLs
        so the virtual serial log is not backpressured during animation. */
     if((NVX_TRACE_ALLOCATIONS ||
-        RequestPacket->IoControlCode!=IOCTL_NVX_3D_ALLOC_BUFFER) &&
+        (RequestPacket->IoControlCode!=IOCTL_NVX_3D_ALLOC_BUFFER &&
+         RequestPacket->IoControlCode!=0x00230810UL)) &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_UPLOAD &&
        RequestPacket->IoControlCode!=IOCTL_NVX_SCANOUT_UPLOAD &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_COPY &&
@@ -5276,10 +5349,15 @@ BOOLEAN NTAPI HwVidStartIO(
             status=ERROR_INVALID_PARAMETER;
             break;
         }
-        LogStr("NVX [GDI-TRACE]: stage=");LogHex(trace[0]);
-        LogStr(" v0=");LogHex(trace[1]);
-        LogStr(" v1=");LogHex(trace[2]);
-        LogStr(" v2=");LogHex(trace[3]);LogStr("\n");
+        {
+            static volatile LONG gdiTraceCount;
+            if (__sync_fetch_and_add(&gdiTraceCount, 1) < 4) {
+                LogStr("NVX [GDI-TRACE]: stage=");LogHex(trace[0]);
+                LogStr(" v0=");LogHex(trace[1]);
+                LogStr(" v1=");LogHex(trace[2]);
+                LogStr(" v2=");LogHex(trace[3]);LogStr("\n");
+            }
+        }
         status=NO_ERROR;
         break;
     }

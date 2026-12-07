@@ -1,0 +1,17 @@
+--- a/src/nvidia/inc/kernel/gpu/gsp/gsp_init_args.h
++++ b/src/nvidia/inc/kernel/gpu/gsp/gsp_init_args.h
+@@ -33,10 +33,10 @@
+ typedef struct {
+     RmPhysAddr sharedMemPhysAddr;
+     NvU32 pageTableEntryCount;
+-    NvLength cmdQueueOffset;
+-    NvLength statQueueOffset;
+-    NvLength locklessCmdQueueOffset;
+-    NvLength locklessStatQueueOffset;
++    NvU64 cmdQueueOffset;
++    NvU64 statQueueOffset;
++    NvU64 locklessCmdQueueOffset;
++    NvU64 locklessStatQueueOffset;
+ } MESSAGE_QUEUE_INIT_ARGUMENTS;
+ 
+ typedef struct {

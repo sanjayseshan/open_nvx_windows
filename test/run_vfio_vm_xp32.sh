@@ -92,8 +92,12 @@ echo "------------------------------------------------------------------"
 qemu-system-x86_64 \
     -enable-kvm \
     -m "$NVX_VM_MEMORY_MB" \
-    -cpu host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time \
+    -cpu host,migratable=off,host-cache-info=on,invtsc=on \
     -smp 4 \
+    -no-hpet \
+    -global kvm-apic.vapic=false \
+    -rtc base=localtime,clock=host,driftfix=none \
+    -global kvm-pit.lost_tick_policy=discard \
     -vga none \
     "${NVX_QEMU_NETWORK_ARGS[@]}" \
     "${NVX_QEMU_GPU_ARGS[@]}" \

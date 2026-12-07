@@ -1948,7 +1948,7 @@ NV_STATUS osInitMapping(OBJGPU *gpu)
             return status;
     }
     priv->flags |= NV_INIT_FLAG_CORE_LOGIC;
-#if defined(NVCPU_X86_64)
+#if defined(NVCPU_X86) || defined(NVCPU_X86_64)
     {
         OBJOS *os = sys ? SYS_GET_OS(sys) : NULL;
         if (os)
@@ -2704,11 +2704,37 @@ NV_STATUS osWriteRegistryDword(OBJGPU *pGpu, const char *name, NvU32 value)
  * miniport. OS callbacks that need NT services must be added explicitly as
  * those services are ported.
  */
+#if defined(NVCPU_X86)
+static NvS32 nvx_x86_cpuid(OBJOS *pOS, NvS32 op, NvS32 subop,
+                           NvU32 *eax, NvU32 *ebx, NvU32 *ecx, NvU32 *edx)
+{
+    (void)pOS;
+    __asm__ __volatile__("cpuid"
+                         : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
+                         : "a"(op), "c"(subop)
+                         : "cc");
+    return 1;
+}
+
+static NvU32 nvx_x86_rdcr4(OBJOS *pOS)
+{
+    NvU32 val = 0;
+    (void)pOS;
+    __asm__ __volatile__("movl %%cr4, %0" : "=r"(val));
+    return val;
+}
+#endif
+
 void osInitObjOS(OBJOS *pOS)
 {
     LogStr("NVX [OPENRM-INIT]: osInitObjOS entered.\n");
     if (!pOS)
         return;
+
+#if defined(NVCPU_X86)
+    pOS->osNv_cpuid = nvx_x86_cpuid;
+    pOS->osNv_rdcr4 = nvx_x86_rdcr4;
+#endif
 
     /*
      * Match the conservative Windows RM defaults: do not enable on-demand
@@ -2832,6 +2858,25 @@ NvU32 osGetSimulationMode(void)
  * misreporting XP as one of those systems. These capabilities are unavailable
  * through the XDDM miniport boundary and therefore remain disabled.
  */
+volatile int g_NvxGspLogToSerial = 0;
+
+void NvxOpenRmSerialLog(const char *fmt, ...)
+{
+    if (!fmt)
+        return;
+    if (fmt[0] == '%' && fmt[1] == 's' && fmt[2] == '\0') {
+        va_list ap;
+        const char *s;
+        va_start(ap, fmt);
+        s = va_arg(ap, const char *);
+        va_end(ap);
+        if (s)
+            LogStr(s);
+    } else {
+        LogStr(fmt);
+    }
+}
+
 void osInitSystemStaticConfig(SYS_STATIC_CONFIG *config)
 {
     LogStr("NVX [OPENRM-INIT]: osInitSystemStaticConfig entered.\n");

@@ -749,10 +749,9 @@ DrvSetPointerShape(
     FLONG fl)
 {
     ULONG result=EngSetPointerShape(pso,psoMask,psoColor,pxlo,xHot,yHot,x,y,prcl,fl);
-    if(pso && pso->dhpdev) {
+    if(pso && pso->dhpdev && prcl && prcl->right > prcl->left && prcl->bottom > prcl->top) {
         PPDEV ppdev=(PPDEV)pso->dhpdev;
-        RECTL full={0,0,(LONG)ppdev->ScreenWidth,(LONG)ppdev->ScreenHeight};
-        (void)NvxUploadSurfaceRect(ppdev,pso,&full,NVX_UPLOAD_KIND_COPYBITS);
+        (void)NvxUploadSurfaceRect(ppdev,pso,prcl,NVX_UPLOAD_KIND_COPYBITS);
     }
     return result;
 }
@@ -765,9 +764,8 @@ DrvMovePointer(
     RECTL *prcl)
 {
     EngMovePointer(pso,x,y,prcl);
-    if(pso && pso->dhpdev) {
+    if(pso && pso->dhpdev && prcl && prcl->right > prcl->left && prcl->bottom > prcl->top) {
         PPDEV ppdev=(PPDEV)pso->dhpdev;
-        RECTL full={0,0,(LONG)ppdev->ScreenWidth,(LONG)ppdev->ScreenHeight};
-        (void)NvxUploadSurfaceRect(ppdev,pso,&full,NVX_UPLOAD_KIND_COPYBITS);
+        (void)NvxUploadSurfaceRect(ppdev,pso,prcl,NVX_UPLOAD_KIND_COPYBITS);
     }
 }

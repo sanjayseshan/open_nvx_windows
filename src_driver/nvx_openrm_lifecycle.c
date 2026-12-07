@@ -784,6 +784,42 @@ BOOLEAN nvx_openrm_core_alloc(PNVX_DEVICE_EXTENSION owner, ULONG parent,
     return api.status == NV_OK;
 }
 
+#if defined(__i386__)
+static NV_STATUS nvx_i386_call_rmapi_control_on_stack(
+    PNVX_DEVICE_EXTENSION owner, void *rmApi, NvHandle client, NvHandle object,
+    NvU32 command, void *parameters, NvU32 parametersSize,
+    NV_STATUS (*fn)(void *, NvHandle, NvHandle, NvU32, void *, NvU32))
+{
+    enum { NVX_RM_CTL_STACK_BYTES = 65536U };
+    UCHAR *stackMem = (UCHAR *)VideoPortAllocatePool(
+        owner, VpNonPagedPool, NVX_RM_CTL_STACK_BYTES, 0x53544B32UL);
+    NvU32 stackTop;
+    NvU32 *args;
+    NV_STATUS status;
+
+    if (!stackMem)
+        return fn(rmApi, client, object, command, parameters, parametersSize);
+    stackTop = ((NvU32)(ULONG_PTR)(stackMem + NVX_RM_CTL_STACK_BYTES)) & ~15U;
+    args = (NvU32 *)(ULONG_PTR)(stackTop - 24U);
+    args[0] = (NvU32)(ULONG_PTR)rmApi;
+    args[1] = (NvU32)client;
+    args[2] = (NvU32)object;
+    args[3] = (NvU32)command;
+    args[4] = (NvU32)(ULONG_PTR)parameters;
+    args[5] = (NvU32)parametersSize;
+    __asm__ __volatile__(
+        "mov %%esp, %%esi\n\t"
+        "mov %1, %%esp\n\t"
+        "call *%2\n\t"
+        "mov %%esi, %%esp\n\t"
+        : "=a"(status)
+        : "r"(args), "r"(fn)
+        : "ecx", "edx", "esi", "memory", "cc");
+    VideoPortFreePool(owner, stackMem);
+    return status;
+}
+#endif
+
 BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
     ULONG command, PVOID parameters, ULONG parametersSize)
 {
@@ -813,8 +849,15 @@ BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
     /* Use OpenRM's external-kernel RMAPI contract, as nvkms does through
        nvRmApiControl. It supplies RM runtime/lock context and local-pointer
        handling around the control call. */
+#if defined(__i386__)
+    rmStatus = nvx_i386_call_rmapi_control_on_stack(owner, state->RmApi,
+        state->RmClient, object, command, parameters, parametersSize,
+        (NV_STATUS (*)(void *, NvHandle, NvHandle, NvU32, void *, NvU32))
+            state->RmApi->Control);
+#else
     rmStatus = state->RmApi->Control(state->RmApi, state->RmClient,
         object, command, parameters, parametersSize);
+#endif
     /* RM controls may return useful per-operation diagnostics even when the
        API status reports a failed operation (DP link training does this). */
     VideoPortZeroMemory(owner->RpcRxRecord, sizeof(owner->RpcRxRecord));

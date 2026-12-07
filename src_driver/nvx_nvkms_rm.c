@@ -39,9 +39,14 @@ static NV_STATUS nvx_nvkms_call_openrm(nvidia_kernel_rmapi_ops_t *ops)
     if (!owner)
         return NV_ERR_INVALID_STATE;
 
-    if (__sync_fetch_and_add(&g_NvxNvkmsRmTraceCount, 1) < 256) {
+    if (__sync_fetch_and_add(&g_NvxNvkmsRmTraceCount, 1) < 1024) {
         LogStr("NVX [NVKMS-RMAPI]: enter op=");
-        LogHex(ops->op);LogStr("\n");
+        LogHex(ops->op);
+        if (ops->op == NV04_CONTROL) {
+            LogStr(" cmd=");LogHex(ops->params.control.cmd);
+            LogStr(" obj=");LogHex(ops->params.control.hObject);
+        }
+        LogStr("\n");
     }
 
     if (InterlockedCompareExchange(&g_NvxNvkmsSurfaceRegistration, 1, 1) == 1) {
@@ -58,7 +63,7 @@ static NV_STATUS nvx_nvkms_call_openrm(nvidia_kernel_rmapi_ops_t *ops)
     stack->top = stack->stack + stack->size;
     rm_kernel_rmapi_op(stack, ops);
     VideoPortFreePool(owner, stack);
-    if (g_NvxNvkmsRmTraceCount <= 256) {
+    if (g_NvxNvkmsRmTraceCount <= 1024) {
         NvU32 rmStatus = NV_OK;
         switch (ops->op) {
         case NV04_ALLOC: rmStatus = ops->params.alloc.status; break;
