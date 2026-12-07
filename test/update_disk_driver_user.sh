@@ -2,7 +2,7 @@
 set -euo pipefail
 
 NVX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NVX_QCOW="$NVX_ROOT/winxp_x64.qcow2"
+NVX_QCOW="${NVX_QCOW:-$NVX_ROOT/winxp_x64.qcow2}"
 NVX_PACKAGE="$NVX_ROOT/dist"
 NVX_FULL_PACKAGE=0
 NVX_WINE_X86_DIR="$NVX_ROOT/test/wined3d_xp/x86"
@@ -153,6 +153,10 @@ fi
 # The full directory also holds the separate native XP x86 miniport.
 # This disk is XP x64; the native x86 binary is not part of this install.
 NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/nvxmp32.sys")
+# Ignore stale x64 package artifacts and the separate x86 miniport when
+# validating this XP x64 guest. Neither file is installed into this system.
+NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/nvxdisp32.dll")
+NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/x86/nvxmp.sys")
 # This is an XP x64 install. Its full directory also contains the separate
 # native XP x86 miniport, which must not be checked against XP x64 exports.
 NVX_AUDIT_ARGS+=(--exclude "$NVX_PACKAGE/nvxmp32.sys")
@@ -354,29 +358,7 @@ elif [ -d "$NVX_WINE_X86_DIR" ]; then
     done
 fi
 
-# Ensure /usepmtimer is set in C:\boot.ini for precise QPC timing on multi-core
-if [ -f "$NVX_MOUNT/boot.ini" ]; then
-    python3 - "$NVX_MOUNT/boot.ini" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-try:
-    content = p.read_text(encoding='latin-1')
-    if "/usepmtimer" not in content.lower():
-        lines = []
-        for line in content.splitlines():
-            # Only add to [operating systems] entry line, never to default= line in [boot loader]
-            if "partition" in line.lower() and "=" in line and "/usepmtimer" not in line.lower():
-                line = line.rstrip() + " /usepmtimer"
-            lines.append(line)
-        p.write_text("\r\n".join(lines) + "\r\n", encoding='latin-1')
-        print("[BOOT.INI] Appended /usepmtimer to guest operating systems configuration.")
-    else:
-        print("[BOOT.INI] /usepmtimer already present.")
-except Exception as e:
-    print(f"[BOOT.INI] Notice: {e}")
-PY
-fi
+# Driver updates preserve the repaired guest boot configuration.
 
 cat << 'EOF' > "$NVX_MOUNT/test_accel/run_test.bat"
 @echo off

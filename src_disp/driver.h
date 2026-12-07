@@ -127,6 +127,10 @@ typedef struct _PDEV
     PVOID    CopyScratch; /* temporary source snapshot for safe CopyBits fallback */
     PVOID    UploadScratch; /* pre-allocated buffer for IOCTL_NVX_SCANOUT_UPLOAD */
     ULONG    CopyScratchBytes;
+    ULONG    CursorHotX;
+    ULONG    CursorHotY;
+    BOOL     HwCursorActive;
+    BOOL     HwCursorVisible;
 } PDEV, *PPDEV;
 
 /* DDI Prototypes */

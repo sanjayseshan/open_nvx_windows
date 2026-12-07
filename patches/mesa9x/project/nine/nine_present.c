@@ -83,16 +83,28 @@ static HRESULT ChangeDisplaySettingsIfNeccessary(ID3DPresentM99 *This, DEVMODEA 
 	{
 		mesa99_dbg("EnumDisplaySettingsA: %d %d %d", cur.dmBitsPerPel, cur.dmPelsWidth, cur.dmPelsHeight);
 		
-		if(cur.dmBitsPerPel != pMode->dmBitsPerPel ||
-			cur.dmPelsWidth   != pMode->dmPelsWidth ||
-			cur.dmPelsHeight  != pMode->dmPelsHeight)
+		if(((pMode->dmFields & DM_BITSPERPEL) && cur.dmBitsPerPel != pMode->dmBitsPerPel) ||
+			((pMode->dmFields & DM_PELSWIDTH) && cur.dmPelsWidth != pMode->dmPelsWidth) ||
+			((pMode->dmFields & DM_PELSHEIGHT) && cur.dmPelsHeight != pMode->dmPelsHeight) ||
+			((pMode->dmFields & DM_DISPLAYFREQUENCY) && cur.dmDisplayFrequency != pMode->dmDisplayFrequency))
 		{
-			if(ChangeDisplaySettingsA(pMode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL)
+			LONG change = ChangeDisplaySettingsA(pMode, CDS_FULLSCREEN);
+			if(change == DISP_CHANGE_SUCCESSFUL)
 			{
 				nine_note_display_mode_changed();
 				mesa99_dbg("success - changed");
 				return S_OK;
 			}
+			{
+				char message[256];
+				snprintf(message, sizeof(message),
+					"[M99-MODE] rejected requested=%lux%lu fields=%08lx result=%ld current=%lux%lu\r\n",
+					(unsigned long)pMode->dmPelsWidth, (unsigned long)pMode->dmPelsHeight,
+					(unsigned long)pMode->dmFields, (long)change,
+					(unsigned long)cur.dmPelsWidth, (unsigned long)cur.dmPelsHeight);
+				mesa99_report(message);
+			}
+			return D3DERR_NOTAVAILABLE;
 		}
 		
 		mesa99_dbg("success - not changed");

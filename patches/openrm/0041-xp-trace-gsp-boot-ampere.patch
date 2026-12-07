@@ -29,10 +29,24 @@
      if (status != NV_OK)
      {
          NV_ASSERT_OK_FAILED("NV_RM_RPC_SET_REGISTRY", status);
-@@ -236,8 +243,10 @@
+@@ -236,8 +243,24 @@
      RM_RISCV_UCODE_DESC *pRiscvDesc = pKernelGsp->pGspRmBootUcodeDesc;
  
      {
++    if (pKernelGsp->pWprMeta) {
++        GspFwWprMeta *m = pKernelGsp->pWprMeta;
++        LogStr("NVX [OPENRM-WPR-META]: wprMetaPA=");
++        LogHex(memdescGetPhysAddr(pKernelGsp->pWprMetaDescriptor, AT_GPU, 0));
++        LogStr(" fbSize="); LogHex(m->fbSize);
++        LogStr(" frtsOff="); LogHex(m->frtsOffset);
++        LogStr(" frtsSz="); LogHex(m->frtsSize);
++        LogStr(" nonWprOff="); LogHex(m->nonWprHeapOffset);
++        LogStr(" wprStart="); LogHex(m->gspFwWprStart);
++        LogStr(" wprEnd="); LogHex(m->gspFwWprEnd);
++        LogStr(" heapOff="); LogHex(m->gspFwHeapOffset);
++        LogStr(" heapSz="); LogHex(m->gspFwHeapSize);
++        LogStr("\n");
++    }
 +    LogStr("NVX [OPENRM-GSP-BOOT]: Booter Load begin.\n");
          status = kgspExecuteBooterLoad_HAL(pGpu, pKernelGsp,
              memdescGetPhysAddr(pKernelGsp->pWprMetaDescriptor, AT_GPU, 0));
@@ -48,13 +62,24 @@
      if (kflcnIsRiscvActive_HAL(pGpu, pKernelFalcon))
      {
          NV_PRINTF(LEVEL_INFO, "GSP ucode loaded and RISCV started.\n");
-@@ -263,11 +273,15 @@
+@@ -263,11 +273,24 @@
      NV_PRINTF(LEVEL_INFO, "Waiting for GSP fw RM to be ready...\n");
  
      // Link the status queue.
 +    LogStr("NVX [OPENRM-GSP-BOOT]: status queue link begin.\n");
-     NV_ASSERT_OK_OR_GOTO(status, GspStatusQueueInit(pGpu, &pKernelGsp->pRpc->pMessageQueueInfo),
-                           exit);
+-    NV_ASSERT_OK_OR_GOTO(status, GspStatusQueueInit(pGpu, &pKernelGsp->pRpc->pMessageQueueInfo),
+-                          exit);
++    {
++        extern volatile int g_NvxGspLogToSerial;
++        g_NvxGspLogToSerial = 1;
++        status = GspStatusQueueInit(pGpu, &pKernelGsp->pRpc->pMessageQueueInfo);
++        g_NvxGspLogToSerial = 0;
++        if (status != NV_OK)
++        {
++            NV_ASSERT_OK_FAILED("GspStatusQueueInit", status);
++            goto exit;
++        }
++    }
 +    LogStr("NVX [OPENRM-GSP-BOOT]: status queue link status="); LogHex(status); LogStr("\n");
  
 +    LogStr("NVX [OPENRM-GSP-BOOT]: GSP RM ready wait begin.\n");
@@ -63,4 +88,3 @@
 +    LogStr("NVX [OPENRM-GSP-BOOT]: GSP RM ready wait status="); LogHex(status); LogStr("\n");
  
      NV_PRINTF(LEVEL_INFO, "GSP FW RM ready.\n");
- 

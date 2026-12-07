@@ -77,7 +77,9 @@ void NvxWglRecordNouveauDrawState(const uint32_t *methods,
 #endif
 
 #define NVX_DRM_DEVICE_SLOTS 8U
-#define NVX_DRM_BUFFER_SLOTS 2048U
+/* Match the XP miniport's x64 BO capacity so large applications do not
+ * fail in the user shim while the shared RM allocator still has slots. */
+#define NVX_DRM_BUFFER_SLOTS 8192U
 #define NVX_DRM_ADDRESS_CACHE_SLOTS 128U
 #define NVX_DRM_ID_CACHE_SLOTS 4096U
 #define NVX_DRM_OBJECT_SLOTS 8U
@@ -128,7 +130,7 @@ struct nvx_drm_device_slot {
    int nouveau_submit_busy;
    /* Direct NVC0 address methods carry GPU VAs instead of GEM handles.
     * Cache recent address-to-BO resolutions so the XP shim does not rescan
-    * all 2,048 GEM slots for every shader/texture/vertex address. */
+    * all GEM slots for every shader/texture/vertex address. */
    uint32_t address_cache_next;
    struct nvx_drm_address_cache_entry
       address_cache[NVX_DRM_ADDRESS_CACHE_SLOTS];
@@ -2575,8 +2577,14 @@ nvx_drm_gem_new(struct nvx_drm_device_slot *device,
          break;
       }
    }
-   if (!slot)
+   if (!slot) {
+#if defined(_WIN32) || defined(_WIN64)
+      NvxWglRecordNouveauPushbufItem(28U, NVX_DRM_BUFFER_SLOTS,
+         (uint32_t)requested_bytes, allocated_bytes, request->align,
+         request->info.domain, request->info.tile_mode, request->info.tile_flags);
+#endif
       return 0;
+   }
 
    memset(&description, 0, sizeof(description));
    description.Size = sizeof(description);

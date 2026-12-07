@@ -1,7 +1,7 @@
 diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 --- a/src/gallium/targets/wgl/wgl.c	2026-11-26 14:18:13.485307471 -0500
 +++ b/src/gallium/targets/wgl/wgl.c	2026-11-26 14:18:06.505330721 -0500
-@@ -503,12 +503,121 @@
+@@ -503,12 +503,124 @@
              struct pipe_resource *res, HDC dc,
              const RECT *pSrcRect, const RECT *pDstRect)
  {
@@ -119,6 +119,9 @@ diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 +   }
 +   return FALSE;
 +#else
++   /* Nine uses XRGB present buffers; propagate the actual GPU-copy status. */
++   if (use_nouveau)
++      return nvx_wgl_present_gpu(screen, ctx, res, dc);
     stw_winsys.present(screen, ctx, res, dc);
     return TRUE;
 +#endif

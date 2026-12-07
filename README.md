@@ -1,6 +1,6 @@
-# OPEN_NVX_WINDOWS: NVIDIA OpenRM 535 XDDM display driver for legacy Windows
+# NVX: Open source NVIDIA Drivers for Windows
 
-This project develops display drivers for modern NVIDIA GPUs on legacy Windows. The XP miniport uses code and policy adapted from NVIDIA’s Open GPU Kernel Modules (`open-gpu-kernel-modules`) and boots NVIDIA GSP-RM firmware.
+This project develops display drivers for modern NVIDIA GPUs (Turing, Ampere, Ada Lovelace) on legacy Windows (targeting the Windows 9x, 2000/XP driver models). The XP miniport uses code and policy adapted from NVIDIA’s Open GPU Kernel Modules (`open-gpu-kernel-modules`) and boots NVIDIA GSP-RM firmware.
 The current XP miniport initializes through OpenRM Nvidia Driver 535 and supports Turing,
 Ampere, and Ada Lovelace devices. 
 

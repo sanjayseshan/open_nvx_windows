@@ -1,32 +1,8 @@
-Status: XP x64 (`winxp_x64_new.qcow2`) and XP x86 (`winxp_x32.qcow2`) VFIO 2D/3D/OpenGL/D3D9 hardware acceleration suites PASS on OpenRM 535 (2026-12-06).
-Latest XP x86 log: test_logs/xp_v2_20261206-200909.log (`[TEST_COMPLETE] Status: PASS`, `[2D_RESULT] PASS`, `[D3D9_RESULT] RENDERED`, `wglgears` `GL_RENDERER = NV174` at 644.5-892.8 FPS, `[ALL_BENCHMARKS_FINISHED] Status: COMPLETE`).
-
-Architecture:
-- Miniport: OpenRM 535 (`src_driver/nvxmp.sys`, `src_driver/nvx_openrm_lifecycle.c`, `NVX_OPENRM_FULL_RM=1`); generalized across Turing/Ampere/Ada without GA104-specific paths.
-- Dedicated OpenRM CE channel (`GspCeChannelHandle`, `NV2080_ENGINE_TYPE_COPY0`, `{0xC7B5, 0xC6B5, 0xC5B5}`) + kernel/user GR channels (`GspChannelHandle`, `{0xC997, 0xC797, 0xC697, 0xC597}`).
-- OpenGL ICD: Mesa 25.1.6 Nouveau (`dist_full/nvxogl64.dll`) via `patches/mesa9x/project/nvx_xf86drm.c` (DRM/NVIF ioctl shim to NVX escapes).
-- D3D9: WineD3D x64 (`dist_full/d3d9.dll`, `wined3d.dll`, `libwine.dll`) over `nvxogl64.dll`; Gallium Nine x86 (`dist_full/x86/d3d9.dll`).
-
-Build Instructions:
-- XP miniport (x64/x86): `make -C src_driver full full32` (fast incremental relink: `make -C src_driver OPENRM_RELINK=1 openrm-production-driver`; copy `src_driver/nvxmp.sys` and `nvxmp32.sys` to `dist_full/`).
-- Mesa XP x64 ICD: `./test/build_mesa_xp64.sh` -> `dist_full/nvxogl64.dll`.
-- Gallium Nine x86: `./build_d3d9_nine.sh` -> `dist_full/x86/d3d9.dll`.
-- Test binary: `x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc test/test_gpu_accel.c -lopengl32 -lgdi32 -luser32 -o test/test_gpu_accel.exe`.
-- Driver ISO: `genisoimage -quiet -J -R -o nvx_driver_full.iso dist_full`.
-
-Test Instructions:
-- Always check `pgrep -a qemu` before modifying `winxp_x64_new.qcow2`.
-- Note: `winxp_x64_new.qcow2` does not auto-overwrite `/WINDOWS/system32/nvxogl64.dll`, `/test_accel/nvxogl64.dll`, `/WINDOWS/system32/drivers/nvxmp.sys`, or `/test_accel/test_gpu_accel.exe` from the ISO; upload updated binaries via `guestfish --rw -a winxp_x64_new.qcow2 -i upload ...`.
-- Run XP x64 VFIO test: `NVX_AUTO_RETRY=1 ./test/run_vfio_xp_autoretry.sh`.
-
-Confirmed (RTX 3070 / NV174 VFIO in XP x64, 2026-12-06):
-- OpenRM 535 miniport boots cleanly, multi-monitor 2D works, GR (`0xC797`/`0xC7C0`/`0xA140`/`0x902D`) and dedicated CE (`0xC7B5`) channels initialized and bound.
-- `[NVX_VRAM_BUFFER_ROUNDTRIP_RESULT] PASS`, `[NVX_GART_BUFFER_ROUNDTRIP_RESULT] PASS`, `[2D_RESULT] PASS`.
-- `[NVX_NVC0_NATIVE_CLEAR_RESULT] PASS`, `[NVX_NVC0_CLEAR_RESULT] PASS`, `[NVX_3D_SURFACE_RESULT] PASS`, `[NVX_3D_RESULT] PASS`.
-- `[OPENGL_PBO_FBO_PROOF]` FBO (`32,64,127,255`) and PBO (`32,64,127,255`) match (`err=0x0`), `[OPENGL_RESULT] RENDERED`.
-- WineD3D x64 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_RESULT] RENDERED`, `[TEST_COMPLETE] Status: PASS`.
-- Gallium Nine x86 `[D3D9_PIXEL_PROOF]` PASSES `phase=clear` and `phase=draw`, `[D3D9_ONLY_RESULT] PASS`.
-- `wglgears` renders gears (`red=17214 green=4750 blue=3637`) at `3,339-3,540 FPS` (`16,697-17,700` frames per 5.0s) via async CE GART-to-scanout present with `DRI_CONF_WGL_SWAP_INTERVAL(0)` (`patches/mesa9x/project/mesa25/0015-wgl-default-swap-interval-zero.patch`).
-
-Remaining:
-- Revalidate Turing/Ada GPUs on hardware; `wglgears` now runs uncapped at 3,340-3,540 FPS (further micro-optimizations like double-buffering `nvx_present_stage` or removing per-frame `nvx_wgl_wait_gpu_buffer` are optional).
+Current status (2026-12-07)
+- RTX 3070 / NV174, Windows XP x64; latest serial log: `test_logs/xp_v2_20261207-170608.log` (`vm_serial.log`).
+- User confirmed a visible 3DMark05 game scene and a completed score of 21,919 after the combined synchronization and presentation fixes. This confirms a successful run on this setup, not broad hardware support or that every frame was visually inspected.
+- Private OpenRM GR channels, per-channel fence completion, and presentation-copy retirement fixes are installed. x64/x86 miniport builds and offline guest install passed. WGL gears remain visible and animated; the 3DMark scene was visible in the latest retest.
+- Separate native NVC0 clear probe still fails its fence/readback check; the full startup suite is not passing. Do not infer benchmark rendering from score or GPU submission alone.
+- Prior 3DMark runs showed black output and one run reached 8192 buffer-table slots. The latest inspected run had no allocation-pressure messages. The combined fixes resolved visible scene output in this RTX 3070 run, but do not isolate which repair was decisive.
+- Next: investigate the native clear fence/readback failure and retain physical-output confirmation when validating other devices. Runner is configured to keep the current VM alive.
+- Previously confirmed: cursor visible on both displays; partial foreground-window overlap over OpenGL works. Preserve boot.ini and use ACPI shutdown before any offline guest disk update.

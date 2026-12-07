@@ -999,7 +999,11 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
     if (!nvx_nvkms_resolve_mode(open, deviceHandle,
                                 owner->NvkmsDispHandles[dispIndex],
                                 nvNvU32ToDpyId(owner->NvkmsDpyIds[displayIndex]),
-                                timing, width, height, &resolvedMode)) {
+                                timing, width, height, &resolvedMode) &&
+        !nvx_nvkms_resolve_mode(open, deviceHandle,
+                                owner->NvkmsDispHandles[dispIndex],
+                                nvNvU32ToDpyId(owner->NvkmsDpyIds[displayIndex]),
+                                timing, 1920U, 1080U, &resolvedMode)) {
         nvx_nvkms_lock_leave();
         LogStr("NVX [NVKMS]: no valid upstream modepool timing for ");
         LogHex(width);LogStr("x");LogHex(height);LogStr(" dpy=");
@@ -1140,6 +1144,159 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
         nvx_nvkms_free(setMode);
         return success;
     }
+}
+
+static NvKmsSurfaceHandle g_NvxCursorSurfaceHandle;
+static ULONG g_NvxCursorRmClient;
+static ULONG g_NvxCursorRmMemory;
+static PVOID g_NvxCursorCpuPtr;
+extern BOOLEAN nvx_openrm_alloc_cursor_surface(PNVX_DEVICE_EXTENSION owner,
+    ULONG *rmClientOut, ULONG *rmMemoryOut, PVOID *cpuPtrOut);
+
+BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
+                                   const ULONG *argbPixels, ULONG width,
+                                   ULONG height, BOOLEAN visible,
+                                   ULONG displayIndex, ULONG head)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsSetCursorImageParams params;
+    NvU32 y;
+
+    if (!owner || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated ||
+        !owner->NvkmsNumDisps || !owner->OpenRmLifecycleState ||
+        displayIndex >= 2 || head >= NVKMS_MAX_HEADS_PER_DISP)
+        return FALSE;
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    if (!open)
+        return FALSE;
+
+    nvx_nvkms_lock_enter();
+    if (visible && !g_NvxCursorSurfaceHandle) {
+        BOOLEAN allocOk = TRUE;
+        BOOLEAN regOk = FALSE;
+        if (!g_NvxCursorRmMemory) {
+            allocOk = nvx_openrm_alloc_cursor_surface(owner, &g_NvxCursorRmClient,
+                &g_NvxCursorRmMemory, &g_NvxCursorCpuPtr);
+        }
+        if (g_NvxCursorRmMemory && g_NvxCursorCpuPtr && g_NvxCursorRmClient) {
+            struct NvKmsRegisterSurfaceParams reg;
+            RtlZeroMemory(&reg, sizeof(reg));
+            reg.request.deviceHandle = owner->NvkmsDeviceHandle;
+            reg.request.useFd = NV_FALSE;
+            reg.request.rmClient = g_NvxCursorRmClient;
+            reg.request.planes[0].u.rmObject = g_NvxCursorRmMemory;
+            reg.request.planes[0].offset = 0;
+            reg.request.planes[0].pitch = 64U * 4U;
+            reg.request.planes[0].rmObjectSizeInBytes = 64U * 64U * 4U;
+            reg.request.widthInPixels = 64U;
+            reg.request.heightInPixels = 64U;
+            reg.request.layout = NvKmsSurfaceMemoryLayoutPitch;
+            reg.request.format = NvKmsSurfaceMemoryFormatA8R8G8B8;
+            reg.request.noDisplayCaching = NV_TRUE;
+            reg.request.isoType = NVKMS_MEMORY_ISO;
+            regOk = nvKmsIoctl(open, NVKMS_IOCTL_REGISTER_SURFACE,
+                               (NvU64)(ULONG_PTR)&reg, sizeof(reg));
+            if (regOk) {
+                g_NvxCursorSurfaceHandle = reg.reply.surfaceHandle;
+            }
+        }
+        {
+            static volatile LONG cursorInitLog;
+            if (__sync_fetch_and_add(&cursorInitLog, 1) < 4) {
+                LogStr("NVX [CURSOR]: init allocOk=");LogHex(allocOk);
+                LogStr(" rmMem=");LogHex(g_NvxCursorRmMemory);
+                LogStr(" regOk=");LogHex(regOk);
+                LogStr(" surf=");LogHex(g_NvxCursorSurfaceHandle);
+                LogStr("\n");
+            }
+        }
+    }
+
+    /* A zero-size request only restores visibility. Preserve the previously
+     * uploaded pixels when Windows moves the pointer back onto this PDEV. */
+    if (visible && g_NvxCursorCpuPtr && argbPixels && width && height) {
+        NvU32 *dst = (NvU32 *)g_NvxCursorCpuPtr;
+        NvU32 copyW = width > 64U ? 64U : (NvU32)width;
+        NvU32 copyH = height > 64U ? 64U : (NvU32)height;
+        RtlZeroMemory(dst, 64U * 64U * 4U);
+        for (y = 0; y < copyH; ++y) {
+            RtlCopyMemory(dst + y * 64U, argbPixels + y * width, copyW * 4U);
+        }
+    }
+
+    if (visible && !g_NvxCursorSurfaceHandle) {
+        nvx_nvkms_lock_leave();
+        return FALSE;
+    }
+
+    RtlZeroMemory(&params, sizeof(params));
+    params.request.deviceHandle = owner->NvkmsDeviceHandle;
+    /* Mode setting maps both DpyIds through dispHandles[0]; preserve that
+       mapping for cursor requests and select the Dpy's assigned NVKMS head. */
+    params.request.dispHandle = owner->NvkmsDispHandles[0];
+    params.request.head = head;
+    params.request.common.surfaceHandle[0] =
+        visible ? g_NvxCursorSurfaceHandle : 0;
+    if (visible && g_NvxCursorSurfaceHandle) {
+        params.request.common.cursorCompParams.colorKeySelect =
+            NVKMS_COMPOSITION_COLOR_KEY_SELECT_DISABLE;
+        /* Match upstream NVKMS/KAPI: cursor alpha mode is blendingMode[1]. */
+        params.request.common.cursorCompParams.blendingMode[1] =
+            NVKMS_COMPOSITION_BLENDING_MODE_PREMULT_ALPHA;
+    }
+    {
+        static volatile LONG cursorSetLog;
+        NvBool ok = nvKmsIoctl(open, NVKMS_IOCTL_SET_CURSOR_IMAGE,
+                               (NvU64)(ULONG_PTR)&params, sizeof(params));
+        if (__sync_fetch_and_add(&cursorSetLog, 1) < 4) {
+            LogStr("NVX [CURSOR]: set ok=");LogHex(ok);
+            LogStr(" visible=");LogHex(visible);
+            LogStr(" display=");LogHex(displayIndex);
+            LogStr(" dispHandle=");LogHex(params.request.dispHandle);
+            LogStr(" head=");LogHex(head);
+            LogStr(" surf=");LogHex(g_NvxCursorSurfaceHandle);LogStr("\n");
+        }
+        nvx_nvkms_lock_leave();
+        return ok ? TRUE : FALSE;
+    }
+}
+
+BOOLEAN nvx_nvkms_move_cursor(PNVX_DEVICE_EXTENSION owner, LONG x, LONG y,
+                              ULONG displayIndex, ULONG head)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsMoveCursorParams params;
+    NvBool ok;
+
+    if (!owner || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated ||
+        !owner->NvkmsNumDisps || displayIndex >= 2 ||
+        head >= NVKMS_MAX_HEADS_PER_DISP)
+        return FALSE;
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    if (!open)
+        return FALSE;
+
+    nvx_nvkms_lock_enter();
+    RtlZeroMemory(&params, sizeof(params));
+    params.request.deviceHandle = owner->NvkmsDeviceHandle;
+    params.request.dispHandle = owner->NvkmsDispHandles[0];
+    params.request.head = head;
+    params.request.common.x = x;
+    params.request.common.y = y;
+    ok = nvKmsIoctl(open, NVKMS_IOCTL_MOVE_CURSOR,
+                    (NvU64)(ULONG_PTR)&params, sizeof(params));
+    {
+        static volatile LONG cursorMoveLogCount;
+        if (__sync_fetch_and_add(&cursorMoveLogCount, 1) < 16) {
+            LogStr("NVX [CURSOR]: move ok=");LogHex(ok);
+            LogStr(" display=");LogHex(displayIndex);
+            LogStr(" dispHandle=");LogHex(params.request.dispHandle);
+            LogStr(" head=");LogHex(head);
+            LogStr(" x=");LogHex(x);LogStr(" y=");LogHex(y);LogStr("\n");
+        }
+    }
+    nvx_nvkms_lock_leave();
+    return ok ? TRUE : FALSE;
 }
 
 void nvx_nvkms_detach(PNVX_DEVICE_EXTENSION owner)

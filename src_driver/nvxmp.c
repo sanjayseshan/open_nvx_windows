@@ -1733,6 +1733,12 @@ BOOLEAN Nvx3dOpenRmAllocObject(PVOID HwDeviceExtension, ULONG64 token,
     api.pAllocParms = (NvP64)(ULONG_PTR)parameters;
     api.paramsSize = parametersSize;
     Nv04AllocKernel(&api);
+    if(api.status) {
+        LogStr("NVX [3D-SESSION]: RM object allocation failed class=");
+        LogHex(classId);LogStr(" object=");LogHex(object);
+        LogStr(" parent=");LogHex(parent);LogStr(" status=");
+        LogHex(api.status);LogStr("\n");
+    }
     return api.status == 0;
 }
 
@@ -1764,6 +1770,11 @@ BOOLEAN Nvx3dOpenRmControlObject(PVOID HwDeviceExtension, ULONG64 token,
     api.params = (NvP64)(ULONG_PTR)parameters;
     api.paramsSize = parametersSize;
     Nv04ControlKernel(&api);
+    if(api.status) {
+        LogStr("NVX [3D-SESSION]: RM object control failed command=");
+        LogHex(command);LogStr(" object=");LogHex(object);
+        LogStr(" status=");LogHex(api.status);LogStr("\n");
+    }
     return api.status == 0;
 }
 
@@ -3849,9 +3860,7 @@ static BOOLEAN Nvx3dCloseGraphicsClientLocked(PNVX_DEVICE_EXTENSION engine,ULONG
         return FALSE;
     }
     NvxGspLogClientSubmissionStats(engine,token);
-    if(!(c && c->OpenRmObjects && c->Channel==engine->GspChannelHandle)) {
-        if(!NvxGspCloseClientChannel(engine,token)) return FALSE;
-    }
+    if(!NvxGspCloseClientChannel(engine,token)) return FALSE;
     /* STOP/EVICT/FREE acknowledged after this session's queued fences and BO
        references have retired. */
     for(ULONG i=0;i<NVX_3D_FENCE_TRACK_SLOTS;i++) {
@@ -3882,72 +3891,6 @@ static BOOLEAN Nvx3dOpenGraphicsClientLocked(PNVX_DEVICE_EXTENSION engine,
     PHYSICAL_ADDRESS physical;
     ULONG rmMemoryHandle=0;
     BOOLEAN ok;
-#if defined(NVX_OPENRM_FULL_RM) && !defined(__VXDKERNEL__)
-    if (engine->OpenRmLifecycleState && engine->GspChannelHandle &&
-        engine->GspGraphicsClassId) {
-        lease->ChannelHandle = engine->GspChannelHandle;
-        lease->GraphicsObjectHandle = engine->GspGraphicsClassId;
-        lease->ComputeObjectHandle = engine->GspGraphicsComputeClassEngineId ?
-            engine->GspGraphicsComputeClassEngineId : 0xC7C0U;
-        lease->GraphicsClassId = engine->GspGraphicsClassId;
-        lease->ComputeClassId = engine->GspGraphicsComputeClassEngineId ?
-            engine->GspGraphicsComputeClassEngineId : 0xC7C0U;
-        lease->M2mfClassId = 0xA140U;
-        lease->TwoDClassId = 0x902DU;
-        lease->CopyClassId = engine->GspGraphicsCopyClassEngineId ?
-            engine->GspGraphicsCopyClassEngineId : 0xC7B5U;
-        lease->GraphicsClassEngineId = lease->GraphicsClassId;
-        lease->ComputeClassEngineId = lease->ComputeClassId;
-        lease->M2mfClassEngineId = lease->M2mfClassId;
-        lease->TwoDClassEngineId = lease->TwoDClassId;
-        lease->CopyClassEngineId = lease->CopyClassId;
-        lease->UserdOffset = 0x1000U;
-        lease->UserdAperture = 0;
-        lease->UserdAttribute = 0;
-        lease->GpfifoEntries = 512U;
-        existing = NvxGspFindClientChannel(engine, lease->ClientToken);
-        if (!existing) {
-            ULONG slot;
-            for (slot = 0; slot < NVX_3D_CLIENT_SESSION_SLOTS; slot++) {
-                if (engine->Nvx3dClientSessions[slot].ClientToken == lease->ClientToken ||
-                    engine->Nvx3dClientSessions[slot].ClientToken == 0) {
-                    engine->Nvx3dClientSessions[slot].ClientToken = lease->ClientToken;
-                    existing = &engine->Nvx3dClientSessions[slot].Graphics;
-                    break;
-                }
-            }
-        }
-        if (existing) {
-            VideoPortZeroMemory(existing, sizeof(*existing));
-            existing->ClientToken = lease->ClientToken;
-            existing->Ready = TRUE;
-            existing->OpenRmObjects = TRUE;
-            existing->Channel = engine->GspChannelHandle;
-            existing->ClassIds[0] = lease->GraphicsClassId;
-            existing->ClassIds[1] = lease->ComputeClassId;
-            existing->ClassIds[2] = lease->M2mfClassId;
-            existing->ClassIds[3] = lease->TwoDClassId;
-            existing->ClassIds[4] = lease->CopyClassId;
-            existing->ObjectClasses[0] = lease->GraphicsClassId;
-            existing->ObjectClasses[1] = lease->ComputeClassId;
-            existing->ObjectClasses[2] = lease->M2mfClassId;
-            existing->ObjectClasses[3] = lease->TwoDClassId;
-            existing->ObjectClasses[4] = lease->CopyClassId;
-            existing->Objects[0] = engine->GspGraphicsClassId;
-            existing->Objects[1] = lease->ComputeObjectHandle;
-            existing->Objects[3] = engine->GspGraphics2dObjectHandle;
-            existing->Objects[4] = engine->GspGraphicsCopyObjectHandle;
-            existing->UserdOffset = lease->UserdOffset;
-            existing->GpfifoEntries = lease->GpfifoEntries;
-            existing->Virtual = engine->GspGpfifoVirtual;
-            existing->GpuVa = engine->GspGpfifoGpuVa;
-            existing->UsermodeMapping = engine->GspUserdVirtual;
-            existing->UserdMapping = engine->GspChannelUserdVirtual;
-            existing->SubmitToken = engine->GspSubmitToken ? engine->GspSubmitToken : 1U;
-        }
-        return TRUE;
-    }
-#endif
     if(NvxGspGetClientChannel(engine,lease)) return TRUE;
     existing=NvxGspFindClientChannel(engine,lease->ClientToken);
     if(existing) {
@@ -4037,6 +3980,12 @@ BOOLEAN NTAPI HwVidStartIO(
     ULONG *args;
     BOOLEAN result;
 
+    if (RequestPacket->IoControlCode == IOCTL_NVX_3D_SUBMIT ||
+        RequestPacket->IoControlCode == IOCTL_NVX_3D_WAIT_FENCE ||
+        RequestPacket->IoControlCode == 0x00230810UL) {
+        return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
+    }
+
     for (slot = 0; slot < NVX_IOCTL_STACK_SLOTS; ++slot) {
         stackMem = (UCHAR *)InterlockedExchangePointer(&g_NvxIoctlStacks[slot], NULL);
         if (stackMem) {
@@ -4063,6 +4012,12 @@ BOOLEAN NTAPI HwVidStartIO(
         : "=a"(result)
         : "r"(args), "r"(NvxHwVidStartIOImpl)
         : "ecx", "edx", "esi", "memory", "cc");
+    if (RequestPacket->IoControlCode == IOCTL_NVX_3D_SUBMIT ||
+        RequestPacket->IoControlCode == IOCTL_NVX_3D_WAIT_FENCE ||
+        RequestPacket->IoControlCode == 0x00230810UL) {
+        return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
+    }
+
     for (slot = 0; slot < NVX_IOCTL_STACK_SLOTS; ++slot) {
         if (InterlockedCompareExchangePointer(&g_NvxIoctlStacks[slot], stackMem, NULL) == NULL) {
             stackMem = NULL;
@@ -4847,6 +4802,9 @@ BOOLEAN NTAPI HwVidStartIO(
         ULONG dstPitch,i,pendingCopySlot=0,copySlot=0;
         ULONG64 copyFence=0;
         BOOLEAN valid=TRUE,copied,copyReserved;
+        BOOLEAN samplePixels;
+        ULONG sampleBytes=0,sampleHash=2166136261UL,sampleNonzero=0;
+        ULONG64 sampleDestination=0;
         static ULONG s_presentCopyCount;
         if(!RequestPacket->InputBuffer||RequestPacket->OutputBufferLength) {
             status=ERROR_INVALID_PARAMETER;break;
@@ -4878,11 +4836,12 @@ BOOLEAN NTAPI HwVidStartIO(
                                 copies[0].ClientToken)) {
             status=ERROR_DEVICE_NOT_READY;break;
         }
+        /* Retirement takes the BO lock internally. */
+        if(engine) Nvx3dReapPendingCopies(engine);
         if(!engine||!engine->GspCopyVerified||engine->GspChannelFaulted||
            devExt->CurrentModeIndex>=devExt->NumModes||!Nvx3dLockBuffers()) {
             status=ERROR_NOT_SUPPORTED;break;
         }
-        Nvx3dReapPendingCopies(engine);
         entry=Nvx3dFindBuffer(engine,copies[0].BufferId);
         if(!entry||entry->Busy||
            entry->ClientToken!=copies[0].ClientToken||
@@ -4922,6 +4881,27 @@ BOOLEAN NTAPI HwVidStartIO(
         entry->Busy=TRUE;saved=*entry;
         Nvx3dUnlockBuffers();
         NvxMdlFlushGartBacking(saved.SystemMdl,FALSE);
+        /* Sample the middle of an actual copied rectangle, not a possibly
+         * black border. Keep source reads under the entry's Busy lifetime. */
+        samplePixels=s_presentCopyCount<5||s_presentCopyCount%600==0;
+        if(samplePixels) {
+            const NVX_3D_PRESENT_COPY *r=&copies[0];
+            ULONG x=r->Width/2U,y=r->Height/2U,j;
+            ULONG64 offset=(ULONG64)(r->SourceY+y)*r->SourcePitch+
+                           (ULONG64)(r->SourceX+x)*4U;
+            volatile const UCHAR *pixels=
+                (volatile const UCHAR *)saved.SystemVirtual+(SIZE_T)offset;
+            sampleBytes=(r->Width-x)*4U;
+            if(sampleBytes>256U) sampleBytes=256U;
+            sampleDestination=(ULONG64)(r->DestinationY+y)*dstPitch+
+                              (ULONG64)(r->DestinationX+x)*4U;
+            for(j=0;j<sampleBytes;j++) {
+                UCHAR pixel=pixels[j];
+                sampleHash=(sampleHash^pixel)*16777619UL;
+                /* Ignore X/alpha bytes when counting visible color. */
+                if((j&3U)!=3U&&pixel) sampleNonzero++;
+            }
+        }
         copyReserved=Nvx3dReservePendingCopy(engine,saved.Id,saved.ClientToken,
                                                &pendingCopySlot,&copySlot);
         copied=copyReserved&&NvxGspSubmitCopyRectsAsync(engine,rects,count,
@@ -4947,6 +4927,23 @@ BOOLEAN NTAPI HwVidStartIO(
         if(copied) {
             status=NO_ERROR;statusBlock->Information=RequestPacket->InputBufferLength;
             s_presentCopyCount++;
+            if(samplePixels) {
+                ULONG scanoutHash=0;
+                BOOLEAN completed=Nvx3dWaitBufferCopy(engine,saved.Id,saved.ClientToken);
+                BOOLEAN mapped=completed&&nvx_openrm_hash_scanout(engine,0,
+                    sampleDestination,sampleBytes,&scanoutHash);
+                LogStr("NVX [PRESENT-PIXELS]: frame=");LogHex(s_presentCopyCount);
+                LogStr(" color-bytes=");LogHex(sampleNonzero);
+                LogStr(" source-hash=");LogHex(sampleHash);
+                LogStr(" scanout-hash=");LogHex(scanoutHash);
+                LogStr(" completed=");LogHex(completed);
+                LogStr(" rm-mapped=");LogHex(mapped);
+                LogStr(" dst-va=");LogHex(dstBase);
+                LogStr(" dst-offset=");LogHex(sampleDestination);
+                LogStr(" dst-pitch=");LogHex(dstPitch);
+                LogStr(" rect-w=");LogHex(copies[0].Width);
+                LogStr(" rect-h=");LogHex(copies[0].Height);LogStr("\n");
+            }
             if(s_presentCopyCount<=5||s_presentCopyCount%10000==0) {
                 LogStr("NVX [PRESENT]: queued async GART-to-scanout batch #");
                 LogHex(s_presentCopyCount);LogStr(" rects=");LogHex(count);
@@ -5359,6 +5356,77 @@ BOOLEAN NTAPI HwVidStartIO(
             }
         }
         status=NO_ERROR;
+        break;
+    }
+    case 0x00230880UL: {
+        typedef struct { ULONG Width; ULONG Height; ULONG Visible; ULONG Reserved; ULONG Pixels[64 * 64]; } NVX_CURSOR_IMAGE_IOCTL;
+        const NVX_CURSOR_IMAGE_IOCTL *in = (const NVX_CURSOR_IMAGE_IOCTL *)RequestPacket->InputBuffer;
+        if (!in || RequestPacket->InputBufferLength < 16U) {
+            LogStr("NVX [CURSOR-DDI]: image rejected reason=header\n");
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        if (in->Visible &&
+            (((in->Width == 0U) != (in->Height == 0U)) ||
+             in->Width > 64U || in->Height > 64U ||
+             (in->Width != 0U && in->Width >
+                (RequestPacket->InputBufferLength - 16U) / (in->Height * 4U)))) {
+            LogStr("NVX [CURSOR-DDI]: image rejected reason=dimensions width=");
+            LogHex(in->Width);LogStr(" height=");LogHex(in->Height);
+            LogStr(" length=");LogHex(RequestPacket->InputBufferLength);
+            LogStr(" visible=");LogHex(in->Visible);LogStr("\n");
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        {
+            static volatile LONG cursorRouteLogCount;
+            PNVX_DEVICE_EXTENSION engine = devExt->IsSecondaryDisplay ?
+                (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension : devExt;
+            ULONG displayIndex = devExt->IsSecondaryDisplay ? 1U : 0U;
+            ULONG head = devExt->IsSecondaryDisplay ? 1U : 0U;
+            if (__sync_fetch_and_add(&cursorRouteLogCount, 1) < 32) {
+                LogStr("NVX [CURSOR-ROUTE]: image secondary=");
+                LogHex(devExt->IsSecondaryDisplay);
+                LogStr(" display=");LogHex(displayIndex);
+                LogStr(" head=");LogHex(head);
+                LogStr(" width=");LogHex(in->Width);
+                LogStr(" height=");LogHex(in->Height);
+                LogStr(" visible=");LogHex(in->Visible);LogStr("\n");
+            }
+            status = nvx_nvkms_set_cursor_image(engine, in->Pixels,
+                in->Width, in->Height, (BOOLEAN)(in->Visible != 0),
+                displayIndex, head) ? NO_ERROR : ERROR_GEN_FAILURE;
+        }
+        if (status != NO_ERROR)
+            LogStr("NVX [CURSOR-DDI]: image rejected reason=nvkms\n");
+        break;
+    }
+    case 0x00230884UL: {
+        const LONG *pos = (const LONG *)RequestPacket->InputBuffer;
+        if (!pos || RequestPacket->InputBufferLength < 2U * sizeof(LONG)) {
+            LogStr("NVX [CURSOR-DDI]: move rejected reason=buffer\n");
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        {
+            static volatile LONG cursorRouteLogCount;
+            PNVX_DEVICE_EXTENSION engine = devExt->IsSecondaryDisplay ?
+                (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension : devExt;
+            ULONG displayIndex = devExt->IsSecondaryDisplay ? 1U : 0U;
+            ULONG head = devExt->IsSecondaryDisplay ? 1U : 0U;
+            if (__sync_fetch_and_add(&cursorRouteLogCount, 1) < 32) {
+                LogStr("NVX [CURSOR-ROUTE]: move secondary=");
+                LogHex(devExt->IsSecondaryDisplay);
+                LogStr(" display=");LogHex(displayIndex);
+                LogStr(" head=");LogHex(head);
+                LogStr(" x=");LogHex(pos[0]);
+                LogStr(" y=");LogHex(pos[1]);LogStr("\n");
+            }
+            status = nvx_nvkms_move_cursor(engine, pos[0], pos[1],
+                displayIndex, head) ? NO_ERROR : ERROR_GEN_FAILURE;
+        }
+        if (status != NO_ERROR)
+            LogStr("NVX [CURSOR-DDI]: move rejected reason=nvkms\n");
         break;
     }
 
@@ -6431,7 +6499,9 @@ validate_batch_done:
             batchSlotReserved=FALSE;
             result.Size=sizeof(result);result.Version=NVX_3D_ABI_VERSION;
             result.FenceValue=fenceValue;
-            result.CompletedFence=engine->Nvx3dCompletedFence;
+            /* Userspace caches this watermark for this session. Publishing
+             * a different channel's completion lets it reuse live BOs. */
+            result.CompletedFence=channel->CompletedFence;
             VideoPortMoveMemory(RequestPacket->OutputBuffer,&result,sizeof(result));
             statusBlock->Information=sizeof(result);status=NO_ERROR;
         }
@@ -6855,15 +6925,6 @@ submit_batch_done:
         }
         VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
         if(!Nvx3dValidateWait(&request)) {status=ERROR_INVALID_PARAMETER;break;}
-#if defined(NVX_OPENRM_FULL_RM) && !defined(__VXDKERNEL__)
-        if (engine->OpenRmLifecycleState && request.FenceValue <= engine->Nvx3dLastFence) {
-            Nvx3dReapPendingBatches(engine);
-            VideoPortMoveMemory(RequestPacket->OutputBuffer, &request, sizeof(request));
-            statusBlock->Information = sizeof(request);
-            status = NO_ERROR;
-            break;
-        }
-#endif
         if(!NvxGspWaitUserFence(engine,request.FenceValue,request.TimeoutMs)) {
             status=ERROR_DEVICE_NOT_READY;break;
         }

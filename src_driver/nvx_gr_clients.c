@@ -69,19 +69,7 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
                 goto unsafe;
             c->Channel=0;
         }
-        if(c->UsermodeMapping) {
-            if(!Nvx3dOpenRmUnmapKernelMemory(dev,c->ClientToken,
-                    c->UsermodeHandle,c->UsermodeMapping))
-                goto unsafe;
-            c->UsermodeMapping=NULL;
-            c->UserdMapping=dev->GspChannelUserdVirtual;
-        }
-        if(c->UsermodeHandle) {
-            if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,deviceHandle,
-                    c->UsermodeHandle))
-                goto unsafe;
-            c->UsermodeHandle=0;
-        }
+        c->UsermodeMapping=NULL; /* Device-owned doorbell mapping is shared. */
         if(c->TsgAllocated) {
             if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,deviceHandle,c->Tsg))
                 goto unsafe;
@@ -453,13 +441,14 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
 #endif
 #if defined(NVX_OPENRM_FULL_RM)
     if(openRm) {
-        ULONG usermodeHandle=base+7U;
-        stage="RM usermode doorbell region";
-        if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,openRmDevice,
-                usermodeHandle,NVX_RM_CLASS_VOLTA_USERMODE_A,NULL,0)) goto fail;
-        c->UsermodeHandle=usermodeHandle;
-        if(!Nvx3dOpenRmMapKernelMemory(dev,c->ClientToken,c->UsermodeHandle,
-                NVX_RM_USERMODE_BYTES,&c->UsermodeMapping)) goto fail;
+        if(!dev->GspUserdVirtual) {
+            stage="device usermode doorbell mapping";
+            goto fail;
+        }
+        /* RM maps one device-wide doorbell aperture during bootstrap.
+         * Each private channel carries its own work-submit token, so sharing
+         * this MMIO address does not share USERD, GPFIFO, TSG, or GR state. */
+        c->UsermodeMapping=dev->GspUserdVirtual;
     }
 #endif
     dma.flags=DRF_DEF(OS03,_FLAGS,_MAPPING,_KERNEL)|DRF_DEF(OS03,_FLAGS,_HASH_TABLE,_DISABLE);
@@ -518,8 +507,10 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
 #endif
     chan.gpFifoOffset=gpuVa+0x9000;chan.gpFifoEntries=512;
 #if defined(NVX_OPENRM_FULL_RM)
+    stage="supported channel classes";
     if(openRm && !NvxGrOpenRmChannelClasses(dev,c->ClientToken,
             &channelClass,classes)) goto fail;
+    stage="OpenRM USERD and GPFIFO layout";
     if(openRm && !NvxGrOpenRmChannelBacking(dev,c->ClientToken,c->Memory,
             gpuVa,&chan,&c->UserdOffset,&c->UserdAperture,
             &c->UserdAttribute)) goto fail;
@@ -570,24 +561,21 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
         VideoPortZeroMemory((PUCHAR)backing+c->UserdOffset,0x200U);
     VideoPortZeroMemory((PUCHAR)backing+0x9000,0x7000);
     __sync_synchronize();
-    stage="GPFIFO";
 #if defined(NVX_OPENRM_FULL_RM)
     if(openRm) {
+        stage="OpenRM GPFIFO allocation";
         if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,c->Tsg,base+5,
                 channelClass,&chan,sizeof(chan))) goto fail;
+        stage="OpenRM GPFIFO entries";
         c->GpfifoEntries=chan.gpFifoEntries;
         if(!c->GpfifoEntries||
            c->GpfifoEntries>(NVX_GR_CLIENT_BACKING_BYTES-0x9000U)/8U)
             goto fail;
         c->Channel=base+5;
         channelId=chan.cid;
+        stage="OpenRM channel ID";
         if(!channelId) goto fail;
         c->HardwareChannelId=channelId;
-        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS tokenParams={0};
-        if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
-                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,&tokenParams,
-                sizeof(tokenParams)) || !tokenParams.workSubmitToken) goto fail;
-        expectedToken=tokenParams.workSubmitToken;
     } else
 #endif
     {
@@ -616,6 +604,20 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
 #endif
         if(!NvxGspGetClassEngineId(dev,c->Channel,object,&c->ClassIds[i])) goto fail;
     }
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS tokenParams={0};
+        /* OpenRM's channel submission contract queries this only after an
+         * engine object is attached to the newly allocated channel. Match
+         * nvGpuOps engineAllocate(), which creates its engine object before
+         * asking RM for the channel-specific doorbell token. */
+        stage="OpenRM submit token";
+        if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
+                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,&tokenParams,
+                sizeof(tokenParams)) || !tokenParams.workSubmitToken) goto fail;
+        expectedToken=tokenParams.workSubmitToken;
+    }
+#endif
     stage="bind";
 #if defined(NVX_OPENRM_FULL_RM)
     if(openRm) {

@@ -11,8 +11,9 @@ qemu-system-x86_64 \
     -smp 2 \
     -m 2048 \
     -vga cirrus \
-    -drive file=winxp_x64_new.qcow2,format=qcow2,media=disk,if=ide,index=0 \
+-boot order=d,menu=on   \
     -drive file=/mnt/files/en_win_xp_pro_x64_with_sp2_vl_x13-41611.iso,media=cdrom,if=ide,index=1 \
+    -drive file=winxp_x64_new.qcow2,format=qcow2,media=disk,if=ide,index=0 \
     -boot c \
     -serial stdio \
     -qmp unix:/tmp/qmp-sock,server,nowait

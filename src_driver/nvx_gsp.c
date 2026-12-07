@@ -4569,7 +4569,10 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
                              (scratch+(openRm?channel->UserdOffset:
                                        NVX_GR_CLIENT_USERD_OFFSET)));
     fence=(volatile ULONG *)(scratch+0x5000+fenceSlot*sizeof(ULONG));
-    fifo=(volatile ULONG64 *)(openRm?scratch:(scratch+0x9000));
+    /* OpenRM client channels place the GPFIFO at gpuVa + 0x9000, as
+       described in NV_CHANNEL_ALLOC_PARAMS and initialized by queue verify.
+       The device boot channel uses the separate base-offset layout. */
+    fifo=(volatile ULONG64 *)(scratch+0x9000);
     push=(PULONG)pushVirtual;
     pushVa=pushGpuVa;
     fenceVa=channel->GpuVa+0x5000+fenceSlot*sizeof(ULONG);
@@ -4601,15 +4604,12 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
         __asm__ __volatile__("clflush %0" : : "m"(*((PUCHAR)push+flushOff)) : "memory");
     __sync_synchronize();
 
-    put=((openRm&&channel->Channel==dev->GspChannelHandle)?
-         dev->GspChannelPut:channel->Put)%(openRm?channel->GpfifoEntries:512U);
+    put=channel->Put%(openRm?channel->GpfifoEntries:512U);
     fifoEntry=(pushVa&0xfffffffcULL)|(((pushVa>>32)&0xffULL)<<32)|
               ((ULONG64)totalDwords<<42);
     fifo[put]=fifoEntry;
     __sync_synchronize();
     channel->Put=(put+1U)%(openRm?channel->GpfifoEntries:512U);
-    if(openRm&&channel->Channel==dev->GspChannelHandle)
-        dev->GspChannelPut=channel->Put;
     dev->Nvx3dLastFence=fenceValue;
     userd[NVX_RM_USERD_GP_PUT_OFFSET/4]=channel->Put;
     __sync_synchronize();
@@ -5010,6 +5010,9 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
                 return TRUE;
             }
         }
+        /* Private channels complete independently. A newer fence retired on
+         * another channel cannot satisfy this channel's completion query. */
+        if(ownerChannel) return FALSE;
         return dev->Nvx3dCompletedFence>=fenceValue;
     }
     while(elapsed<=timeoutMs) {

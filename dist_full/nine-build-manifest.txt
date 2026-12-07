@@ -7,8 +7,8 @@ mesa9x revision: 8b5428ca315c1d18341b69adce4f4b821e33338d
 257dc0a1748fdc82ba8f5de6e38f075d7e447a654c6a084bd73d8100245d6156  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/0006-nine-draw-range-metadata.patch
 87f63b4065537c26c649792b761cae8fe4b194a7873fcb9d05795f2f2ad058c5  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/0007-xp-crt-failure-termination.patch
 7e1f4a0039a56204d0a870fa9c7b4f00189bbaa3a681ef502ce865e91dff56b2  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/nvx-nine-build.mk
-0da1c0b439754cad94cbe21eb01c68af1ea2a746a7cc05a5cb5180715688b639  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/mesa99.c
+625e51395458bd820e0f2863c5333e4f79ab711e3f6f4943fee0028b203340b1  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/mesa99.c
 6b3cb43a7c1f59609dc63bdda636f6a9846b8f87a40eb1bae54a428ed5361a13  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_memory_helper.c
-f4084cfd4ba6830d64a37d95aea2044d1e14d6f9a07d46f1a24407ede85482bc  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_present.c
+0deb7f3375f139f2ae507dc316f0dcd3a5d5d4993b423dabbcd8881002692f9e  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_present.c
 78527b0e7d1d6073aa715d0281b0b1c84b21746c73db98a605c819ad4f92212b  /mnt/ssd_ext/user/temp/xddm/patches/mesa9x/project/nine/nine_window.c
-780fd40b2072413b7850adfa413625995a71e74e071e34dc4d90eb9ee86c19f4  /mnt/ssd_ext/user/temp/xddm/dist_full/x86/d3d9.dll
+a44771d4dda0d1a486576d159ed2804789e6559828c9b22c6fc747645b5d90ba  /mnt/ssd_ext/user/temp/xddm/dist_full/x86/d3d9.dll

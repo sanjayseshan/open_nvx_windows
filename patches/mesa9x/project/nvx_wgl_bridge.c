@@ -36,7 +36,7 @@ static int nvx_wgl_timing_trace_enabled(void);
 
 /* GetRandomRgn is absent on some Win9x GDI builds. Resolve it dynamically so
  * the ICD can still load there; windowed presentation safely fails if the
- * system-region query is unavailable. The fullscreen fast path needs no API. */
+ * system-region query is unavailable. */
 static int
 nvx_wgl_get_system_region(HDC hdc, HRGN region)
 {
@@ -564,41 +564,9 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    batch.Version = NVX_3D_ABI_VERSION;
    copy_start = nvx_wgl_present_timer();
 
-   /* Fast path: for unclipped or fullscreen rects, avoid GDI region allocations */
-   if (clip.left == 0 && clip.top == 0 &&
-       (uint32_t)(clip.right - clip.left) == width &&
-       (uint32_t)(clip.bottom - clip.top) == height) {
-      NVX_3D_PRESENT_COPY request;
-      memset(&request, 0, sizeof(request));
-      request.Size = sizeof(request);
-      request.Version = NVX_3D_ABI_VERSION;
-      request.BufferId = allocation.BufferId;
-      request.ClientToken = allocation.ClientToken;
-      request.SourceX = 0;
-      request.SourceY = 0;
-      request.SourcePitch = stride;
-      request.DestinationX = (uint32_t)origin.x;
-      request.DestinationY = (uint32_t)origin.y;
-      request.Width = width;
-      request.Height = height;
-      batch.Copies[batch.Count++] = request;
-      visible_rect_count = 1;
-
-      if (nvx_bridge_winsys.caps.Features & NVX_3D_FEATURE_PRESENT_BATCH) {
-         result = NvxWinsysEscape(&nvx_bridge_winsys,
-                            NVX_ESCAPE_3D_PRESENT_BATCH, sizeof(batch),
-                            &batch, 0, NULL);
-         if (result) copied_regions = 1;
-      } else {
-         result = NvxWinsysEscape(&nvx_bridge_winsys,
-                            NVX_ESCAPE_3D_PRESENT_COPY, sizeof(request),
-                            &request, 0, NULL);
-         if (result) copied_regions = 1;
-      }
-      if (!result) NVX_PRESENT_COPY_FAIL("ExtEscape fast path rejected");
-      goto report_timing;
-   }
-
+   /* GetClipBox returns only the bounding rectangle. Occluded windows can
+    * retain full client bounds while their visible region contains holes.
+    * Query the system region before issuing any direct scanout copies. */
    visible = CreateRectRgn(0, 0, 0, 0);
    if (!visible) {
       NVX_PRESENT_COPY_FAIL("CreateRectRgn failed");
@@ -626,6 +594,11 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    }
 
    visible_rect_count = region_data->rdh.nCount;
+   /* A fully covered drawable is a successful no-op. Falling back to an
+    * alternate present path must not expose pixels outside its visibility. */
+   if (region_data->rdh.iType == RDH_RECTANGLES &&
+       region_data->rdh.nCount == 0)
+      result = 1;
    if (region_data->rdh.iType == RDH_RECTANGLES &&
        region_data->rdh.nCount && region_data->rdh.nCount <= 64U) {
       const RECT *rects = (const RECT *)region_data->Buffer;
@@ -692,14 +665,14 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
          result = 0;
       if (!copied_regions)
          NVX_PRESENT_COPY_FAIL("no visible region copied");
-   } else {
+   } else if (region_data->rdh.nCount != 0 ||
+              region_data->rdh.iType != RDH_RECTANGLES) {
       NVX_PRESENT_COPY_FAIL("region data was not bounded rectangles");
    }
    if (region_data)
       GlobalFree(region_data);
    if (visible)
       DeleteObject(visible);
-report_timing:
    if ((InterlockedIncrement(&timing_sample_count) % 30) == 1) {
       char timing[160];
       wsprintfA(timing,

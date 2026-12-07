@@ -23,10 +23,13 @@ portDbgPrintString(const char *str, NvLength length)
 #define portDbgPrintf_SUPPORTED 1
 #define portDbgPrintf(format, ...) \
     VideoPortDebugPrint(Info, format, ##__VA_ARGS__)
+extern volatile int g_NvxGspLogToSerial;
+extern void NvxOpenRmSerialLog(const char *fmt, ...);
+
 #undef portDbgExPrintfLevel_SUPPORTED
 #define portDbgExPrintfLevel_SUPPORTED 1
 #define portDbgExPrintfLevel(level, format, ...) \
-    VideoPortDebugPrint((level), format, ##__VA_ARGS__)
+    do { if (g_NvxGspLogToSerial) NvxOpenRmSerialLog(format, ##__VA_ARGS__); else VideoPortDebugPrint((level), format, ##__VA_ARGS__); } while (0)
 
 extern VOID NTAPI DbgBreakPoint(VOID);
 

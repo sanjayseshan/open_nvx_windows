@@ -1,0 +1,22 @@
+--- a/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c
++++ b/src/gallium/winsys/nouveau/drm/nouveau_drm_winsys.c
+@@ -61,7 +61,9 @@ nouveau_screen_create(int fd, const struct pipe_screen_config *config)
+       goto err_screen_create;
+    }
+ 
++   fprintf(stderr, "NOUVEAU_CREATE: chipset=0x%x calling init\n", dev->chipset);
+    screen = init(dev);
++   fprintf(stderr, "NOUVEAU_CREATE: init returned %p\n", (void *)screen);
+    if (!screen)
+       goto err_screen_create;
+ 
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c
+@@ -774,6 +774,7 @@ nvc0_screen_resize_tls_area(struct nvc0_screen *screen,
+ 
+ #define FAIL_SCREEN_INIT(str, err)                    \
+    do {                                               \
++      fprintf(stderr, "NVC0_INIT_FAIL: " str, err);   \
+       NOUVEAU_ERR(str, err);                          \
+       goto fail;                                      \
+    } while(0)

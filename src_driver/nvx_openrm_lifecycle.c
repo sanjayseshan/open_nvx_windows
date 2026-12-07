@@ -820,6 +820,47 @@ static NV_STATUS nvx_i386_call_rmapi_control_on_stack(
 }
 #endif
 
+BOOLEAN nvx_openrm_alloc_cursor_surface(PNVX_DEVICE_EXTENSION owner,
+    ULONG *rmClientOut, ULONG *rmMemoryOut, PVOID *cpuPtrOut)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    NV_MEMORY_ALLOCATION_PARAMS memAlloc;
+    NVOS21_PARAMETERS api;
+    PVOID cpuPtr = NULL;
+
+    if (!owner || !owner->OpenRmLifecycleState || !rmClientOut ||
+        !rmMemoryOut || !cpuPtrOut)
+        return FALSE;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    VideoPortZeroMemory(&memAlloc, sizeof(memAlloc));
+    memAlloc.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
+    memAlloc.type = NVOS32_TYPE_IMAGE;
+    memAlloc.size = 64U * 64U * 4U;
+    memAlloc.alignment = 4096U;
+    memAlloc.attr = DRF_DEF(OS32, _ATTR, _PAGE_SIZE, _4KB) |
+                    DRF_DEF(OS32, _ATTR, _LOCATION, _VIDMEM) |
+                    DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+    memAlloc.attr2 = DRF_DEF(OS32, _ATTR2, _ZBC, _PREFER_NO_ZBC) |
+                     DRF_DEF(OS32, _ATTR2, _GPU_CACHEABLE, _NO);
+    VideoPortZeroMemory(&api, sizeof(api));
+    api.hRoot = state->RmClient;
+    api.hObjectParent = state->RmDevice;
+    api.hObjectNew = 0x7A000001U;
+    api.hClass = NV01_MEMORY_LOCAL_USER;
+    api.pAllocParms = NV_PTR_TO_NvP64(&memAlloc);
+    api.paramsSize = sizeof(memAlloc);
+    Nv04AllocKernel(&api);
+    if (api.status != NV_OK)
+        return FALSE;
+    if (!nvx_openrm_core_map_cpu(owner, state->RmSubdevice,
+            api.hObjectNew, 0, 64U * 64U * 4U, &cpuPtr) || !cpuPtr)
+        return FALSE;
+    *rmClientOut = state->RmClient;
+    *rmMemoryOut = api.hObjectNew;
+    *cpuPtrOut = cpuPtr;
+    return TRUE;
+}
+
 BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
     ULONG command, PVOID parameters, ULONG parametersSize)
 {

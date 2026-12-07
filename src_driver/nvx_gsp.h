@@ -780,6 +780,12 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
                            NvU32 head, const NVX_DISPLAY_TIMING *timing,
                            NvU32 width, NvU32 height, NvU32 pitch,
                            NvU64 framebufferAddress);
+BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
+                                   const ULONG *argbPixels, ULONG width,
+                                   ULONG height, BOOLEAN visible,
+                                   ULONG displayIndex, ULONG head);
+BOOLEAN nvx_nvkms_move_cursor(PNVX_DEVICE_EXTENSION owner, LONG x, LONG y,
+                              ULONG displayIndex, ULONG head);
 BOOLEAN nvx_openrm_get_scanout_surface(PNVX_DEVICE_EXTENSION owner,
     NvU32 slot, NvU64 bytes, NvU32 *rmClient, NvU32 *rmMemory,
     NvU64 *allocationBytes);

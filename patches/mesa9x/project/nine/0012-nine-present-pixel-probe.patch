@@ -1,0 +1,80 @@
+--- a/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
++++ b/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
+@@ -18,6 +18,50 @@
+ #include "frontend/drm_driver.h"
+ 
+ #include "threadpool.h"
++
++#ifdef WIN9X
++#include <stdio.h>
++extern void mesa99_report(const char *message);
++
++/* Diagnostic only: sample the actual render target and the separate Nine
++ * presentation buffer. A final scanout sample cannot distinguish these. */
++static void
++nvx_nine_sample_present(struct pipe_context *pipe, struct pipe_resource *res,
++                        unsigned frame, const char *stage)
++{
++    struct pipe_transfer *transfer = NULL;
++    struct pipe_box box;
++    unsigned char *map;
++    unsigned x, y, colored = 0, samples = 0, hash = 2166136261U;
++    char message[256];
++
++    if (!res || util_format_get_blocksize(res->format) != 4 ||
++        util_format_is_compressed(res->format))
++        return;
++    memset(&box, 0, sizeof(box));
++    box.width = res->width0;
++    box.height = res->height0;
++    box.depth = 1;
++    map = pipe->texture_map(pipe, res, 0, PIPE_MAP_READ, &box, &transfer);
++    if (map && transfer) {
++        for (y = 0; y < res->height0; y += MAX2(1, res->height0 / 36)) {
++            for (x = 0; x < res->width0; x += MAX2(1, res->width0 / 64)) {
++                const unsigned char *p = map + (size_t)y * transfer->stride + x * 4;
++                unsigned c;
++                colored += (p[0] | p[1] | p[2]) != 0;
++                for (c = 0; c < 3; ++c) hash = (hash ^ p[c]) * 16777619U;
++                ++samples;
++            }
++        }
++    }
++    snprintf(message, sizeof(message),
++        "[NINE-PIXELS] frame=%u stage=%s size=%ux%u format=%u samples=%u colored=%u rgb-hash=%08x mapped=%u\r\n",
++        frame, stage, res->width0, res->height0, res->format, samples, colored,
++        hash, map && transfer);
++    if (transfer) pipe->texture_unmap(pipe, transfer);
++    mesa99_report(message);
++}
++#endif
+ 
+ #ifdef VBOX_WITH_MESA3D_COMPILE
+ # include <iprt/alloca.h>
+@@ -827,6 +871,15 @@
+     }
+ 
+     pipe = NineDevice9_GetPipe(This->base.device);
++#ifdef WIN9X
++    /* Bounded per swapchain: four initial frames, then twelve later samples.
++     * Keep the two reads on the rendering thread after nine_csmt_process. */
++    const unsigned probe_frame = This->base.device->frame_count;
++    const bool probe_pixels = probe_frame < 4 ||
++        (probe_frame <= 1440 && probe_frame % 120 == 0);
++    if (probe_pixels)
++        nvx_nine_sample_present(pipe, resource, probe_frame, "render-target");
++#endif
+ 
+     if (This->present_buffers[0]) {
+         memset(&blit, 0, sizeof(blit));
+@@ -877,6 +930,10 @@
+         blit.alpha_blend = false;
+ 
+         pipe->blit(pipe, &blit);
++#ifdef WIN9X
++        if (probe_pixels)
++            nvx_nine_sample_present(pipe, resource, probe_frame, "present-buffer");
++#endif
+     }
+ 
+     /* The resource we present has to resolve fast clears

@@ -21,6 +21,7 @@ if [ "$MAX_RETRIES" -lt 5 ]; then
 fi
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-35}"
 NVX_SHUTDOWN_TIMEOUT="${NVX_SHUTDOWN_TIMEOUT:-180}"
+NVX_SOFT_SHUTDOWN_ONLY="${NVX_SOFT_SHUTDOWN_ONLY:-0}"
 NVX_INIT_ONLY_HOLD="${NVX_INIT_ONLY_HOLD:-0}"
 NVX_RETRY_EVERY_BOOT="${NVX_RETRY_EVERY_BOOT:-0}"
 if ! [[ "$NVX_INIT_ONLY_HOLD" =~ ^[0-9]+$ ]]; then
@@ -29,6 +30,10 @@ if ! [[ "$NVX_INIT_ONLY_HOLD" =~ ^[0-9]+$ ]]; then
 fi
 if [[ "$NVX_RETRY_EVERY_BOOT" != 0 && "$NVX_RETRY_EVERY_BOOT" != 1 ]]; then
     echo "Error: NVX_RETRY_EVERY_BOOT must be 0 or 1 (got '$NVX_RETRY_EVERY_BOOT')." >&2
+    exit 2
+fi
+if [[ "$NVX_SOFT_SHUTDOWN_ONLY" != 0 && "$NVX_SOFT_SHUTDOWN_ONLY" != 1 ]]; then
+    echo "Error: NVX_SOFT_SHUTDOWN_ONLY must be 0 or 1 (got '$NVX_SOFT_SHUTDOWN_ONLY')." >&2
     exit 2
 fi
 
@@ -176,7 +181,10 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
                 kill -0 "$VM_PID" 2>/dev/null || break
                 sleep 1
             done
-            if kill -0 "$VM_PID" 2>/dev/null; then
+            if kill -0 "$VM_PID" 2>/dev/null && [ "$NVX_SOFT_SHUTDOWN_ONLY" = 1 ]; then
+                echo "==> Still waiting for ACPI shutdown (soft-only mode; no forced QEMU exit)."
+                while kill -0 "$VM_PID" 2>/dev/null; do sleep 1; done
+            elif kill -0 "$VM_PID" 2>/dev/null; then
                 echo "==> Guest did not stop after the ACPI grace period; forcing VM off through the QEMU monitor."
                 echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
             fi
@@ -192,8 +200,10 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
         ATTEMPT_LOG="${NVX_RUN_LOG%.log}.attempt${attempt}.log"
         cp "$NVX_RUN_LOG" "$ATTEMPT_LOG"
         echo "==> Saved attempt log: $ATTEMPT_LOG"
-        if [ "$NVX_REBIND_RESTART" -eq 1 ] || \
-           { [ "$NVX_RETRY_EVERY_BOOT" -eq 1 ] && [ "$attempt" -lt "$MAX_RETRIES" ]; }; then
+        # A serial-producing guest run is useful evidence even when the guest
+        # shuts down normally or requests a rebind reboot. Only retry boots
+        # that produced no serial output at all.
+        if [ ! -s "$NVX_RUN_LOG" ] && [ "$attempt" -lt "$MAX_RETRIES" ]; then
             attempt=$((attempt + 1))
             continue
         fi
@@ -212,13 +222,23 @@ while [ "$attempt" -le "$MAX_RETRIES" ]; do
                 kill -0 "$VM_PID" 2>/dev/null || break
                 sleep 1
             done
-            if kill -0 "$VM_PID" 2>/dev/null; then
+            if kill -0 "$VM_PID" 2>/dev/null && [ "$NVX_SOFT_SHUTDOWN_ONLY" = 1 ]; then
+                echo "==> Still waiting for ACPI shutdown (soft-only mode; no forced QEMU exit)."
+                while kill -0 "$VM_PID" 2>/dev/null; do sleep 1; done
+            elif kill -0 "$VM_PID" 2>/dev/null; then
                 echo "==> Guest did not stop after the ACPI grace period; forcing VM off through the QEMU monitor."
                 echo "quit" | socat - UNIX-CONNECT:/tmp/qemu-monitor.sock 2>/dev/null || true
             fi
             wait "$VM_PID" || true
         fi
         echo "==> QEMU state log: $QEMU_STATE_LOG"
+        if [ -s "$NVX_RUN_LOG" ]; then
+            echo "==> Serial output was produced; not retrying this guest run."
+            ATTEMPT_LOG="${NVX_RUN_LOG%.log}.attempt${attempt}.log"
+            cp "$NVX_RUN_LOG" "$ATTEMPT_LOG"
+            echo "==> Saved attempt log: $ATTEMPT_LOG"
+            exit 0
+        fi
         sleep 3
     fi
 

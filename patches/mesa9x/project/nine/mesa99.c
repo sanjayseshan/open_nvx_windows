@@ -251,15 +251,12 @@ static HRESULT d3dadapter9_context_create(struct d3dadapter9_context *ctx, struc
 	ctx->throttling                 = FALSE;
 	ctx->throttling_value           = 0;
 	ctx->vblank_mode                = 1;
-	/* The Win9x WGL present callback maps the Nine render target and copies it
-	 * through GDI. It must run on the same thread as Gallium's context; the
-	 * generic Nine worker-thread present path can deadlock on its second frame.
-	 * Keep the upstream threaded path for XP, where the ICD transport supports it. */
-#ifdef WIN9X
+	/* Both WGL bridges use the rendering pipe_context during PresentBuffer:
+	 * Win9x maps the resource; XP submits a staging copy and flushes it.
+	 * Upstream's presentation worker assumes PresentBuffer only presents an
+	 * external buffer. It cannot safely share our rendering context with the
+	 * next frame. Keep the callback on the rendering thread on both systems. */
 	ctx->thread_submit              = FALSE;
-#else
-	ctx->thread_submit              = TRUE;
-#endif
 	ctx->discard_delayed_release    = FALSE;
 	ctx->tearfree_discard           = FALSE;
 	ctx->csmt_force                 = FALSE;
