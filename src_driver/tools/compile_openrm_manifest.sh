@@ -59,7 +59,7 @@ INCLUDES=(
     "$OPEN_GPU/src/common/nvlink/inband/interface"
     "$OPEN_GPU/src/nvidia/src/mm/uvm/interface"
     "$OPEN_GPU/src/nvidia/inc/libraries" "$OPEN_GPU/src/nvidia/src/libraries"
-    "$OPEN_GPU/src/nvidia/inc/kernel"
+    "$OPEN_GPU/src/nvidia/inc/kernel" "$OPEN_GPU/src/nvidia/src/kernel/rmapi"
 )
 FLAGS=()
 for include in "${INCLUDES[@]}"; do FLAGS+=("-I$include"); done

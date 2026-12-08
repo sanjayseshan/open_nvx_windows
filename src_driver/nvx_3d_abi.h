@@ -5,6 +5,18 @@
 #include <stddef.h>
 #include <string.h>
 
+/* Kernel builds disable implicit compiler builtins. These small, fixed-size
+ * ABI reads still need inline copies: the validator performs them for every
+ * reference/address and must also accept unaligned byte buffers. Explicit
+ * builtin memcpy preserves those semantics without a runtime call per read. */
+#if defined(__GNUC__) || defined(__clang__)
+#define NVX_3D_COPY_BYTES(destination, source, bytes) \
+    __builtin_memcpy((destination), (source), (bytes))
+#else
+#define NVX_3D_COPY_BYTES(destination, source, bytes) \
+    memcpy((destination), (source), (bytes))
+#endif
+
 /* Fixed-width ABI shared by XP x64/x86 clients and the miniport.  GPU VAs are
  * always 64-bit; no kernel pointers or RM handles cross this boundary. */
 #define NVX_3D_ABI_VERSION 23U
@@ -510,7 +522,7 @@ static inline uint32_t
 Nvx3dBatchReadDword(const uint8_t *dwords, uint32_t index)
 {
     uint32_t value;
-    memcpy(&value, dwords + (uint64_t)index * sizeof(value), sizeof(value));
+    NVX_3D_COPY_BYTES(&value, dwords + (uint64_t)index * sizeof(value), sizeof(value));
     return value;
 }
 
@@ -557,7 +569,7 @@ Nvx3dTranslateNvc0ObjectBindings(uint8_t *dwords, uint32_t dwordCount,
                        bindings[binding].ClassEngineId)
                         break;
                 if(binding==bindingCount) return 0;
-                memcpy(dwords+(uint64_t)(cursor+1U)*sizeof(uint32_t),
+                NVX_3D_COPY_BYTES(dwords+(uint64_t)(cursor+1U)*sizeof(uint32_t),
                        &bindings[binding].ClassEngineId,sizeof(uint32_t));
             }
             cursor+=count+1U;
@@ -726,7 +738,7 @@ Nvx3dNvc0AddressIsOwned(uint64_t address,
             NVX_3D_BUFFER_REFERENCE reference;
             const NVX_3D_ALLOC_BUFFER *allocation=&ownedAllocations[i];
             uint64_t end;
-            memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+            NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                    sizeof(reference));
             if((reference.Access&pair->Access)!=pair->Access||
                allocation->BufferId!=reference.BufferId||
@@ -744,7 +756,7 @@ Nvx3dNvc0AddressIsOwned(uint64_t address,
      * so the hot driver path normally returns above. */
     for(i=0;i<referenceCount;i++) {
         NVX_3D_BUFFER_REFERENCE reference;
-        memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+        NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                sizeof(reference));
         if((reference.Access&pair->Access)!=pair->Access) continue;
         for(j=0;j<ownedAllocationCount;j++) {
@@ -963,7 +975,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
        ownedAllocationCount>NVX_3D_MAX_BATCH_BUFFERS||
        (ownedAllocationCount&&!ownedAllocations)||!expectedClientToken)
         return 0;
-    memcpy(&header,input,sizeof(header));
+    NVX_3D_COPY_BYTES(&header,input,sizeof(header));
     if(header.Size!=sizeof(header)||header.Version!=NVX_3D_ABI_VERSION||
        !header.DwordCount||header.DwordCount>NVX_3D_MAX_PUSH_DWORDS||
        header.BufferReferenceCount>NVX_3D_MAX_BATCH_BUFFERS||
@@ -985,7 +997,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.RelocationCount;i++) {
         NVX_3D_RELOCATION relocation;
         uint32_t insert;
-        memcpy(&relocation,relocations+(uint64_t)i*sizeof(relocation),
+        NVX_3D_COPY_BYTES(&relocation,relocations+(uint64_t)i*sizeof(relocation),
                sizeof(relocation));
         if(relocation.CommandWord>=header.DwordCount) return 0;
         insert=i;
@@ -1003,7 +1015,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.BufferReferenceCount;i++) {
         NVX_3D_BUFFER_REFERENCE reference;
         uint32_t matches=0;
-        memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+        NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                sizeof(reference));
         if(!reference.BufferId||reference.Reserved||
            !(reference.Access&(NVX_3D_RELOC_READ|NVX_3D_RELOC_WRITE))||
@@ -1011,7 +1023,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
             return 0;
         for(j=0;j<i;j++) {
             NVX_3D_BUFFER_REFERENCE previous;
-            memcpy(&previous,references+(uint64_t)j*sizeof(previous),
+            NVX_3D_COPY_BYTES(&previous,references+(uint64_t)j*sizeof(previous),
                    sizeof(previous));
             if(previous.BufferId==reference.BufferId) return 0;
         }
@@ -1091,7 +1103,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.RelocationCount;i++) {
         NVX_3D_RELOCATION relocation;
         uint32_t matches=0;
-        memcpy(&relocation,relocations+
+        NVX_3D_COPY_BYTES(&relocation,relocations+
                (uint64_t)i*sizeof(relocation),sizeof(relocation));
         for(j=0;j<ownedAllocationCount;j++) {
             const NVX_3D_ALLOC_BUFFER *allocation=&ownedAllocations[j];
@@ -1105,7 +1117,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
         matches=0;
         for(j=0;j<header.BufferReferenceCount;j++) {
             NVX_3D_BUFFER_REFERENCE reference;
-            memcpy(&reference,references+(uint64_t)j*sizeof(reference),
+            NVX_3D_COPY_BYTES(&reference,references+(uint64_t)j*sizeof(reference),
                    sizeof(reference));
             if(reference.BufferId==relocation.BufferId &&
                (reference.Access&relocation.Access)==relocation.Access)

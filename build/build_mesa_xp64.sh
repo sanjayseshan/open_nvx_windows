@@ -9,6 +9,11 @@ fi
 NINJA="${NINJA:-ninja}"
 NVX_MESA_ARCH="${NVX_MESA_ARCH:-x64}"
 NVX_MESA_TRANSPORT="${NVX_MESA_TRANSPORT:-xp}"
+NVX_MESA_PROFILE="${NVX_MESA_PROFILE:-0}"
+if [[ "$NVX_MESA_PROFILE" != 0 && "$NVX_MESA_PROFILE" != 1 ]]; then
+    echo "NVX_MESA_PROFILE must be 0 or 1" >&2
+    exit 1
+fi
 case "$NVX_MESA_ARCH" in
     x64)
         MESA_ARCH_SUFFIX=64
@@ -94,11 +99,11 @@ mkdir -p "$BUILD_DIR"
 python3 - "$MESA_CROSS_FILE" "$XP_CROSS_FILE" \
     "$ROOT/patches/mesa9x/project/xp_include" "${NVX_RUSTC:-}" \
     "${NVX_RUST_TARGET:-$MESA_TARGET}" "$NVX_MESA_TRANSPORT" \
-    "$WIN98_PTHREAD_DIR" <<'PY'
+    "$WIN98_PTHREAD_DIR" "$NVX_MESA_PROFILE" <<'PY'
 from pathlib import Path
 import sys
 
-source, destination, include_dir, rustc, rust_target, transport, pthread_dir = sys.argv[1:]
+source, destination, include_dir, rustc, rust_target, transport, pthread_dir, profile = sys.argv[1:]
 text = Path(source).read_text()
 for option in ("c_args", "cpp_args"):
     prefix = f"{option} = ["
@@ -108,6 +113,8 @@ for option in ("c_args", "cpp_args"):
             extra = f", '-I{include_dir}'"
             if transport == "win98":
                 extra += ", '-DNVX_WIN98_DIOC=1', '-DWIN9X=1', '-D_WIN32_WINDOWS=0x0410', '-D_CRTIMP=', '-I" + pthread_dir + "/winpthreads/include'"
+            if transport == "xp" and profile == "1":
+                extra += ", '-DNVX_ENABLE_PERF_PROFILE=1'"
             lines[index] = line[:-1] + extra + "]"
             break
     else:

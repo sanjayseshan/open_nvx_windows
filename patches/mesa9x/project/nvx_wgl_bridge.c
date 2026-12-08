@@ -142,10 +142,16 @@ static volatile LONG nvx_profile_fence_wait_blocking_us;
 static volatile LONG nvx_profile_fence_wait_poll_us;
 static volatile LONG nvx_profile_coalesce_checks;
 static volatile LONG nvx_profile_coalesce_deferred;
+static volatile LONG nvx_profile_coalesce_validation_kicks;
 static volatile LONG nvx_profile_coalesce_buffers;
 static volatile LONG nvx_profile_coalesce_relocs;
 static volatile LONG nvx_profile_coalesce_pushes;
 static volatile LONG nvx_profile_coalesce_dwords;
+static volatile LONG nvx_profile_coalesce_limit_buffers;
+static volatile LONG nvx_profile_coalesce_limit_relocs;
+static volatile LONG nvx_profile_coalesce_limit_pushes;
+static volatile LONG nvx_profile_coalesce_limit_dwords;
+static volatile LONG nvx_profile_coalesce_limit_space;
 static volatile LONG nvx_profile_shim_submits;
 static volatile LONG nvx_profile_shim_lock_wait_us;
 static volatile LONG nvx_profile_shim_lock_hold_us;
@@ -195,7 +201,9 @@ void NvxWglRecordNouveauCoalesceProfile(uint32_t deferred,
                                         uint32_t buffers,
                                         uint32_t relocs,
                                         uint32_t pushes,
-                                        uint32_t dwords);
+                                        uint32_t dwords,
+                                        uint32_t reasons);
+void NvxWglRecordNouveauCoalesceValidationKick(void);
 void NvxWglRecordNouveauShimProfile(uint32_t lock_wait_us,
                                     uint32_t lock_hold_us,
                                     uint32_t lookup_us,
@@ -515,6 +523,7 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    DWORD visible_rect_count = 0;
    RGNDATA *region_data = NULL;
    int fd, result = 0;
+#if defined(NVX_ENABLE_PERF_PROFILE)
    uint64_t present_start = nvx_wgl_present_timer();
    uint64_t copy_start = 0;
    static volatile LONG trace_count;
@@ -530,17 +539,24 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    }
    nvx_profile_last_present_start = present_start;
    nvx_wgl_maybe_log_performance_profile();
+#else
+   static volatile LONG trace_count;
+#endif
 
 #define NVX_PRESENT_COPY_FAIL(_stage) do { \
    static volatile LONG _count; \
    if (InterlockedIncrement(&_count) <= 4) \
       NvxWglRecordMesaInitStage("GPU present copy: " _stage); \
 } while (0)
+#if defined(NVX_ENABLE_PERF_PROFILE)
 #define NVX_PRESENT_COPY_RETURN(_value) do { \
    InterlockedExchange(&last_present_duration_us, \
       (LONG)nvx_wgl_present_elapsed_us(present_start)); \
    return (_value); \
 } while (0)
+#else
+#define NVX_PRESENT_COPY_RETURN(_value) return (_value)
+#endif
 
    if (!hdc || !handle || !stride || !width || !height ||
        width > NVX_3D_MAX_SURFACE_DIMENSION ||
@@ -562,7 +578,9 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    memset(&batch, 0, sizeof(batch));
    batch.Size = sizeof(batch);
    batch.Version = NVX_3D_ABI_VERSION;
+#if defined(NVX_ENABLE_PERF_PROFILE)
    copy_start = nvx_wgl_present_timer();
+#endif
 
    /* GetClipBox returns only the bounding rectangle. Occluded windows can
     * retain full client bounds while their visible region contains holes.
@@ -673,6 +691,7 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
       GlobalFree(region_data);
    if (visible)
       DeleteObject(visible);
+#if defined(NVX_ENABLE_PERF_PROFILE)
    if ((InterlockedIncrement(&timing_sample_count) % 30) == 1) {
       char timing[160];
       wsprintfA(timing,
@@ -687,6 +706,7 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
       nvx_bridge_trace("WGL swap presented by GPU copy to clipped scanout");
    InterlockedExchange(&last_present_duration_us,
       (LONG)nvx_wgl_present_elapsed_us(present_start));
+#endif
 #undef NVX_PRESENT_COPY_FAIL
 #undef NVX_PRESENT_COPY_RETURN
    return result;
@@ -1038,7 +1058,7 @@ NvxWglRecordNouveauFenceWaitProfile(uint32_t timeout_ms, uint32_t elapsed_us,
 void
 NvxWglRecordNouveauCoalesceProfile(uint32_t deferred, uint32_t buffers,
                                    uint32_t relocs, uint32_t pushes,
-                                   uint32_t dwords)
+                                   uint32_t dwords, uint32_t reasons)
 {
    InterlockedIncrement(&nvx_profile_coalesce_checks);
    if (deferred)
@@ -1047,6 +1067,22 @@ NvxWglRecordNouveauCoalesceProfile(uint32_t deferred, uint32_t buffers,
    InterlockedExchangeAdd(&nvx_profile_coalesce_relocs, (LONG)relocs);
    InterlockedExchangeAdd(&nvx_profile_coalesce_pushes, (LONG)pushes);
    InterlockedExchangeAdd(&nvx_profile_coalesce_dwords, (LONG)dwords);
+   if (reasons & 1U)
+      InterlockedIncrement(&nvx_profile_coalesce_limit_buffers);
+   if (reasons & 2U)
+      InterlockedIncrement(&nvx_profile_coalesce_limit_relocs);
+   if (reasons & 4U)
+      InterlockedIncrement(&nvx_profile_coalesce_limit_pushes);
+   if (reasons & 8U)
+      InterlockedIncrement(&nvx_profile_coalesce_limit_dwords);
+   if (reasons & 16U)
+      InterlockedIncrement(&nvx_profile_coalesce_limit_space);
+}
+
+void
+NvxWglRecordNouveauCoalesceValidationKick(void)
+{
+   InterlockedIncrement(&nvx_profile_coalesce_validation_kicks);
 }
 
 void
@@ -1118,10 +1154,22 @@ nvx_wgl_log_performance_profile(void)
    LONG fence_wait_poll_us = InterlockedExchange(&nvx_profile_fence_wait_poll_us, 0);
    LONG coalesce_checks = InterlockedExchange(&nvx_profile_coalesce_checks, 0);
    LONG coalesce_deferred = InterlockedExchange(&nvx_profile_coalesce_deferred, 0);
+   LONG coalesce_validation_kicks = InterlockedExchange(
+      &nvx_profile_coalesce_validation_kicks, 0);
    LONG coalesce_buffers = InterlockedExchange(&nvx_profile_coalesce_buffers, 0);
    LONG coalesce_relocs = InterlockedExchange(&nvx_profile_coalesce_relocs, 0);
    LONG coalesce_pushes = InterlockedExchange(&nvx_profile_coalesce_pushes, 0);
    LONG coalesce_dwords = InterlockedExchange(&nvx_profile_coalesce_dwords, 0);
+   LONG coalesce_limit_buffers = InterlockedExchange(
+      &nvx_profile_coalesce_limit_buffers, 0);
+   LONG coalesce_limit_relocs = InterlockedExchange(
+      &nvx_profile_coalesce_limit_relocs, 0);
+   LONG coalesce_limit_pushes = InterlockedExchange(
+      &nvx_profile_coalesce_limit_pushes, 0);
+   LONG coalesce_limit_dwords = InterlockedExchange(
+      &nvx_profile_coalesce_limit_dwords, 0);
+   LONG coalesce_limit_space = InterlockedExchange(
+      &nvx_profile_coalesce_limit_space, 0);
    LONG shim_submits = InterlockedExchange(&nvx_profile_shim_submits, 0);
    LONG shim_lock_wait_us = InterlockedExchange(&nvx_profile_shim_lock_wait_us, 0);
    LONG shim_lock_hold_us = InterlockedExchange(&nvx_profile_shim_lock_hold_us, 0);
@@ -1181,15 +1229,18 @@ nvx_wgl_log_performance_profile(void)
          fence_wait_timeouts, fence_wait_us, fence_wait_blocking_us);
       nvx_bridge_nouveau_trace(message);
    }
-   if (coalesce_checks) {
+   if (coalesce_checks || coalesce_validation_kicks) {
       wsprintfA(message,
-         "NOUVEAU_COALESCE_PROFILE draw_checks=%ld deferred=%ld forced=%ld avg_buffers=%lu avg_relocs=%lu avg_pushes=%lu avg_dwords=%lu",
+         "NOUVEAU_COALESCE_PROFILE draw_checks=%ld deferred=%ld forced=%ld push_validation_kicks=%ld limit_buffers=%ld limit_relocs=%ld limit_pushes=%ld limit_dwords=%ld limit_space=%ld avg_buffers=%lu avg_relocs=%lu avg_pushes=%lu avg_dwords=%lu",
          coalesce_checks, coalesce_deferred,
          coalesce_checks - coalesce_deferred,
-         (unsigned long)(coalesce_buffers / coalesce_checks),
-         (unsigned long)(coalesce_relocs / coalesce_checks),
-         (unsigned long)(coalesce_pushes / coalesce_checks),
-         (unsigned long)(coalesce_dwords / coalesce_checks));
+         coalesce_validation_kicks,
+         coalesce_limit_buffers, coalesce_limit_relocs,
+         coalesce_limit_pushes, coalesce_limit_dwords, coalesce_limit_space,
+         (unsigned long)(coalesce_checks ? coalesce_buffers / coalesce_checks : 0),
+         (unsigned long)(coalesce_checks ? coalesce_relocs / coalesce_checks : 0),
+         (unsigned long)(coalesce_checks ? coalesce_pushes / coalesce_checks : 0),
+         (unsigned long)(coalesce_checks ? coalesce_dwords / coalesce_checks : 0));
       nvx_bridge_nouveau_trace(message);
    }
    if (shim_submits) {

@@ -328,11 +328,11 @@ typedef struct _VIDEO_MODE_DEF {
 /* Win9x loads the MiniVDD as one preloaded LE object. 8192 full BO
  * descriptors make each static device extension nearly 4 MiB, which makes
  * the VxD itself too large to load reliably. Keep the 9x registry bounded;
- * NT builds retain their larger capacity. 4096 slots leave room beyond the
- * 2037 simultaneously live client BOs observed during 3DMark03. */
+ * NT builds retain 16384 slots to accommodate the 8170 live client BOs
+ * observed during XP x86 3DMark05. */
 #define NVX_3D_USER_BUFFER_SLOTS 4096U
 #else
-#define NVX_3D_USER_BUFFER_SLOTS 8192U
+#define NVX_3D_USER_BUFFER_SLOTS 16384U
 #endif
 #endif
 #ifndef NVX_3D_CLIENT_SESSION_SLOTS

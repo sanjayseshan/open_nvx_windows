@@ -87,7 +87,7 @@ index 100753a18bf7e..4339002d06f68 100644
  #endif
  
  #ifdef GALLIUM_LLVMPIPE
-@@ -76,6 +79,124 @@ static bool use_zink = false;
+@@ -76,6 +79,129 @@ static bool use_zink = false;
  
  static const char *created_driver_name = NULL;
  
@@ -99,6 +99,11 @@ index 100753a18bf7e..4339002d06f68 100644
 +extern uint64_t nvx_wgl_present_timer(void);
 +extern uint32_t nvx_wgl_present_elapsed_us(uint64_t start);
 +extern void nvx_wgl_trace_stage_timing(uint32_t blit_us, uint32_t flush_us);
++#ifndef NVX_ENABLE_PERF_PROFILE
++#define nvx_wgl_present_timer() 0ULL
++#define nvx_wgl_present_elapsed_us(start) ((void)(start), 0U)
++#define nvx_wgl_trace_stage_timing(blit, flush) ((void)0)
++#endif
 +
 +/* Keep Nouveau's normal tiled render target. Blit it to a reusable linear
 + * GART image, then let the miniport CE copy only visible window rectangles. */

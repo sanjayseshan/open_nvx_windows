@@ -224,9 +224,14 @@ NvxNouveauPushbufSubmitBatch(NVX_NOUVEAU_PUSHBUF *push,
       !push->client_token||!push->dword_count||!push->reference_count||
       push->reference_count>NVX_3D_MAX_BATCH_BUFFERS||
       push->dword_count>NVX_3D_MAX_PUSH_DWORDS||
-      push->relocation_count>NVX_3D_MAX_BATCH_RELOCATIONS||
-      !NvxNouveauPushbufValidate(push))
+      push->relocation_count>NVX_3D_MAX_BATCH_RELOCATIONS)
       return 0;
+
+   /* Do not issue a separate VALIDATE_BATCH escape here. SUBMIT_BATCH copies
+    * the request into kernel-owned memory and performs the same ownership,
+    * address and packet validation before pinning/submitting it. A standalone
+    * validation round trip would duplicate that work and add one kernel
+    * boundary crossing to every pushbuf kick. */
 
    memset(&header,0,sizeof(header));
    header.Size=sizeof(header);

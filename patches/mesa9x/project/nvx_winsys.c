@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(NVX_XP_WIN32_SHIMS)
+#if defined(NVX_XP_WIN32_SHIMS) && defined(NVX_ENABLE_PERF_PROFILE)
 extern uint64_t nvx_wgl_present_timer(void);
 extern uint32_t nvx_wgl_present_elapsed_us(uint64_t start);
 extern void NvxWglRecordNouveauWinsysProfile(uint32_t total_us,

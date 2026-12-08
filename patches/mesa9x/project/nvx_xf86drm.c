@@ -76,6 +76,16 @@ void NvxWglRecordNouveauDrawState(const uint32_t *methods,
                                 uint32_t draw_kind);
 #endif
 
+#if defined(NVX_XP_WIN32_SHIMS) && !defined(NVX_ENABLE_PERF_PROFILE)
+/* Keep the submission path free of per-call profiling work in release ICDs.
+ * In particular, 32-bit XP has to implement 64-bit division in software. */
+#define nvx_wgl_present_timer() 0ULL
+#define nvx_wgl_present_elapsed_us(start) ((void)(start), 0U)
+#define NvxWglRecordNouveauProfile(...) ((void)0)
+#define NvxWglRecordNouveauTranslateProfile(...) ((void)0)
+#define NvxWglRecordNouveauShimProfile(...) ((void)0)
+#endif
+
 #define NVX_DRM_DEVICE_SLOTS 8U
 /* Match the XP miniport's x64 BO capacity so large applications do not
  * fail in the user shim while the shared RM allocator still has slots. */
@@ -124,6 +134,11 @@ struct nvx_drm_device_slot {
    NVX_WINSYS_DEVICE device;
    uint64_t client_token;
    uint32_t next_handle;
+   uint32_t live_bo_slots;
+   uint32_t peak_live_bo_slots;
+   uint32_t gem_new_count;
+   uint32_t gem_close_count;
+   uint32_t gem_close_fail_count;
    /* The Linux Nouveau pushbuf keeps its ring in one winsys object. The
     * Windows libdrm adapter snapshots that object around the IOCTL, so keep
     * one submit in flight and copy the ring fields back before releasing it. */
@@ -2587,6 +2602,27 @@ nvx_drm_gem_new(struct nvx_drm_device_slot *device,
    }
    if (!slot) {
 #if defined(_WIN32) || defined(_WIN64)
+      /* One census per process at exhaustion distinguishes retained fence
+       * pages from texture/data storage without tracing every allocation. */
+      static uint32_t exhaustion_census_done;
+      if (!exhaustion_census_done) {
+         uint32_t pages = 0, large = 0, mapped = 0, inflight = 0;
+         uint64_t bytes = 0;
+         exhaustion_census_done = 1;
+         for (i = 0; i < NVX_DRM_BUFFER_SLOTS; ++i) {
+            const NVX_NOUVEAU_BO *bo = &device->buffers[i].bo;
+            if (!device->buffers[i].handle)
+               continue;
+            pages += bo->allocation.Bytes == NVX_3D_PAGE_BYTES;
+            large += bo->allocation.Bytes > NVX_3D_PAGE_BYTES;
+            mapped += bo->map_count != 0;
+            inflight += bo->last_fence > device->device.CompletedFence;
+            bytes += bo->allocation.Bytes;
+         }
+         NvxWglRecordNouveauPushbufItem(38U, device->live_bo_slots,
+            pages, large, mapped, inflight, (uint32_t)bytes,
+            (uint32_t)(bytes >> 32));
+      }
       NvxWglRecordNouveauPushbufItem(28U, NVX_DRM_BUFFER_SLOTS,
          (uint32_t)requested_bytes, allocated_bytes, request->align,
          request->info.domain, request->info.tile_mode, request->info.tile_flags);
@@ -2664,6 +2700,16 @@ nvx_drm_gem_new(struct nvx_drm_device_slot *device,
 #endif
 
    slot->handle = handle;
+   device->gem_new_count++;
+   device->live_bo_slots++;
+   if (device->live_bo_slots > device->peak_live_bo_slots)
+      device->peak_live_bo_slots = device->live_bo_slots;
+#if defined(_WIN32) || defined(_WIN64)
+   if ((device->gem_new_count & 0x1ffU) == 0U)
+      NvxWglRecordNouveauPushbufItem(34U, device->gem_new_count,
+         device->live_bo_slots, device->peak_live_bo_slots,
+         device->gem_close_count, device->gem_close_fail_count, handle, 0U);
+#endif
 #if defined(_WIN32) || defined(_WIN64)
    /* Prime both lookup paths at allocation time, rather than waiting for the
     * first submit to miss and scan the complete BO table. */
@@ -2813,6 +2859,15 @@ NvxXf86DrmRefreshBufferReadIfSignalled(int fd, uint32_t handle)
       NVX_NOUVEAU_BO *bo = &slot->bo;
       if (!bo->map_count || !(bo->map_access & NVX_NOUVEAU_BO_READ) ||
           !bo->shadow || bo->shadow_fence >= bo->last_fence) {
+         result = 1;
+      } else if (bo->direct_mapped) {
+         /* The NVC0 screen fence lives in a persistently mapped GART BO. Its
+          * GPU-written sequence word is itself the completion signal; read
+          * it directly and let Mesa compare it with the requested fence.
+          * Waiting on last_fence here adds a miniport round trip before the
+          * caller can inspect that same word. The user mapping is write
+          * combined, so order the load after prior CPU accesses. */
+         __sync_synchronize();
          result = 1;
       } else if (NvxWinsysWaitFence(&device->device, bo->last_fence, 0U)) {
          result = NvxNouveauBoRefreshReadIfStale(bo);
@@ -3301,7 +3356,29 @@ drmCloseBufferHandle(int fd, uint32_t handle)
    found = buffer != NULL;
    if (buffer && NvxNouveauBoDestroy(&buffer->bo)) {
       memset(buffer, 0, sizeof(*buffer));
+      if (device) {
+         device->gem_close_count++;
+         if (device->live_bo_slots)
+            device->live_bo_slots--;
+#if defined(_WIN32) || defined(_WIN64)
+         if ((device->gem_close_count & 0x1ffU) == 0U)
+            NvxWglRecordNouveauPushbufItem(35U, device->gem_close_count,
+               device->live_bo_slots, device->peak_live_bo_slots,
+               device->gem_new_count, device->gem_close_fail_count,
+               handle, 0U);
+#endif
+      }
       result = 1;
+   } else if (buffer && device) {
+      device->gem_close_fail_count++;
+#if defined(_WIN32) || defined(_WIN64)
+      if (device->gem_close_fail_count <= 64U ||
+          (device->gem_close_fail_count & 0xffU) == 0U)
+         NvxWglRecordNouveauPushbufItem(36U, device->gem_close_fail_count,
+            device->live_bo_slots, buffer->bo.map_count,
+            (uint32_t)buffer->bo.last_fence,
+            device->gem_new_count, device->gem_close_count, handle);
+#endif
    }
    nvx_drm_lock_release();
    if (!result)

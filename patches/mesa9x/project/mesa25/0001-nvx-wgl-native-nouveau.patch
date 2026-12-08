@@ -25,7 +25,7 @@ index 75ec547cfd79e..7e2403f5b937b 100644
  #endif
  
  #ifdef GALLIUM_LLVMPIPE
-@@ -75,6 +79,121 @@ static bool use_zink = false;
+@@ -75,6 +79,126 @@ static bool use_zink = false;
  
  static const char *created_driver_name = NULL;
  
@@ -37,6 +37,11 @@ index 75ec547cfd79e..7e2403f5b937b 100644
 +extern uint64_t nvx_wgl_present_timer(void);
 +extern uint32_t nvx_wgl_present_elapsed_us(uint64_t start);
 +extern void nvx_wgl_trace_stage_timing(uint32_t blit_us, uint32_t flush_us);
++#ifndef NVX_ENABLE_PERF_PROFILE
++#define nvx_wgl_present_timer() 0ULL
++#define nvx_wgl_present_elapsed_us(start) ((void)(start), 0U)
++#define nvx_wgl_trace_stage_timing(blit, flush) ((void)0)
++#endif
 +extern void nvx_wgl_set_hdc(HDC hdc);
 +extern void nvx_wgl_process_detach(void);
 +extern struct pipe_screen *nvx_wgl_create_native_nouveau_screen(void);

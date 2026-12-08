@@ -2,7 +2,7 @@ diff --git a/src/gallium/winsys/nouveau/drm/nouveau.c b/src/gallium/winsys/nouve
 index a942cff18633c..5f0f1cfdf999f 100644
 --- a/src/gallium/winsys/nouveau/drm/nouveau.c
 +++ b/src/gallium/winsys/nouveau/drm/nouveau.c
-@@ -14,6 +14,14 @@
+@@ -14,6 +14,20 @@
  
  #include "nv_push.h"
  
@@ -13,6 +13,12 @@ index a942cff18633c..5f0f1cfdf999f 100644
 +                                          uint32_t dwords);
 +extern void NvxWglRecordNouveauKickStages(uint32_t flush_us,
 +                                          uint32_t validate_us);
++#ifndef NVX_ENABLE_PERF_PROFILE
++#define nvx_wgl_present_timer() 0ULL
++#define nvx_wgl_present_elapsed_us(start) ((void)(start), 0U)
++#define NvxWglRecordNouveauKickProfile(...) ((void)0)
++#define NvxWglRecordNouveauKickStages(...) ((void)0)
++#endif
 +
  #include "util/bitscan.h"
  #include "util/list.h"
