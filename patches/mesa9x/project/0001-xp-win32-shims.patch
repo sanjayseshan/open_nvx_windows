@@ -173,16 +173,16 @@ index 3a194b323d6..cbeefd71e56 100644
 +++ b/src/gallium/targets/wgl/meson.build
 @@ -16 +16,10 @@ libgallium_wgl = shared_library(
 -  ['wgl.c'],
-+  ['wgl.c', '../../../../../patches/mesa9x/project/nvx_win32_xp_tick.c',
-+   '../../../../../patches/mesa9x/project/nvx_icd_trace.c',
-+   '../../../../../patches/mesa9x/project/nvx_winsys.c',
-+   '../../../../../patches/mesa9x/project/nvx_winsys_win32.c',
-+   '../../../../../patches/mesa9x/project/nvx_winsys_win9x.c',
-+   '../../../../../patches/mesa9x/project/nvx_nouveau_device.c',
-+   '../../../../../patches/mesa9x/project/nvx_nouveau_bo.c',
-+   '../../../../../patches/mesa9x/project/nvx_nouveau_pushbuf.c',
-+   '../../../../../patches/mesa9x/project/nvx_nouveau_screen.c',
-+   '../../../../../patches/mesa9x/project/nvx_wgl_bridge.c'],
++  ['wgl.c', '../../../../../../patches/mesa9x/project/nvx_win32_xp_tick.c',
++   '../../../../../../patches/mesa9x/project/nvx_icd_trace.c',
++   '../../../../../../patches/mesa9x/project/nvx_winsys.c',
++   '../../../../../../patches/mesa9x/project/nvx_winsys_win32.c',
++   '../../../../../../patches/mesa9x/project/nvx_winsys_win9x.c',
++   '../../../../../../patches/mesa9x/project/nvx_nouveau_device.c',
++   '../../../../../../patches/mesa9x/project/nvx_nouveau_bo.c',
++   '../../../../../../patches/mesa9x/project/nvx_nouveau_pushbuf.c',
++   '../../../../../../patches/mesa9x/project/nvx_nouveau_screen.c',
++   '../../../../../../patches/mesa9x/project/nvx_wgl_bridge.c'],
 diff --git a/src/util/cnd_monotonic.c b/src/util/cnd_monotonic.c
 index 71d9ac0d247..ed315258397 100644
 --- a/src/util/cnd_monotonic.c

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="$ROOT/test/win98"
+OUT="$ROOT/vm/test_outputs/win98"
 mkdir -p "$OUT"
 
 CC="${WIN98_CC:-i686-w64-mingw32-gcc}"
@@ -25,7 +25,7 @@ COMMON=(
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/legacy_ddraw.c" \
     -lddraw -ldxguid -lgdi32 -luser32 -lole32 -o "$OUT/legacy_ddraw.exe"
 if [[ ! -s "$ROOT/dist_win98/nine/d3d9.dll" || ! -s "$ROOT/dist_win98/nine/mesa99.dll" ]]; then
-    echo "Missing dist_win98/nine runtime; run test/build_win98_nine.sh first" >&2
+    echo "Missing dist_win98/nine runtime; run build/build_win98_nine.sh first" >&2
     exit 1
 fi
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" \

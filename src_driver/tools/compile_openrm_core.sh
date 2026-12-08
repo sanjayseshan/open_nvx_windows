@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-OPEN_GPU="$ROOT/open-gpu-kernel-modules"
+OPEN_GPU="$ROOT/submodules/open-gpu-kernel-modules"
 OUT=$(mktemp -d /tmp/nvx-openrm-core.XXXXXX)
 trap 'rm -rf "$OUT"' EXIT
 

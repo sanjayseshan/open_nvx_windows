@@ -5366,11 +5366,10 @@ BOOLEAN NTAPI HwVidStartIO(
             status = ERROR_INVALID_PARAMETER;
             break;
         }
-        if (in->Visible &&
-            (((in->Width == 0U) != (in->Height == 0U)) ||
-             in->Width > 64U || in->Height > 64U ||
-             (in->Width != 0U && in->Width >
-                (RequestPacket->InputBufferLength - 16U) / (in->Height * 4U)))) {
+        if (((in->Width == 0U) != (in->Height == 0U)) ||
+            in->Width > 64U || in->Height > 64U ||
+            (in->Width != 0U && in->Width >
+                (RequestPacket->InputBufferLength - 16U) / (in->Height * 4U))) {
             LogStr("NVX [CURSOR-DDI]: image rejected reason=dimensions width=");
             LogHex(in->Width);LogStr(" height=");LogHex(in->Height);
             LogStr(" length=");LogHex(RequestPacket->InputBufferLength);

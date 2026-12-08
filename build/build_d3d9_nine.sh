@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MESA9X="$ROOT/submodules/mesa9x"
 OUT="$ROOT/dist_full/x86/d3d9.dll"
 MESA99_OUT="$ROOT/dist_full/x86/mesa99.dll"
@@ -28,7 +28,7 @@ git -C "$MESA9X/winpthreads" archive HEAD | tar -x -C "$SRC/winpthreads"
 git -C "$MESA9X/fixlink" archive HEAD | tar -x -C "$SRC/fixlink"
 cp "$MESA9X/config.mk" "$SRC/config.mk"
 git -C "$SRC" apply "$ROOT/patches/mesa9x/project/mesa9x/0001-bundled-mesa-nouveau-nine-integration.patch"
-NVX_MESA9X_TREE="$SRC" "$ROOT/test/apply_mesa9x_25_patches.sh"
+NVX_MESA9X_TREE="$SRC" "$ROOT/build/apply_mesa9x_25_patches.sh"
 for source in mesa99.c mesa99.h nine_present.c nine_window.c nine_memory_helper.c; do
     install -m 0644 "$ROOT/patches/mesa9x/project/nine/$source" \
         "$SRC/win9x/nine/$source"
@@ -70,6 +70,7 @@ if [[ "$EXPORTS" != *Direct3DCreate9Ex* ]]; then
 fi
 
 echo "==> Staged Gallium Nine x86 D3D9: $OUT"
+mkdir -p "$ROOT/vm/build_manifests"
 {
     printf 'Mesa bundled version: %s\n' "$(tr -d '\r\n' < "$MESA9X/mesa-25.1.x/VERSION")"
     printf 'mesa9x revision: %s\n' "$(git -C "$MESA9X" rev-parse HEAD)"
@@ -82,6 +83,6 @@ echo "==> Staged Gallium Nine x86 D3D9: $OUT"
     sha256sum "$ROOT/patches/mesa9x/nvx-nine-build.mk"
     sha256sum "$ROOT"/patches/mesa9x/project/nine/*.c
     sha256sum "$OUT"
-} > "$ROOT/dist_full/nine-build-manifest.txt"
+} > "$ROOT/vm/build_manifests/nine-build-manifest.txt"
 sha256sum "$OUT"
 printf '%s\n' "$EXPORTS" | grep -F 'Direct3DCreate9'

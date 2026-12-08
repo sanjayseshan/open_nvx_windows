@@ -1,11 +1,11 @@
 [submodule "open-gpu-kernel-modules"]
-	path = open-gpu-kernel-modules
+	path = submodules/open-gpu-kernel-modules
 	url = https://github.com/NVIDIA/open-gpu-kernel-modules.git
 [submodule "mesa"]
-	path = mesa
+	path = submodules/x64/mesa
 	url = https://gitlab.freedesktop.org/mesa/mesa.git
 [submodule "wine"]
-	path = wine
+	path = submodules/x64/wine
 	url = https://github.com/wine-mirror/wine.git
 [submodule "submodules/mesa9x"]
 	path = submodules/mesa9x

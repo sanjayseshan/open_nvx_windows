@@ -826,6 +826,11 @@ BOOLEAN nvx_openrm_release_evo_channels(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_openrm_submit_evo(PNVX_DEVICE_EXTENSION owner, NvU32 channelIndex,
     const NvU32 *packet, NvU32 dwordCount);
 #endif
+#if defined(NVX_OPENRM_HOSTED) && !defined(NVX_OPENRM_FULL_RM)
+/* The hosted GSP harness stubs RM diagnostics used only on fence timeout. */
+BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
+    ULONG command, PVOID parameters, ULONG parametersSize);
+#endif
 
 /* GSP Firmware Blobs */
 #ifdef __VXDKERNEL__

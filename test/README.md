@@ -1,10 +1,10 @@
-# Test Infrastructure
+# Tests and Test Infrastructure
 
-This directory contains the automated test suites, host unit tests, and virtualized runner scripts for testing the NVIDIA XDDM and VxD display drivers.
+This directory contains test cases and test infrastructure for the NVIDIA XDDM and VxD display drivers. Reusable source build scripts live in `build/`; machine-specific VM launchers, guest automation, and local 3DMark helpers live under ignored `vm/`.
 
-## Test Suites & Scripts
+## Host Checks and VM Integration
 
-### 1. `run_all_tests.sh`
+### Test infrastructure
 Executes all host unit tests and builds both 64-bit and 32-bit drivers in one step:
 - Driver host unit tests (`src_driver/tests/`): MMU, display timing, sequencer, RPC, firmware, GSP mock, VBE, OpenRM HAL shim, VBIOS BIT/Falcon parser.
 - Miniport build: `nvxmp.sys` (64-bit).
@@ -12,20 +12,20 @@ Executes all host unit tests and builds both 64-bit and 32-bit drivers in one st
 - VxD driver build: `nvx.vxd` (32-bit).
 
 ```bash
-./test/run_all_tests.sh
+./vm/run_all_tests.sh
 ```
 
-### 2. `test_full_driver.sh`
+### VM integration checks
 Performs end-to-end integration testing:
 - Runs host unit tests and compiles production driver binaries.
 - With `NVX_BUILD_MESA_ICD=1`, builds both x64 and x86 Mesa WGL ICDs and
   places the x86 ICD in XP x64 `SysWOW64` for WOW64 applications. The XP x64
   display driver remains the native x64 driver.
-- Synchronizes drivers to the offline `winxp_x64.qcow2` disk image without root permissions.
+- Synchronizes drivers to the offline local XP disk image under `vm/disks/` without root permissions.
 - Launches the VM session and parses hardware verification logs.
 
 ```bash
-./test/test_full_driver.sh
+./vm/test_full_driver.sh
 ```
 
 Building the Mesa ICDs requires both x86 and x64 MinGW C/C++ cross compilers.
@@ -40,7 +40,7 @@ the guest log. Run the command without `NVX_RAPID_3D=1` to run the cube tests:
 
 ```bash
 NVX_RAPID_3D=1 NVX_AUTO_RETRY=1 NVX_GR_CHANNEL_PROBE=1 \
-NVX_GR_PROMOTE_PROBE=1 NVX_GR_SUBMISSION_PROBE=1 ./test/test_full_driver.sh
+NVX_GR_PROMOTE_PROBE=1 NVX_GR_SUBMISSION_PROBE=1 ./vm/test_full_driver.sh
 ```
 
 The guest test reports Kayfabe-inspired workload gates independently:
@@ -49,7 +49,7 @@ validation, rejection of malformed packets, native submission/fence/readback
 at both 64x16 and 632x453 extents, a four-color translated-clear matrix, and
 four native full-size color cases sampled at the origin, center, and far corner.
 Require `[NVX_3D_RAPID_RESULT] PASS`; for more detail,
-inspect the `[NVX_3D_STAGE]` lines in the generated `test_logs` file. These
+inspect the `[NVX_3D_STAGE]` lines in the generated `vm/test_logs` file. These
 tests exercise the existing NVX boundary and fixed C797 clear profile; they do
 not test a native Gallium Nouveau screen or arbitrary NVC0 batches.
 
@@ -66,21 +66,21 @@ separate artifact. A zero exit code alone does not prove the game tests ran;
 confirm the log contains actual test progress and GPU submissions.
 
 ```sh
-NVX_RUN_3DMARK=1 NVX_AUTO_RETRY=1 NVX_BUILD_MESA_ICD=1 ./test/test_full_driver.sh
+NVX_RUN_3DMARK=1 NVX_AUTO_RETRY=1 NVX_BUILD_MESA_ICD=1 ./vm/test_full_driver.sh
 ```
 
 ### 3. `run_vfio_xp_autoretry.sh`
 Monitors and auto-retries Windows XP x64 VM bringup with VFIO passthrough until guest driver activity appears in the serial log. It launches `run_vfio_vm.sh` for every attempt, so it uses the same Logitech evdev input devices, passthrough devices, and QEMU settings as a direct run. Set `NVX_GPU_BDF` and optionally `NVX_GPU_AUDIO_BDF` to select the passed-through card; both default to `0000:01:00.0/.1`. Set `MAX_RETRIES` and `BOOT_TIMEOUT` to adjust retry behavior. When run through `test_full_driver.sh`, set `NVX_AUTO_RETRY=1` to enable this path.
 
 ```bash
-./test/run_vfio_xp_autoretry.sh
+./vm/run_vfio_xp_autoretry.sh
 ```
 
 ### 4. `run_vfio_win98_autoretry.sh`
 Monitors and auto-retries Windows 98 SE VM bringup with RTX 3070 VFIO passthrough until Ring 0 VxD and DIB engine initialization is confirmed via the serial log.
 
 ```bash
-./test/run_vfio_win98_autoretry.sh
+./vm/run_vfio_win98_autoretry.sh
 ```
 
 For a one-shot 3DMark03 launch with the runner acting as a Win32 debugger,
@@ -88,8 +88,8 @@ install the test runner while the image is offline:
 
 ```sh
 NVX_WIN98_3DMARK03_ONCE=1 NVX_WIN98_DEBUG_3DMARK03=1 \
-  ./test/install_win98_graphics_tests.sh
-NVX_AUTO_RETRY=1 ./test/run_vfio_win98_autoretry.sh
+  ./vm/install_win98_graphics_tests.sh
+NVX_AUTO_RETRY=1 ./vm/run_vfio_win98_autoretry.sh
 ```
 
 The debug runner uses Win98's debug-event APIs and writes exception code,
@@ -102,9 +102,9 @@ not require a DOS prompt or a debugger installed in the guest.
 Python script for resetting an isolated VFIO GPU hierarchy. It uses the same `NVX_GPU_BDF` and `NVX_GPU_AUDIO_BDF` selectors as the VM launchers; set `NVX_GPU_EXPECTED_ID=` to disable the default RTX 3070 device-ID check when selecting another NVIDIA GPU.
 
 ```bash
-sudo ./test/reset_test_gpu.sh
+sudo ./vm/reset_test_gpu.sh
 # Or read-only verification:
-./test/reset_test_gpu.sh --check
+./vm/reset_test_gpu.sh --check
 ```
 
 ### 6. VM Launchers (VFIO Passthrough)
@@ -113,9 +113,9 @@ sudo ./test/reset_test_gpu.sh
 - `run_vfio_vm_win98.sh`: Launches Windows 98 SE with a selected VFIO GPU.
 
 ### 7. Disk Image Updaters
-- `update_disk_driver_user.sh`: Rootless disk updater for `winxp_x64.qcow2` using `guestmount`.
-- `update_disk_driver.sh`: Root disk updater for `winxp_x64.qcow2` using NBD.
-- `update_win98_driver.sh`: Deploys VxD, display drivers, and INI configuration to `win98_small.img` using `guestfish`.
+- `vm/update_disk_driver_user.sh`: Rootless disk updater for `vm/disks/winxp_x64_new.qcow2` using `guestmount`.
+- `vm/update_disk_driver.sh`: Root disk updater for the XP x64 image using NBD.
+- `vm/update_win98_driver.sh`: Deploys VxD, display drivers, and INI configuration to `vm/disks/win98_small.img` using `guestfish`.
 - `update_xp_driver.sh`: Copies built XP drivers to a mounted Windows XP partition.
 
 ### 8. Host GPU / VFIO Management

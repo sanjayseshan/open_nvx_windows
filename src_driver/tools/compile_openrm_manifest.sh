@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT=${NVX_OPENRM_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
-OPEN_GPU="$ROOT/open-gpu-kernel-modules"
+OPEN_GPU="$ROOT/submodules/open-gpu-kernel-modules"
 OUT=${NVX_OPENRM_OUTPUT_DIR:-$(mktemp -d /tmp/nvx-openrm-manifest.XXXXXX)}
 mkdir -p "$OUT"
 if [[ "${NVX_OPENRM_KEEP_OUTPUT:-0}" == 1 ]]; then

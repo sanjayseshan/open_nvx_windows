@@ -5,14 +5,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WINE9X="$ROOT/submodules/wine9x"
 OUT="$ROOT/dist_win98/legacy"
 
-"$ROOT/test/build_win98_nine.sh"
-"$ROOT/test/build_win98_graphics_tests.sh"
+"$ROOT/build/build_win98_nine.sh"
+"$ROOT/build/build_win98_graphics_tests.sh"
 make -C "$WINE9X" -j"${JOBS:-4}"
 mkdir -p "$OUT"
 cp "$WINE9X/ddraw_98.dll" "$OUT/ddraw.dll"
 cp "$WINE9X/winedd.dll" "$WINE9X/wined3d.dll" "$OUT/"
-cp "$ROOT/test/win98/legacy_ddraw.exe" "$OUT/"
-cp "$ROOT/test/win98/nine_d3d9.exe" "$OUT/"
+cp "$ROOT/vm/test_outputs/win98/legacy_ddraw.exe" "$OUT/"
+cp "$ROOT/vm/test_outputs/win98/nine_d3d9.exe" "$OUT/"
 
 for file in "$OUT"/*.dll "$OUT"/*.exe; do
     file "$file" | grep -q 'PE32 executable.*Intel 80386' || {

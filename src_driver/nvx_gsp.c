@@ -392,7 +392,7 @@ __asm__(".section .rdata,\"dr\"\n"
         ".balign 256\n"
         ".globl NvxAmpereHeadSurfacePrograms\n"
         "NvxAmpereHeadSurfacePrograms:\n"
-        ".incbin \"../open-gpu-kernel-modules/src/nvidia-modeset/src/shaders/g_ampere_shaders\", 0, 1408\n"
+        ".incbin \"../submodules/open-gpu-kernel-modules/src/nvidia-modeset/src/shaders/g_ampere_shaders\", 0, 1408\n"
         ".text\n");
 extern const UCHAR NvxAmpereHeadSurfacePrograms[1408];
 

@@ -6,7 +6,7 @@ cross-builds for XP x64.
 
 ABI 16 carries the PCI bus/slot and uses kernel-issued client sessions with
 separate allocation and submit retry keys. The runtime test
-`../test_logs/v3.0.0.5-20261111-191355.log` confirms the XP x64 package, direct
+`../vm/test_logs/v3.0.0.5-20261111-191355.log` confirms the XP x64 package, direct
 NVX 3D path, Nouveau+softpipe ICD, and RTX 3070 boot all pass, while OpenGL
 remains softpipe. `DRM_NOUVEAU_CHANNEL_ALLOC` is still the first unsupported
 operation. The session work is BO ownership/lifecycle groundwork; it does not
@@ -53,7 +53,7 @@ GDI32, KERNEL32, msvcrt, and USER32, and the PE subsystem is 5.2. This was fresh
 The Nouveau-enabled build configured Mesa 27.0.0-devel and compiled the NVC0
 compiler, Gallium, softpipe, and most legacy winsys sources. It failed when
 `src/gallium/winsys/nouveau/drm/nouveau.c` included `<xf86drm.h>`. Full output is
-in `../test_logs/mesa-nouveau-xp64-20261111.log`. The command line's final
+in `../vm/test_logs/mesa-nouveau-xp64-20261111.log`. The command line's final
 `_WIN32_WINNT` and `WINVER` definitions are both `0x0502`. No Nouveau ICD was
 produced. The XP build script reversed external patches on failure, and the
 Mesa submodule is clean.
@@ -106,7 +106,7 @@ missing access coverage, header/immediate relocation targets, duplicate
 relocation words, missing/wrong BO IDs, invalid ranges/access, reserved fields,
 and overflow. `make -C src_driver check` passed with x86/x64 MinGW builds. The
 XP miniport/display package pair built, and the ABI 13 hardware run
-`../test_logs/v3.0.0.2-20261111-174031.log` reports
+`../vm/test_logs/v3.0.0.2-20261111-174031.log` reports
 `[NVX_3D_STAGE] batch-preflight PASS dwords=28 relocations=2`, plus passing NVX
 3D and 2D probes. The same run reports software OpenGL, one firmware assertion
 at startup, and no MMU fault. The separate Nouveau+softpipe XP x64 Mesa build
@@ -123,7 +123,7 @@ implemented.
 ## Current NVC0 integration audit (November 11, 2026)
 
 The latest hardware boundary run
-`../test_logs/v3.0.0.2-20261111-165221.log` loads the XP ICD, confirms GA104
+`../vm/test_logs/v3.0.0.2-20261111-165221.log` loads the XP ICD, confirms GA104
 through the HDC, and reaches `DRM_NOUVEAU_CHANNEL_ALLOC` (`0x02`). The XP shim
 records this as its first unsupported DRM operation and returns `ENOSYS`;
 OpenGL remains softpipe. The exact request contains framebuffer and TT
@@ -231,7 +231,7 @@ Prioritize integrating Mesa Nouveau NVC0 as the long-term OpenGL path. The activ
 
 `../patches/mesa9x/project/nvx_winsys.[ch]` and `nvx_winsys_win32.[ch]` centralize XP Escape calls for caps, opaque buffer allocation/free, bounded uploads/downloads, and fence waits. New `nvx_nouveau_bo.[ch]` wraps that transport with BO references, last-use fence waits, a CPU shadow map, download-on-map, and upload-on-write-unmap. `../test/nvx_winsys_test.c` exercises transfer chunking and BO mapping/lifetime with mocked transport; the mock supports multiple simultaneous BOs with independent storage and checks content isolation, unique handles/GPU VAs, and independent fence-before-free ordering. `make -C src_driver check` passes under ASan/UBSan, and the BO source compiles with x86 and x64 MinGW. This is a BO adapter primitive only: it is not yet wired into Mesa's `nouveau.c`, and there is still no Nouveau device/context/object integration, BO placement/import/export, relocatable pushbuffer, or generic NVC0 submission.
 
-The latest hardware log `../test_logs/v3.0.0.2-20261111-114618.log` confirms the active renderer is still the bridge path: 106 callbacks/batches and 104 validated clears are logged; the no-depth cube matched its reference (`reference_diff=0`), while the depth-enabled cube differed by 11876 pixels. ABI 12 reported `PCI=2488`, `chipset=0x170`, `VRAM-aperture=67108864`, and `GART=0`. WGL's HDC-backed Nouveau device adapter reported `ready=1`, proving the HDC-to-NVX discovery call works in the guest. All 100 WGL frames completed. The separate NVC0 clear and 3D probes passed; firmware assertions remained at the startup count of one. This is not evidence that Nouveau is rendering OpenGL: WGL still uses softpipe and its diagnostic bridge.
+The latest hardware log `../vm/test_logs/v3.0.0.2-20261111-114618.log` confirms the active renderer is still the bridge path: 106 callbacks/batches and 104 validated clears are logged; the no-depth cube matched its reference (`reference_diff=0`), while the depth-enabled cube differed by 11876 pixels. ABI 12 reported `PCI=2488`, `chipset=0x170`, `VRAM-aperture=67108864`, and `GART=0`. WGL's HDC-backed Nouveau device adapter reported `ready=1`, proving the HDC-to-NVX discovery call works in the guest. All 100 WGL frames completed. The separate NVC0 clear and 3D probes passed; firmware assertions remained at the startup count of one. This is not evidence that Nouveau is rendering OpenGL: WGL still uses softpipe and its diagnostic bridge.
 
 ### ABI 12 hardware identity and adapter integration
 
@@ -297,7 +297,7 @@ each returned fence, and reads back all 1024 pixels.
 Evidence: `make -C src_driver check` passed including malformed-packet host
 tests and x86/x64 ABI compilation; `make -C src_driver full` and
 `make -C src_disp all` built the XP packages. The independent probe in
-`../test_logs/v3.0.0.2-20261111-101720.log` reports
+`../vm/test_logs/v3.0.0.2-20261111-101720.log` reports
 `[NVX_NVC0_CLEAR_RESULT] PASS`, exact 1024/1024 pixel match to `0xFF8040FF`,
 fence 871. In the same run the opt-in Mesa bridge status recorded 104 successful
 NVC0 clears across 106 GPU batches; the 632x453 no-depth reference comparison
@@ -306,7 +306,7 @@ failed, and general OpenGL remains softpipe plus a limited custom draw bridge.
 
 ## Current pinned source entry points confirmed in the XP build
 
-The XP build conditionally excludes the NVK shared winsys when Vulkan Nouveau is disabled. Gallium NVC0's legacy winsys remains a distinct, required port surface. Its `nouveau.c` contains the device, channel, BO, relocation, and GEM pushbuffer operations; `nouveau_drm_winsys.c` discovers a screen from a DRM file descriptor. WGL's current factory in `mesa/src/gallium/targets/wgl/wgl.c` has no Nouveau branch and only receives the active HDC.
+The XP build conditionally excludes the NVK shared winsys when Vulkan Nouveau is disabled. Gallium NVC0's legacy winsys remains a distinct, required port surface. Its `nouveau.c` contains the device, channel, BO, relocation, and GEM pushbuffer operations; `nouveau_drm_winsys.c` discovers a screen from a DRM file descriptor. WGL's current factory in `submodules/x64/mesa/src/gallium/targets/wgl/wgl.c` has no Nouveau branch and only receives the active HDC.
 
 This pinpoints the integration seam: an HDC-created XP device and a replacement for the legacy Gallium Nouveau DRM winsys, then explicit WGL selection/presentation. Adding POSIX headers or implementing only `drmCommand*` would leave channel ownership, BO mapping/transfer, relocation submission, and presentation unresolved.
 
@@ -322,9 +322,9 @@ The active WGL build also does not yet register or link `driver_nouveau` into `s
 
 ## NVC0 calls that do not have an XP equivalent yet
 
-The relevant source is `../mesa/src/gallium/winsys/nouveau/drm/nouveau.h`,
-`../mesa/src/gallium/winsys/nouveau/drm/nouveau.c`, and
-`../mesa/src/gallium/drivers/nouveau/nouveau_winsys.h`.
+The relevant source is `../submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nouveau.h`,
+`../submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nouveau.c`, and
+`../submodules/x64/mesa/src/gallium/drivers/nouveau/nouveau_winsys.h`.
 
 - `nouveau_device_new` and `nouveau_client_new` discover/own a DRM device and
   client. XP needs a driver-created NVX device tied to the WGL adapter and its
@@ -343,14 +343,14 @@ The relevant source is `../mesa/src/gallium/winsys/nouveau/drm/nouveau.h`,
   current fence is miniport-owned; READBACK is restricted to a fixed test-sized
   surface. It cannot serve as general mapped BO memory.
 
-The include failure at `../mesa/include/drm-uapi/drm.h` (`sys/ioccom.h` is absent
+The include failure at `../submodules/x64/mesa/include/drm-uapi/drm.h` (`sys/ioccom.h` is absent
 in MinGW) is only the first portability error. Supplying that header would
 mask a platform include and still leave all of the missing DRM operations
 above. Do not treat an ioctl-header shim as a winsys port.
 
 ## WGL integration boundary
 
-The pinned WGL screen factory is `../mesa/src/gallium/targets/wgl/wgl.c`.
+The pinned WGL screen factory is `../submodules/x64/mesa/src/gallium/targets/wgl/wgl.c`.
 `wgl_screen_create_by_name` currently knows llvmpipe, D3D12, Zink, and
 softpipe, but has no Nouveau/NVC0 case. When `GALLIUM_DRIVER=nouveau` is set,
 the requested driver therefore cannot produce a screen. The WGL presentation
@@ -361,7 +361,7 @@ an XP WGL context to NVC0 or present its target.
 The required external Mesa delta needs an XP factory taking the active `HDC`
 and an NVX winsys/device, plus a present path that copies or flips the
 GPU-owned target through a validated miniport operation. Package these as a
-patch in `../patches/mesa9x/project/` and apply/reverse it in `../test/build_mesa_xp64.sh`; do
+patch in `../patches/mesa9x/project/` and apply/reverse it in `../build/build_mesa_xp64.sh`; do
 not edit the Mesa submodule in place. The factory must not claim success until
 it can create and destroy a real NVC0 context with resources and fences. The
 presentation path should avoid per-draw CPU readback.
@@ -421,7 +421,7 @@ pretending its enum-based test ABI is a general winsys.
 ### First batch inspection: NVC0 render-target clear
 
 The pinned source's `nvc0_clear_render_target` in
-`../mesa/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c` is a useful first
+`../submodules/x64/mesa/src/gallium/drivers/nouveau/nvc0/nvc0_surface.c` is a useful first
 sample. It pushes a write reference to the target BO, then emits:
 
 1. `CLEAR_COLOR(0)` with four float payload dwords.
@@ -453,7 +453,7 @@ shader/resource address validation.
 
 ## Build evidence and next gate
 
-`../test/build_mesa_xp64.sh` can select `nouveau,softpipe` through
+`../build/build_mesa_xp64.sh` can select `nouveau,softpipe` through
 `NVX_MESA_GALLIUM_DRIVERS`. The direct XP x64 build
 `/tmp/nvx-mesa-nouveau-wgl` configured successfully and compiled Nouveau
 headers/codegen, but stopped at `src/gallium/winsys/nouveau/drm/nouveau.c:7`
@@ -513,7 +513,7 @@ A direct screen factory cannot succeed by wiring only `NvxNouveauDeviceInitHdc()
 
 The current XP caps report a 64 MiB GPUVA aperture and `GartBytes=0`; the current device adapter explicitly rejects nonzero GART and the BO adapter has no placement flags or direct mapped allocation. Those are concrete startup blockers before WGL can select this screen. An XP backend must provide channel/client lifetime, class discovery/object binding, a mapped fence mechanism (or an explicit NVC0 fence-update adaptation), VRAM allocation over the bounded aperture, and validated pushbuffer submit with address relocations. The 512 KiB init pushbuffer includes methods from multiple subchannels; the structural batch parser alone does not authorize it. Do not set a fabricated `gart_size` or claim the current shadow map is a GPU-visible mapping.
 
-Pinned source references: `mesa/src/gallium/drivers/nouveau/nouveau_screen.c` (`nouveau_screen_init`, lines around 299-430), `mesa/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c` (`nvc0_screen_create`, lines around 770-1100), and `mesa/src/gallium/winsys/nouveau/drm/nouveau.c` (device/object/BO/pushbuffer backend). This inventory supersedes the shorter bootstrap summary above; the source files remain unmodified in the Mesa submodule.
+Pinned source references: `submodules/x64/mesa/src/gallium/drivers/nouveau/nouveau_screen.c` (`nouveau_screen_init`, lines around 299-430), `submodules/x64/mesa/src/gallium/drivers/nouveau/nvc0/nvc0_screen.c` (`nvc0_screen_create`, lines around 770-1100), and `submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nouveau.c` (device/object/BO/pushbuffer backend). This inventory supersedes the shorter bootstrap summary above; the source files remain unmodified in the Mesa submodule.
 
 ## User-side NVC0 batch preflight adapter (November 11, 2026)
 
@@ -521,4 +521,4 @@ Added `nvx_nouveau_pushbuf.[ch]` outside the Mesa submodule. It stages bounded N
 
 `test/nvx_winsys_test.c` now drives this adapter through a mock XP transport under ASan/UBSan; the positive stream and malformed packet rejection pass. x86/x64 MinGW compiles pass. `make -C src_driver check` passed. The external `0001` Mesa build patch links the adapter into the XP WGL ICD; Meson rebuilt all 622 targets and the XP import/subsystem audit passed, with the Mesa submodule clean.
 
-The real-hardware run `../test_logs/v3.0.0.2-20261111-124944.log` used the HDC-backed adapter to serialize two relocations for the live target allocation and pass miniport preflight. It then rejected wrong ABI, foreign token, and out-of-range relocation cases; the separate trusted C797 clear/fence/readback matched all 1024 pixels (`0xFF8040FF`, fence 2). GR triangle and semaphore probes passed. This run proves the XP transport and batch preflight path end to end. It does not prove that NVC0/Gallium generated this batch or that arbitrary methods can be executed. Remaining blockers are method/subchannel allowlisting, per-address-method relocation rules, a Nouveau-owned channel/object contract, safe kernel batch submission, mapped fence/resource integration, and WGL selection/presentation of an NVC0 screen.
+The real-hardware run `../vm/test_logs/v3.0.0.2-20261111-124944.log` used the HDC-backed adapter to serialize two relocations for the live target allocation and pass miniport preflight. It then rejected wrong ABI, foreign token, and out-of-range relocation cases; the separate trusted C797 clear/fence/readback matched all 1024 pixels (`0xFF8040FF`, fence 2). GR triangle and semaphore probes passed. This run proves the XP transport and batch preflight path end to end. It does not prove that NVC0/Gallium generated this batch or that arbitrary methods can be executed. Remaining blockers are method/subchannel allowlisting, per-address-method relocation rules, a Nouveau-owned channel/object contract, safe kernel batch submission, mapped fence/resource integration, and WGL selection/presentation of an NVC0 screen.

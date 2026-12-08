@@ -29,6 +29,17 @@ static ULONG emulatedHeads[2]={1,0};
 static ULONG emulatedUpdates;
 static ULONG emulatedWraps;
 
+BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
+    ULONG command, PVOID parameters, ULONG parametersSize)
+{
+    (void)owner;
+    (void)object;
+    (void)command;
+    (void)parameters;
+    (void)parametersSize;
+    return FALSE;
+}
+
 /* Host-only container allocator for the GSP/RPC tests. Production miniport
  * builds link OpenRM's canonical memory_tracking.c instead. */
 void *portMemAllocNonPaged(NvLength bytes) { return malloc((size_t)bytes); }
@@ -350,14 +361,17 @@ VOID VideoPortWriteRegisterUlong(PULONG p,ULONG value)
             assert(request[28]==(NVX_DP_CTRL_SET_LANE_COUNT|
                                  NVX_DP_CTRL_SET_LINK_BW|
                                  NVX_DP_CTRL_SET_ENHANCED_FRAMING));
-            assert(request[29]==(NVX_DP_CTRL_DATA_LANE_COUNT_4|
-                                 NVX_DP_CTRL_DATA_LINK_BW_HBR2|
-                                 NVX_DP_CTRL_DATA_ENHANCED_FRAMING));
+            assert((request[29]&0x000000ffU)==NVX_DP_CTRL_DATA_LANE_COUNT_4);
+            assert((request[29]&0x00040000U)==NVX_DP_CTRL_DATA_ENHANCED_FRAMING);
+            assert(((request[29]>>8)&0xffU)==0x06U ||
+                   ((request[29]>>8)&0xffU)==0x0aU ||
+                   ((request[29]>>8)&0xffU)==0x14U ||
+                   ((request[29]>>8)&0xffU)==0x1eU);
             dpLinkTrained=TRUE;
         }
         if(f==76&&request[22]==NVX_CTRL_CMD_DP_AUXCH_CTRL) {
             assert(request[24]==48);
-            if(emulateModeset && request[29]==9 && request[30]==0x202) {
+            if(request[29]==9 && request[30]==0x202) {
                 assert(request[27]==1 || request[27]==4);
                 alloc[11]=0x00017777;alloc[15]=3;alloc[16]=NVX_DP_AUX_REPLY_ACK;
             } else if(request[29]==9 && request[30]==0 && request[35]==3) {

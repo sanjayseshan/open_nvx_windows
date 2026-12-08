@@ -1,8 +1,6 @@
 Current status (2026-12-07)
-- RTX 3070 / NV174, Windows XP x64; latest serial log: `test_logs/xp_v2_20261207-170608.log` (`vm_serial.log`).
-- User confirmed a visible 3DMark05 game scene and a completed score of 21,919 after the combined synchronization and presentation fixes. This confirms a successful run on this setup, not broad hardware support or that every frame was visually inspected.
-- Private OpenRM GR channels, per-channel fence completion, and presentation-copy retirement fixes are installed. x64/x86 miniport builds and offline guest install passed. WGL gears remain visible and animated; the 3DMark scene was visible in the latest retest.
-- Separate native NVC0 clear probe still fails its fence/readback check; the full startup suite is not passing. Do not infer benchmark rendering from score or GPU submission alone.
-- Prior 3DMark runs showed black output and one run reached 8192 buffer-table slots. The latest inspected run had no allocation-pressure messages. The combined fixes resolved visible scene output in this RTX 3070 run, but do not isolate which repair was decisive.
-- Next: investigate the native clear fence/readback failure and retain physical-output confirmation when validating other devices. Runner is configured to keep the current VM alive.
-- Previously confirmed: cursor visible on both displays; partial foreground-window overlap over OpenGL works. Preserve boot.ini and use ACPI shutdown before any offline guest disk update.
+- RTX 3070 / NV174, Windows XP x64. Latest serial log: `vm/test_logs/cursor-retest-20261207.log` (`vm_serial.log`). The VM is running with the desktop visible.
+- The user confirmed the 3DMark05 game scene renders and scores 21,919 in `vm/test_logs/xp_v2_20261207-170608.log`.
+- Fixed the intermittent artifact cursor at the secondary display's top-left. Negative-X cursor shape updates are now stored while hidden on that head; visibility returns when the pointer moves onto the head. The x64/x86 miniports and display DDIs were installed to the guest, and the user confirmed the artifact is gone when moving between displays (`vm/test_logs/cursor-retest-20261207.log`).
+- `make -C src_driver check`, x64/x86 OpenRM links, XP x86 display import check, and the offline guest install passed. The latest cursor retest booted both displays successfully.
+- Remaining known issue: the separate native NVC0 clear probe still fails its fence/readback check. The automated full startup suite remains inconclusive on renderer classification; do not infer broad hardware support from this RTX 3070 run.

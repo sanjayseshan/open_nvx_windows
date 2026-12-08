@@ -8,7 +8,7 @@ import tempfile
 
 
 SHADER = Path(__file__).resolve().parents[1] / (
-    "open-gpu-kernel-modules/src/nvidia-modeset/src/shaders/"
+    "submodules/open-gpu-kernel-modules/src/nvidia-modeset/src/shaders/"
     "g_ampere_shaders"
 )
 VS_OFFSET = 0x80

@@ -6,7 +6,7 @@ NVX_WINE_BUILD="${NVX_WINE_BUILD:-/tmp/nvx-wined3d-xp}"
 NVX_WINE_JOBS="${JOBS:-8}"
 NVX_D3D9_CAPS_DIAGNOSTICS="${NVX_D3D9_CAPS_DIAGNOSTICS:-0}"
 NVX_WINE_ARCHES="${NVX_WINE_ARCHES:-x64}"
-if [ "$(git -C "$NVX_ROOT/wine" rev-parse HEAD)" != "$NVX_WINE_COMMIT" ]; then
+if [ "$(git -C "$NVX_ROOT/submodules/x64/wine" rev-parse HEAD)" != "$NVX_WINE_COMMIT" ]; then
     echo "Expected Wine 1.7.55 at $NVX_WINE_COMMIT" >&2
     exit 1
 fi
@@ -16,7 +16,7 @@ mkdir -p "$NVX_WINE_BUILD/host-tools"
 # leave edits that make the next invocation non-reproducible.
 rm -rf "$NVX_WINE_BUILD/source"
 mkdir -p "$NVX_WINE_BUILD/source"
-git -C "$NVX_ROOT/wine" archive "$NVX_WINE_COMMIT" | tar -xf - -C "$NVX_WINE_BUILD/source"
+git -C "$NVX_ROOT/submodules/x64/wine" archive "$NVX_WINE_COMMIT" | tar -xf - -C "$NVX_WINE_BUILD/source"
 git -C "$NVX_WINE_BUILD/source" apply --recount "$NVX_ROOT/patches/wine9x/project/0001-native-wgl-pixel-format-query.patch"
 git -C "$NVX_WINE_BUILD/source" apply --recount "$NVX_ROOT/patches/wine9x/project/0002-log-3dmark-d3d9-caps.patch"
 # The pinned Wine 1.7.55 source has no D3DKMTCreateDCFromMemory call. The
@@ -59,12 +59,12 @@ for nvx_arch in $NVX_WINE_ARCHES; do
             CFLAGS="$nvx_opt_flags $NVX_WINE_DIAG_CFLAGS"
         make -j"$NVX_WINE_JOBS" dlls/wined3d dlls/d3d9 dlls/d3d8 dlls/ddraw
     )
-    mkdir -p "$NVX_ROOT/test/wined3d_xp/$nvx_arch"
+    mkdir -p "$NVX_ROOT/vm/wined3d_xp/$nvx_arch"
     for nvx_dll in wined3d d3d9 d3d8 ddraw; do
         cp "$NVX_WINE_BUILD/$nvx_arch/dlls/$nvx_dll/$nvx_dll.dll" \
-            "$NVX_ROOT/test/wined3d_xp/$nvx_arch/$nvx_dll.dll"
+            "$NVX_ROOT/vm/wined3d_xp/$nvx_arch/$nvx_dll.dll"
     done
     cp "$NVX_WINE_BUILD/$nvx_arch/libs/wine/libwine.dll" \
-        "$NVX_ROOT/test/wined3d_xp/$nvx_arch/libwine.dll"
-    sha256sum "$NVX_ROOT/test/wined3d_xp/$nvx_arch/"{wined3d,d3d9,d3d8,ddraw,libwine}.dll
+        "$NVX_ROOT/vm/wined3d_xp/$nvx_arch/libwine.dll"
+    sha256sum "$NVX_ROOT/vm/wined3d_xp/$nvx_arch/"{wined3d,d3d9,d3d8,ddraw,libwine}.dll
 done

@@ -8,7 +8,7 @@ SRC="$WORK/source"
 NVX_WINE9X_TARGET="${NVX_WINE9X_TARGET:-xp}"
 case "$NVX_WINE9X_TARGET" in
     xp)
-        OUT="$ROOT/test/wined3d_xp/x86"
+        OUT="$ROOT/vm/wined3d_xp/x86"
         SWITCHER_SUFFIX=xp
         ;;
     win98)

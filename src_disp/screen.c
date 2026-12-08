@@ -890,19 +890,28 @@ DrvSetPointerShape(
             if (ok) {
                 ioctlBuf->Width = w;
                 ioctlBuf->Height = h;
-                ioctlBuf->Visible = 1U;
+                /* The secondary PDEV uses negative X when the pointer is
+                 * owned by another display. Upload its new shape without
+                 * showing it there; DrvMovePointer restores visibility when
+                 * the pointer returns to this PDEV. */
+                ioctlBuf->Visible = x < 0 ? 0U : 1U;
                 if (EngDeviceIoControl(ppdev->hDriver, 0x00230880UL,
                                        ioctlBuf, 16U + w * h * 4U, NULL, 0, &bytes) == 0) {
                     ppdev->CursorHotX = (ULONG)(xHot > 0 ? xHot : 0);
                     ppdev->CursorHotY = (ULONG)(yHot > 0 ? yHot : 0);
                     ppdev->HwCursorActive = TRUE;
-                    ppdev->HwCursorVisible = TRUE;
-                    { LONG pos[2] = { x - (LONG)ppdev->CursorHotX,
-                                      y - (LONG)ppdev->CursorHotY };
-                      ULONG moveStatus = EngDeviceIoControl(ppdev->hDriver,
-                          0x00230884UL, pos, sizeof(pos), NULL, 0, &bytes);
-                      NvxCursorLog(0x121, (w << 16) | h, moveStatus,
-                          ((ULONG)ppdev->CursorHotX << 16) | ppdev->CursorHotY); }
+                    ppdev->HwCursorVisible = ioctlBuf->Visible != 0;
+                    if (ioctlBuf->Visible) {
+                        { LONG pos[2] = { x - (LONG)ppdev->CursorHotX,
+                                          y - (LONG)ppdev->CursorHotY };
+                          ULONG moveStatus = EngDeviceIoControl(ppdev->hDriver,
+                              0x00230884UL, pos, sizeof(pos), NULL, 0, &bytes);
+                          NvxCursorLog(0x121, (w << 16) | h, moveStatus,
+                              ((ULONG)ppdev->CursorHotX << 16) | ppdev->CursorHotY); }
+                    } else {
+                        NvxCursorLog(0x121, (w << 16) | h, 1,
+                            ((ULONG)ppdev->CursorHotX << 16) | ppdev->CursorHotY);
+                    }
                     EngFreeMem(ioctlBuf);
                     return SPS_ACCEPT_NOEXCLUDE;
                 }

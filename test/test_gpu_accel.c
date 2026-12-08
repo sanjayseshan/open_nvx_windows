@@ -2967,7 +2967,7 @@ static void TestSelectedZetaFullSurface(HDC hdc)
          0.0f, 0.6f,0.5f,1.0f, 0.5f,1.0f,0.0f,1.0f
     };
     /* Captured from the first WGL batch that stalled at GPGet 0x73 in
-       test_logs/v3.0.0.1-20261110-230727.log. */
+       vm/test_logs/v3.0.0.1-20261110-230727.log. */
     static const uint32_t stalledBatchBits[48]={
         0x3e32f9c0U,0xbe79b254U,0x3f4f1902U,0x3f800000U,
         0x3f4f1902U,0x3f800000U,0x00000000U,0x3f800000U,

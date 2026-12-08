@@ -9,7 +9,7 @@ standard GDI monochrome expansion, removing the icon color replay workaround,
 and rebuilding Explorer's `ShellIconCache`. True-color GDI capabilities now
 report unlimited colors and pens, matching the DIB Engine path. The deployment
 script removes the disposable shell icon cache so Windows rebuilds it with the
-new driver. The confirming run is `test_logs/win98-20261126-121305.log`:
+new driver. The confirming run is `../vm/test_logs/win98-20261126-121305.log`:
 2560×1440×32, `[2D_RESULT] PASS`, and one-shot 2D test PASS. This verifies
 icons and the 2D test; it does not establish new Direct3D results.
 
@@ -29,7 +29,7 @@ The VxD DIOC handler forwards the shared `IOCTL_NVX_*` ABI through `NvxShimDispa
 
 `DibEngine=0` is required for the accelerated GDI path: with DIBENG enabled, Windows draws directly into its DIB shadow and bypasses this driver's `BitBlt`. The driver keeps its shadow coherent, then submits eligible 32bpp screen solid fills to the GPU. Other drawing operations use CPU fallback. The x86 Mesa/Nouveau ICD and Gallium Nine D3D9 path connect through Win98 DIOC winsys shims to the VxD's shared miniport ABI. These paths have passed bounded OpenGL and Nine smoke tests, but the current 3DMark03 scene is corrupted/black and the GART backing allocator reports failures under load; general application support is not established.
 
-The QEMU input setup reads the host Logitech evdev mouse and forwards its events through the emulated PS/2 mouse. `test/update_win98_driver.sh` removes every `mouse*=` key and mouse/HID `device=` or `minivdd=` directive from `SYSTEM.INI`, then writes exactly `[boot] mouse.drv=mouse.drv` and `[386Enh] mouse=*vmouse`. PS/2 PnP registry records remain in `nvx_reg.reg`; they are not additional SYSTEM.INI mouse entries. QMP reports the active QEMU PS/2 mouse, but actual cursor movement still needs visual confirmation.
+The QEMU input setup reads the host Logitech evdev mouse and forwards its events through the emulated PS/2 mouse. `vm/update_win98_driver.sh` removes every `mouse*=` key and mouse/HID `device=` or `minivdd=` directive from `SYSTEM.INI`, then writes exactly `[boot] mouse.drv=mouse.drv` and `[386Enh] mouse=*vmouse`. PS/2 PnP registry records remain in `nvx_reg.reg`; they are not additional SYSTEM.INI mouse entries. QMP reports the active QEMU PS/2 mouse, but actual cursor movement still needs visual confirmation.
 
 ## Current architecture
 

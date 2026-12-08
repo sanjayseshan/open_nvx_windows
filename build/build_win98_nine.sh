@@ -7,9 +7,9 @@ WINE9X="$ROOT/submodules/wine9x"
 OUT="$ROOT/dist_win98/nine"
 
 echo "==> Build Mesa Gallium Nine frontend (x86)"
-"$ROOT/build_d3d9_nine.sh"
+"$ROOT/build/build_d3d9_nine.sh"
 echo "==> Build Wine9x Win98 switcher/runtime in a disposable source tree"
-NVX_WINE9X_TARGET=win98 "$ROOT/test/build_wine9x_xp.sh"
+NVX_WINE9X_TARGET=win98 "$ROOT/build/build_wine9x_xp.sh"
 
 mkdir -p "$OUT"
 cp "$ROOT/dist_full/x86/mesa99.dll" "$OUT/mesa99.dll"

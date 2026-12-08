@@ -1171,7 +1171,8 @@ BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
         return FALSE;
 
     nvx_nvkms_lock_enter();
-    if (visible && !g_NvxCursorSurfaceHandle) {
+    if ((visible || (argbPixels && width && height)) &&
+        !g_NvxCursorSurfaceHandle) {
         BOOLEAN allocOk = TRUE;
         BOOLEAN regOk = FALSE;
         if (!g_NvxCursorRmMemory) {
@@ -1214,7 +1215,7 @@ BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
 
     /* A zero-size request only restores visibility. Preserve the previously
      * uploaded pixels when Windows moves the pointer back onto this PDEV. */
-    if (visible && g_NvxCursorCpuPtr && argbPixels && width && height) {
+    if (g_NvxCursorCpuPtr && argbPixels && width && height) {
         NvU32 *dst = (NvU32 *)g_NvxCursorCpuPtr;
         NvU32 copyW = width > 64U ? 64U : (NvU32)width;
         NvU32 copyH = height > 64U ? 64U : (NvU32)height;
@@ -1224,7 +1225,8 @@ BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
         }
     }
 
-    if (visible && !g_NvxCursorSurfaceHandle) {
+    if ((visible || (argbPixels && width && height)) &&
+        !g_NvxCursorSurfaceHandle) {
         nvx_nvkms_lock_leave();
         return FALSE;
     }

@@ -1261,7 +1261,6 @@ BOOLEAN NvxGspTrainDpLink(PVOID HwDeviceExtension, ULONG displayId,
 {
     PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     NVX_DP_CTRL_PARAMS train={0};
-    ULONG link[4]={0};
     ULONG currentLanes=0,currentRate=0,head;
     BOOLEAN activeHead=FALSE;
     const ULONG *reply;

@@ -10,7 +10,7 @@ NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE ?= 0
 NVX_TRACE_HOTPATH ?= 0
 NVX_CAPTURE_NVC0_BATCHES ?= 0
 NVX_NVC0_PERF_SAMPLE_INTERVAL ?= 16384
-OPEN_GPU_DIR = ../open-gpu-kernel-modules
+OPEN_GPU_DIR = ../submodules/open-gpu-kernel-modules
 OPENRM_CONTAINERS = $(OPEN_GPU_DIR)/src/nvidia/src/libraries/containers/eheap/eheap_old.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/containers/btree/btree.c
 OPENRM_NVPORT = nvx_openrm_memory.c nvx_openrm_usercopy.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/nvport/core/core.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/nvport/memory/memory_tracking.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/nvport/string/string_generic.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/nvport/cpu/cpu_common.c $(OPEN_GPU_DIR)/src/nvidia/src/libraries/nvport/crypto/crypto_random_xorshift.c
 OPENRM_CONTAINER_HEADERS = $(wildcard openrm_xp/*.h openrm_xp/*/*.h) $(OPEN_GPU_DIR)/src/nvidia/inc/libraries/containers/eheap_old.h $(OPEN_GPU_DIR)/src/nvidia/inc/libraries/containers/btree.h
@@ -156,8 +156,8 @@ nvkms-xp-compile:
 nvkms-rm-shim-compile:
 	$(CC) $(CFLAGS) $(NVX_NVKMS_SHIM_FLAGS) -DNVRM -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_rm.c -o /tmp/nvx_nvkms_rm_x64.o
 	$(CC32) $(CFLAGS32) $(NVX_NVKMS_SHIM_FLAGS) -DNVRM -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_rm.c -o /tmp/nvx_nvkms_rm_x86.o
-	$(CC) $(CFLAGS) -I../open-gpu-kernel-modules/src/common/unix/common/inc -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_os.c -o /tmp/nvx_nvkms_os_x64.o
-	$(CC32) $(CFLAGS32) -I../open-gpu-kernel-modules/src/common/unix/common/inc -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_os.c -o /tmp/nvx_nvkms_os_x86.o
+	$(CC) $(CFLAGS) -I../submodules/open-gpu-kernel-modules/src/common/unix/common/inc -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_os.c -o /tmp/nvx_nvkms_os_x64.o
+	$(CC32) $(CFLAGS32) -I../submodules/open-gpu-kernel-modules/src/common/unix/common/inc -DNVX_OPENRM_FULL_RM=1 -c nvx_nvkms_os.c -o /tmp/nvx_nvkms_os_x86.o
 
 NVX_NVKMS_SHIM_FLAGS = -I$(OPEN_GPU_DIR)/src/nvidia/arch/nvalloc/unix/include -I$(OPEN_GPU_DIR)/src/nvidia/inc/os -I$(OPEN_GPU_DIR)/src/common/shared/inc -I$(OPEN_GPU_DIR)/src/common/shared/msgq/inc -I$(OPEN_GPU_DIR)/src/common/inc -I$(OPEN_GPU_DIR)/src/common/inc/swref -I$(OPEN_GPU_DIR)/src/common/inc/swref/published
 
@@ -177,7 +177,8 @@ package-full: EXPERIMENTAL_GSP=1
 package-full: all
 	[ ! -f ../dist/nvxdisp.dll ] || cp ../dist/nvxdisp.dll ../dist_full/nvxdisp.dll
 	cp nvxmp.sys ../dist_full/nvxmp.sys
-	genisoimage -quiet -J -R -o ../nvx_driver_full.iso ../dist_full
+	mkdir -p ../vm/disks
+	genisoimage -quiet -J -R -o ../vm/disks/nvx_driver_full.iso ../dist_full
 
 # This deliberately unsafe diagnostic reproduces the SEC2 0x91 result without
 # being confused with the boot-safe full-development package.

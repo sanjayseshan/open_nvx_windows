@@ -20,7 +20,7 @@ __pycache__/
 # Mutable hardware logs and local tools
 *.log
 /log
-/test_logs/
+/vm/test_logs/
 /dist_probe/
 /dist/nvxmp.sys
 /dist/nvxdisp.dll
@@ -57,3 +57,6 @@ autoretry.out
 
 /src_driver/nvx_openrm_policy_generated.c
 /src_driver/nvx_openrm_channel_flags_generated.h
+
+# Local VM infrastructure, images, logs, and imported guest files
+/vm/

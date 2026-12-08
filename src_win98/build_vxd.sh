@@ -13,7 +13,7 @@ LD="${LD:-i686-w64-mingw32-ld}"
 OBJCOPY="${OBJCOPY:-i686-w64-mingw32-objcopy}"
 LIBGCC="${LIBGCC:-$($CC -print-libgcc-file-name)}"
 
-OPEN_GPU_DIR="$ROOT_DIR/open-gpu-kernel-modules"
+OPEN_GPU_DIR="$ROOT_DIR/submodules/open-gpu-kernel-modules"
 WIN98_SINGLE_MONITOR="${WIN98_SINGLE_MONITOR:-1}"
 # Win98's Mesa ICD and per-client channel path require the shared OpenRM GR
 # context to be initialized during GSP startup. Keep this enabled by default;

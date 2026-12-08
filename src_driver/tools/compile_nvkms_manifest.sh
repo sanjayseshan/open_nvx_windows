@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRIVER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT_DIR="$(cd "$DRIVER_DIR/.." && pwd)"
-OPEN_GPU_DIR="$ROOT_DIR/open-gpu-kernel-modules"
+OPEN_GPU_DIR="$ROOT_DIR/submodules/open-gpu-kernel-modules"
 MODESET_DIR="$OPEN_GPU_DIR/src/nvidia-modeset"
 OUT_DIR="${NVX_NVKMS_OUTPUT_DIR:-/tmp/nvx-nvkms-xp}"
 PATCHED_MODESET_DIR="$OUT_DIR/nvkms-patched"

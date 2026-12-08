@@ -9,6 +9,10 @@ DATE="${NVX_PACKAGE_DATE:-$(date +%m/%d/%Y)}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvx-package.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
+# Remove stale VNC setup from legacy staging folders; release contents are
+# assembled from explicit allowlists below.
+rm -rf "$ROOT/dist_full/vnc" "$ROOT/dist32/vnc" "$ROOT/dist_win98/vnc"
+
 for tool in make zip unzip python3; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
@@ -61,13 +65,13 @@ make -C "$ROOT/src_disp" clean
 make -C "$ROOT/src_disp" -j"${JOBS:-4}" NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 all
 
 echo '==> Building XP Mesa ICDs (x64 and x86)'
-NVX_MESA_ARCH=x64 "$ROOT/test/build_mesa_xp64.sh"
-NVX_MESA_ARCH=x86 "$ROOT/test/build_mesa_xp64.sh"
+NVX_MESA_ARCH=x64 "$ROOT/build/build_mesa_xp64.sh"
+NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
 
 echo '==> Building XP WineD3D runtimes and Gallium Nine'
-NVX_WINE_ARCHES=x64 "$ROOT/test/build_wined3d_xp.sh"
-"$ROOT/test/build_wine9x_xp.sh"
-"$ROOT/build_d3d9_nine.sh"
+NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
+"$ROOT/build/build_wine9x_xp.sh"
+"$ROOT/build/build_d3d9_nine.sh"
 
 echo '==> Building Win98 SE driver and Nine runtime'
 (
@@ -77,7 +81,7 @@ echo '==> Building Win98 SE driver and Nine runtime'
     set +a
     "$ROOT/src_win98/build.sh"
 )
-"$ROOT/test/build_win98_nine.sh"
+"$ROOT/build/build_win98_nine.sh"
 
 # Refresh the legacy staging directories from this build so the allowlisted
 # packages below cannot accidentally include stale files or the VNC bundle.
@@ -87,7 +91,7 @@ cp "$ROOT/src_disp/nvxdisp.dll" "$ROOT/dist_full/nvxdisp.dll"
 cp "$ROOT/src_disp/nvxdisp32.dll" "$ROOT/dist32/nvxdisp.dll"
 cp "$ROOT/dist_full/nvxogl32.dll" "$ROOT/dist32/nvxogl32.dll"
 for arch in x64 x86; do
-    stage="$ROOT/test/wined3d_xp/$arch"
+    stage="$ROOT/vm/wined3d_xp/$arch"
     target="$ROOT/dist_full"
     [[ "$arch" == x64 ]] || target="$ROOT/dist_full/x86"
     mkdir -p "$target"
@@ -131,11 +135,10 @@ for f in ucrtbase.dll nvxgdi.dl test_gpu_accel32.exe wglgears32.exe test_3dmark_
 done
 set_inf_version "$X64/nvx.inf"
 cat > "$X64/README.txt" <<EOF
-NVX Windows XP x64 package v$VERSION (OpenRM 535; Turing/Ampere/Ada device matches)
+NVX Windows XP x64 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
 
-OpenRM hardware initialization and broad device support have not yet been
-validated on a Windows XP GPU test system. The previously validated adapter
-was an RTX 3070.
+Visible OpenRM display and 3DMark05 rendering have been confirmed on an RTX
+3070. Other Turing, Ampere, and Ada devices remain unvalidated.
 
 Extract all files, run INSTALL.BAT as Administrator, then use Device Manager
 and Have Disk with C:\\nvx_driver\\nvx.inf if prompted. Reboot after install.
@@ -154,11 +157,10 @@ for f in test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe ucrtbas
 done
 set_inf_version "$X86/nvx.inf"
 cat > "$X86/README.txt" <<EOF
-NVX native Windows XP x86 package v$VERSION (OpenRM 535; Turing/Ampere/Ada device matches)
+NVX native Windows XP x86 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
 
-OpenRM hardware initialization and broad device support have not yet been
-validated on a Windows XP GPU test system. The previously validated adapter
-was an RTX 3070.
+Runtime coverage across GPU families remains unvalidated. The confirmed XP
+hardware result is from an RTX 3070 on the x64 target.
 
 For 32-bit Windows XP only (not WoW64): extract all files and run INSTALL.BAT
 as Administrator. If needed, use Device Manager > Have Disk and select

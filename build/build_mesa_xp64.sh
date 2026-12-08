@@ -12,7 +12,7 @@ NVX_MESA_TRANSPORT="${NVX_MESA_TRANSPORT:-xp}"
 case "$NVX_MESA_ARCH" in
     x64)
         MESA_ARCH_SUFFIX=64
-        MESA_CROSS_FILE="$ROOT/test/mesa_xp64.ini"
+        MESA_CROSS_FILE="$ROOT/build/mesa_xp64.ini"
         MESA_DLL_NAME=nvxogl64
         MESA_TARGET=x86_64-pc-windows-gnu
         MESA_OBJDUMP=x86_64-w64-mingw32-objdump
@@ -20,9 +20,9 @@ case "$NVX_MESA_ARCH" in
     x86)
         MESA_ARCH_SUFFIX=32
         if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
-            MESA_CROSS_FILE="$ROOT/test/mesa_win98.ini"
+            MESA_CROSS_FILE="$ROOT/build/mesa_win98.ini"
         else
-            MESA_CROSS_FILE="$ROOT/test/mesa_xp32.ini"
+            MESA_CROSS_FILE="$ROOT/build/mesa_xp32.ini"
         fi
         MESA_DLL_NAME=nvxogl32
         MESA_TARGET=i686-pc-windows-gnu
@@ -87,6 +87,8 @@ MESA_CLC="${NVX_MESA_CLC:-auto}"
 MESON_VERSION_FILE="$BUILD_DIR/.nvx-meson-version"
 MESON_VERSION="$($MESON --version)"
 MESA_CROSS_HASH_FILE="$BUILD_DIR/.nvx-cross-file-hash"
+MESA_SOURCE_PATH_FILE="$BUILD_DIR/.nvx-source-path"
+MESA_SOURCE_PATH="$(realpath "$ROOT/submodules/x64/mesa")"
 
 mkdir -p "$BUILD_DIR"
 python3 - "$MESA_CROSS_FILE" "$XP_CROSS_FILE" \
@@ -144,30 +146,30 @@ restore_mesa_sources() {
     # apply_mesa_xp_patches.sh requires a clean submodule before it starts.
     # Restore to that exact baseline instead of reversing every patch: reverse
     # checks can match untouched source and insert/remove overlapping lines.
-    rm -f "$ROOT/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
-    git -C "$ROOT/mesa" restore --worktree -- .
-    python3 - "$ROOT/mesa/src/c11/impl/nvx_win32_xp.h" <<'PY'
+    rm -f "$ROOT/submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
+    git -C "$ROOT/submodules/x64/mesa" restore --worktree -- .
+    python3 - "$ROOT/submodules/x64/mesa/src/c11/impl/nvx_win32_xp.h" <<'PY'
 from pathlib import Path
 import sys
 Path(sys.argv[1]).unlink(missing_ok=True)
 PY
 }
 trap restore_mesa_sources EXIT
-"$ROOT/test/apply_mesa_xp_patches.sh"
+"$ROOT/build/apply_mesa_xp_patches.sh"
 if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     WIN98_MESA_PATCH="$ROOT/patches/mesa9x/project/win98/0001-win98-mesa-api-compat.patch"
     WIN98_VERSION_PATCH="$ROOT/patches/mesa9x/project/win98/0003-mesa-win98-version-floor.patch"
     WIN98_TLS_PATCH="$ROOT/patches/mesa9x/project/win98/0005-wgl-tls-critical-section-init.patch"
-    git -C "$ROOT/mesa" apply --check "$WIN98_VERSION_PATCH"
-    git -C "$ROOT/mesa" apply "$WIN98_VERSION_PATCH"
-    git -C "$ROOT/mesa" apply --check "$WIN98_MESA_PATCH"
-    git -C "$ROOT/mesa" apply "$WIN98_MESA_PATCH"
-    git -C "$ROOT/mesa" apply --check "$WIN98_TLS_PATCH"
-    git -C "$ROOT/mesa" apply "$WIN98_TLS_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply --check "$WIN98_VERSION_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply "$WIN98_VERSION_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply --check "$WIN98_MESA_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply "$WIN98_MESA_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply --check "$WIN98_TLS_PATCH"
+    git -C "$ROOT/submodules/x64/mesa" apply "$WIN98_TLS_PATCH"
     # Match Mesa9x's Win98 link: crtfix.o must be an explicit object on the
     # ICD DLL link, not a global cross-file link arg (which contaminates
     # Meson's compiler feature probes).
-    python3 - "$ROOT/mesa/src/gallium/targets/wgl/meson.build" \
+    python3 - "$ROOT/submodules/x64/mesa/src/gallium/targets/wgl/meson.build" \
         "$WIN98_PTHREAD_DIR/winpthreads/crtfix.o" \
         "$WIN98_PTHREAD_DIR/winpthreads" <<'PY'
 from pathlib import Path
@@ -185,18 +187,20 @@ text = text.replace(anchor,
 p.write_text(text)
 PY
 fi
-if [[ -e "$ROOT/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c" ]]; then
+if [[ -e "$ROOT/submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c" ]]; then
     echo "Refusing to overwrite existing Nouveau source: nvx_xf86drm.c" >&2
     exit 1
 fi
 cp "$ROOT/patches/mesa9x/project/nvx_xf86drm.c" \
-   "$ROOT/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
+   "$ROOT/submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
 if [[ -f "$BUILD_DIR/meson-private/coredata.dat" &&
       -f "$MESON_VERSION_FILE" &&
       "$(cat "$MESON_VERSION_FILE")" == "$MESON_VERSION" &&
       -f "$MESA_CROSS_HASH_FILE" &&
-      "$(cat "$MESA_CROSS_HASH_FILE")" == "$MESA_CROSS_HASH" ]]; then
-    "$MESON" setup --reconfigure "$BUILD_DIR" "$ROOT/mesa" \
+      "$(cat "$MESA_CROSS_HASH_FILE")" == "$MESA_CROSS_HASH" &&
+      -f "$MESA_SOURCE_PATH_FILE" &&
+      "$(cat "$MESA_SOURCE_PATH_FILE")" == "$MESA_SOURCE_PATH" ]]; then
+    "$MESON" setup --reconfigure "$BUILD_DIR" "$ROOT/submodules/x64/mesa" \
         --cross-file "$XP_CROSS_FILE" \
         --buildtype=release -Dstrip=true -Dplatforms=windows \
         -Dgallium-drivers="$MESA_GALLIUM_DRIVERS" -Dvulkan-drivers="$MESA_VULKAN_DRIVERS" -Dllvm=disabled \
@@ -208,7 +212,7 @@ elif [[ -f "$BUILD_DIR/meson-private/coredata.dat" ]]; then
     # Meson can retain stale cross-file flags and option metadata on
     # reconfigure. Wipe when the Meson executable or generated cross file
     # changes so architecture/transport flags and XP options are refreshed.
-    "$MESON" setup --wipe "$BUILD_DIR" "$ROOT/mesa" \
+    "$MESON" setup --wipe "$BUILD_DIR" "$ROOT/submodules/x64/mesa" \
         --cross-file "$XP_CROSS_FILE" \
         --buildtype=release -Dstrip=true -Dplatforms=windows \
         -Dgallium-drivers="$MESA_GALLIUM_DRIVERS" -Dvulkan-drivers="$MESA_VULKAN_DRIVERS" -Dllvm=disabled \
@@ -217,7 +221,7 @@ elif [[ -f "$BUILD_DIR/meson-private/coredata.dat" ]]; then
         -Dgallium-wgl-dll-name="$MESA_DLL_NAME" -Ddefault_library=static \
         -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION"
 else
-    "$MESON" setup "$BUILD_DIR" "$ROOT/mesa" \
+    "$MESON" setup "$BUILD_DIR" "$ROOT/submodules/x64/mesa" \
         --cross-file "$XP_CROSS_FILE" \
         --buildtype=release -Dstrip=true -Dplatforms=windows \
         -Dgallium-drivers="$MESA_GALLIUM_DRIVERS" -Dvulkan-drivers="$MESA_VULKAN_DRIVERS" -Dllvm=disabled \
@@ -228,6 +232,7 @@ else
 fi
 printf '%s\n' "$MESON_VERSION" > "$MESON_VERSION_FILE"
 printf '%s\n' "$MESA_CROSS_HASH" > "$MESA_CROSS_HASH_FILE"
+printf '%s\n' "$MESA_SOURCE_PATH" > "$MESA_SOURCE_PATH_FILE"
 "$NINJA" -C "$BUILD_DIR" -j"${JOBS:-4}"
 
 if [[ ! -s "$DLL" ]]; then
@@ -273,12 +278,13 @@ printf '%s\n' "$imports"
 # Record only packaged XP builds. The Win98-DIOC smoke artifact is intentionally
 # isolated in /tmp and must not alter XP release manifests.
 if [[ "$NVX_MESA_TRANSPORT" == xp ]]; then
+    mkdir -p "$ROOT/vm/build_manifests"
     {
-        git -C "$ROOT/mesa" rev-parse HEAD
+        git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD
         while IFS= read -r relative_patch; do
             [ -n "$relative_patch" ] || continue
             sha256sum "$ROOT/$relative_patch"
-        done < "$ROOT/test/mesa25_patch_series.txt"
+        done < "$ROOT/build/mesa25_patch_series.txt"
         sha256sum "$ROOT/dist_full/${MESA_DLL_NAME}.dll"
-    } > "$ROOT/dist_full/mesa-build-manifest-${NVX_MESA_ARCH}.txt"
+    } > "$ROOT/vm/build_manifests/mesa-build-manifest-${NVX_MESA_ARCH}.txt"
 fi

@@ -15,14 +15,14 @@ real GPU writes, fences, and readback. This is diagnostic acceleration; it does
 not make the ordinary Mesa renderer hardware accelerated.
 
 The bridge now routes eligible full-target color clears through the validated
-NVC0-format clear escape. The `../test_logs/v3.0.0.2-20261111-101720.log` run
+NVC0-format clear escape. The `../vm/test_logs/v3.0.0.2-20261111-101720.log` run
 records 104 successful clears and 106 GPU batches; its no-depth full-size cube
 matches the softpipe reference. The depth-enabled cube still fails comparison
 (`reference_diff=11876`). This extends the existing prototype bridge and does
 not change the fact that Mesa selects softpipe for general OpenGL.
 
 The latest safe-path full RTX 3070 run is
-`../test_logs/v3.0.0.1-20261110-145245.log`. XP import/subsystem audits,
+`../vm/test_logs/v3.0.0.1-20261110-145245.log`. XP import/subsystem audits,
 pixel/depth/cube probes, the six-vertex C797 batch, 2D checks, and display
 checks pass. The suite reports zero failures. Firmware assertion count remains
 at its startup value of one, with no MMU or GR channel fault. The ordinary app
@@ -31,7 +31,7 @@ viewport exceeds the guarded 64-tile limit. It reports
 `[OPENGL_RESULT] SOFTWARE`, and the suite ends `SOFTWARE_3D_ONLY`.
 
 The one-large-draw experiment in
-`../test_logs/v3.0.0.1-20261110-144802.log` is reverted. Its repeated synchronous
+`../vm/test_logs/v3.0.0.1-20261110-144802.log` is reverted. Its repeated synchronous
 per-tile depth/color clears, draws, and readbacks grew firmware assertions from
 one to five and faulted GR. Do not re-enable this path; implement reusable
 targets and batched submission before application-sized draws.
@@ -43,7 +43,7 @@ package import audit is in `../test/audit_xp_imports.py`; XP compatibility shims
 and their Mesa patch remain outside the Mesa submodule in `../patches/mesa9x/project/`.
 
 The latest full hardware run is
-`../test_logs/v3.0.0.8-20261111-204936.log`. The Mesa WGL ICD built, passed the
+`../vm/test_logs/v3.0.0.8-20261111-204936.log`. The Mesa WGL ICD built, passed the
 XP import/subsystem audit, installed into the offline guest, and loaded during
 the run. The Nouveau bridge found the GA104 device, but `NOUVEAU_CHANNEL_ALLOC`
 is still unsupported, so `screens=0`, no NVC0 screen or draw was created, and
@@ -53,7 +53,7 @@ and the failure boundary, not accelerated OpenGL.
 
 After making HDC setup idempotent and adding client/resource teardown before
 adapter rebinding, rebuilt and reran the full package at
-`../test_logs/v3.0.0.8-20261111-210029.log`. The XP package/import checks and
+`../vm/test_logs/v3.0.0.8-20261111-210029.log`. The XP package/import checks and
 hardware 3D tests still pass. Ordinary OpenGL still fails at
 `NOUVEAU_CHANNEL_ALLOC`; `screens=0`, confirming the lifecycle fix did not
 create a native screen or claim acceleration.
@@ -91,19 +91,19 @@ project-owned XP winsys and Gallium work belongs in `../patches/mesa9x/project/`
 
 ## Mesa pin and XP build
 
-The `../mesa/` submodule is pinned at
+The `../submodules/x64/mesa/` submodule is pinned at
 `cc2dcf9abdc6afc093e85d48e4cfa34eed60a01e` (`27.0.0-devel`). Apply the XP
 compatibility patch with:
 
 ```sh
-./../test/apply_mesa_xp_patches.sh
+./../build/apply_mesa_xp_patches.sh
 ```
 
 Build the XP x64 WGL ICD with Meson, Ninja, and MinGW:
 
 ```sh
 MESON=/path/to/meson NVX_MESA_BUILD_DIR=/tmp/mesa-xp64-build \
-  ./../test/build_mesa_xp64.sh
+  ./../build/build_mesa_xp64.sh
 ```
 
 The build selects `-Dgallium-drivers=nouveau,softpipe` and produces
@@ -140,5 +140,5 @@ Full hardware validation command:
 PATH=/tmp/nvx-tools-venv/bin:$PATH NVX_AUTO_RETRY=1 \
 NVX_BUILD_MESA_ICD=1 NVX_MESA_GALLIUM_BRIDGE=1 \
 NVX_GR_CHANNEL_PROBE=1 NVX_GR_PROMOTE_PROBE=1 \
-NVX_GR_SUBMISSION_PROBE=1 ./../test/test_full_driver.sh
+NVX_GR_SUBMISSION_PROBE=1 ./../vm/test_full_driver.sh
 ```

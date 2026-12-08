@@ -50,21 +50,16 @@ if not exist "%BACKUP_DIR%\drivers" mkdir "%BACKUP_DIR%\drivers"
 if not exist "%BACKUP_DIR%\System32" mkdir "%BACKUP_DIR%\System32"
 if not exist "%BACKUP_DIR%\SysWOW64" mkdir "%BACKUP_DIR%\SysWOW64"
 for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do if exist "%DRV_DIR%\%%F" copy /y "%DRV_DIR%\%%F" "%BACKUP_DIR%\drivers\%%F" >nul
-for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYS32%\%%F" copy /y "%SYS32%\%%F" "%BACKUP_DIR%\System32\%%F" >nul
-for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYSWOW64%\%%F" copy /y "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
+for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYS32%\%%F" if not exist "%BACKUP_DIR%\System32\%%F" copy "%SYS32%\%%F" "%BACKUP_DIR%\System32\%%F" >nul
+for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll ucrtbase.dll nvxgdi.dl) do if exist "%SYSWOW64%\%%F" if not exist "%BACKUP_DIR%\SysWOW64\%%F" copy "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
 echo [1/5] Existing driver and graphics files backed up to %BACKUP_DIR%
 
-:: 2. Install miniport, display DDI, firmware, OpenGL ICDs, and both WineD3D runtimes.
+:: 2. Install miniport, display DDI, firmware, OpenGL ICDs, and DirectX switchers.
 echo [2/5] Installing x64 and x86 driver, OpenGL, and DirectX components...
 for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do copy /y "%SRC_DIR%\%%F" "%DRV_DIR%\%%F" >nul || goto :copy_fail
 for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SYS32%\%%F" >nul || goto :copy_fail
-for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do (
-    if "%%F"=="nvxogl32.dll" (
-        copy /y "%SRC_DIR%\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
-    ) else (
-        copy /y "%SRC_DIR%\x86\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
-    )
-)
+copy /y "%SRC_DIR%\nvxogl32.dll" "%SYSWOW64%\nvxogl32.dll" >nul || goto :copy_fail
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
 copy /y "%SRC_DIR%\nvx.inf" "%SystemRoot%\inf\nvx.inf" >nul || goto :copy_fail
 if exist "%SRC_DIR%\nvxgdi.dl" copy /y "%SRC_DIR%\nvxgdi.dl" "%SYS32%\nvxgdi.dl" >nul || goto :copy_fail
 if exist "%SRC_DIR%\x86\nvxgdi.dl" copy /y "%SRC_DIR%\x86\nvxgdi.dl" "%SYSWOW64%\nvxgdi.dl" >nul || goto :copy_fail
@@ -74,13 +69,21 @@ if exist "%SRC_DIR%\x86\ucrtbase.dll" copy /y "%SRC_DIR%\x86\ucrtbase.dll" "%SYS
 :: Stage the complete package and tests for Device Manager and local diagnostics.
 if not exist "%SystemDrive%\nvx_driver" mkdir "%SystemDrive%\nvx_driver"
 xcopy /e /i /y "%SRC_DIR%\*" "%SystemDrive%\nvx_driver\" >nul || goto :copy_fail
+del /q "%ALLUSERSPROFILE%\Start Menu\Programs\Startup\nvx_run_test.bat" 2>nul
 if not exist "%SystemDrive%\test_accel\x86" mkdir "%SystemDrive%\test_accel\x86"
+if not exist "%SystemDrive%\test_accel\opengl" mkdir "%SystemDrive%\test_accel\opengl"
+if not exist "%SystemDrive%\test_accel\x86\opengl" mkdir "%SystemDrive%\test_accel\x86\opengl"
+del /q "%SystemDrive%\test_accel\wglgears.exe" "%SystemDrive%\test_accel\test_gpu_accel.exe" "%SystemDrive%\test_accel\opengl32.dll" 2>nul
+del /q "%SystemDrive%\test_accel\x86\wglgears32.exe" "%SystemDrive%\test_accel\x86\opengl32.dll" 2>nul
 copy /y "%SRC_DIR%\nvxmesa.dll" "%SystemDrive%\test_accel\nvxmesa.dll" >nul || goto :copy_fail
 if exist "%SRC_DIR%\nvxgdi.dl" copy /y "%SRC_DIR%\nvxgdi.dl" "%SystemDrive%\test_accel\nvxgdi.dl" >nul || goto :copy_fail
-for %%F in (test_gpu_accel.exe wglgears.exe ucrtbase.dll) do if exist "%SRC_DIR%\%%F" copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\%%F" >nul
+for %%F in (test_gpu_accel.exe wglgears.exe) do if exist "%SRC_DIR%\%%F" copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\opengl\%%F" >nul
+if exist "%SRC_DIR%\ucrtbase.dll" copy /y "%SRC_DIR%\ucrtbase.dll" "%SystemDrive%\test_accel\ucrtbase.dll" >nul
 for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\%%F" >nul || goto :copy_fail
 if exist "%SRC_DIR%\x86\nvxgdi.dl" copy /y "%SRC_DIR%\x86\nvxgdi.dl" "%SystemDrive%\test_accel\x86\nvxgdi.dl" >nul || goto :copy_fail
-for %%F in (test_gpu_accel32.exe wglgears32.exe ucrtbase.dll) do if exist "%SRC_DIR%\x86\%%F" copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul
+for %%F in (test_gpu_accel32.exe wglgears32.exe) do if exist "%SRC_DIR%\x86\%%F" copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\opengl\%%F" >nul
+if exist "%SRC_DIR%\x86\test_gpu_accel32.exe" copy /y "%SRC_DIR%\x86\test_gpu_accel32.exe" "%SystemDrive%\test_accel\x86\test_gpu_accel32.exe" >nul
+if exist "%SRC_DIR%\x86\ucrtbase.dll" copy /y "%SRC_DIR%\x86\ucrtbase.dll" "%SystemDrive%\test_accel\x86\ucrtbase.dll" >nul
 for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul || goto :copy_fail
 
 :: 3. Register nvxmp kernel service & display settings in Registry
@@ -143,7 +146,7 @@ echo     "Standard VGA Graphics Adapter", right-click it -^>
 echo     "Update Driver..." and point it to: C:\nvx_driver
 echo  2. Reboot Windows XP.
 echo  3. Direct3D 9/8/DirectDraw use the installed WineD3D runtimes.
-echo  4. After reboot, run C:\test_accel\test_gpu_accel.exe and
+echo  4. After reboot, run C:\test_accel\opengl\test_gpu_accel.exe and
 echo     check C:\WINDOWS\nvxmp.log and C:\WINDOWS\nvxdisp.log.
 echo ==========================================================
 pause

@@ -1701,11 +1701,19 @@ nvx_drm_getparam(int fd, void *data, unsigned long size)
       request->value = NOUVEAU_GEM_MAX_PUSH;
       break;
    case NOUVEAU_GETPARAM_GRAPH_UNITS:
-      /* OpenRM reports the live GPC and fused TPC topology for this GPU. */
-      request->value = device.OpenRmGraphUnits ? device.OpenRmGraphUnits : 0x00001806U;
+      /* Never invent topology for a legacy device without an RM query. */
+      if (!device.OpenRmGraphUnits)
+         return nvx_drm_unsupported_operation(NVX_XF86DRM_UNSUPPORTED_WRITE_READ,
+                                             DRM_NOUVEAU_GETPARAM);
+      request->value = device.OpenRmGraphUnits;
       break;
    case 14: /* NOUVEAU_GETPARAM_PTIMER_TIME */
+#if defined(_WIN32) || defined(_WIN64)
       request->value = (uint64_t)GetTickCount() * 1000000ULL;
+#else
+      /* The host-side shim tests do not model Windows' uptime clock. */
+      request->value = 0;
+#endif
       break;
    case 15: /* NOUVEAU_GETPARAM_HAS_BO_USAGE */
       request->value = 1U;

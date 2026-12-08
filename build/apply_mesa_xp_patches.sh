@@ -2,7 +2,7 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-mesa_dir="$repo_root/mesa"
+mesa_dir="$repo_root/submodules/x64/mesa"
 expected_revision=357bbc55bd419dae5625a14ffa0acf1818f9ebbe
 
 actual_revision=$(git -C "$mesa_dir" rev-parse HEAD)
@@ -16,7 +16,7 @@ if [ -n "$(git -C "$mesa_dir" status --porcelain)" ]; then
     exit 1
 fi
 
-patch_series="$repo_root/test/mesa25_patch_series.txt"
+patch_series="$repo_root/build/mesa25_patch_series.txt"
 
 
 while IFS= read -r relative_patch; do
