@@ -1,0 +1,838 @@
+/*
+ * VideoPort NvPort memory backend for the XP OpenRM port.
+ * Keep allocations associated with the creating adapter: VideoPort pool
+ * routines require its device extension at both allocation and free time.
+ */
+#include "miniport.h"
+#include "nvx_mdl.h"
+#include "openrm_xp/nvport/nvport.h"
+#include <kernel/os/nv_memory_type.h>
+#include <os-interface.h>
+#include <nvport/cpu.h>
+
+/* NvPort intentionally leaves 64-bit atomic operations out of line on x86.
+ * GCC's cmpxchg8b-backed primitives provide the required XP-safe operations. */
+#if !NVCPU_IS_64_BITS
+NvU64 portAtomicExAddU64(volatile NvU64 *value, NvU64 addend)
+{
+    return __sync_add_and_fetch(value, addend);
+}
+
+NvBool portAtomicExCompareAndSwapU64(volatile NvU64 *value,
+                                     NvU64 newValue, NvU64 oldValue)
+{
+    return __sync_bool_compare_and_swap(value, oldValue, newValue);
+}
+
+NvU64 portAtomicExIncrementU64(volatile NvU64 *value)
+{
+    return __sync_add_and_fetch(value, 1);
+}
+
+NvU64 portAtomicExDecrementU64(volatile NvU64 *value)
+{
+    return __sync_sub_and_fetch(value, 1);
+}
+#endif
+
+/* Same public NvPort wrapper layout used by the upstream Windows/Unix OS
+ * backends. The XP backend only replaces the underlying native resource. */
+struct PORT_RWLOCK {
+    void *rwlock;
+    PORT_MEM_ALLOCATOR *pAllocator;
+};
+
+extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
+extern HANDLE NTAPI PsGetCurrentThreadId(VOID);
+extern VP_STATUS NTAPI VideoPortCreateSpinLock(PVOID, PVOID *);
+extern VP_STATUS NTAPI VideoPortDeleteSpinLock(PVOID, PVOID);
+extern VOID NTAPI VideoPortAcquireSpinLock(PVOID, PVOID, PUCHAR);
+extern VOID NTAPI VideoPortReleaseSpinLock(PVOID, PVOID, UCHAR);
+
+NvLength portSyncRwLockSize;
+
+#if defined(NVX_OPENRM_FULL_RM)
+/* Windows NvPort marks CPUID as an OS-supplied extension, but this XP port
+ * does not link NVIDIA's closed Windows NvPort object. Implement the same
+ * architectural instruction locally for OpenRM's CPU feature discovery. */
+NV_STATUS portCpuExCpuId(NvU32 *info, NvU32 functionId,
+                         NvU32 subfunctionId)
+{
+    NvU32 eax, ebx, ecx, edx;
+    if (!info)
+        return NV_ERR_INVALID_ARGUMENT;
+#if defined(__i386__) || defined(__x86_64__)
+    __asm__ __volatile__("cpuid"
+        : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(functionId), "c"(subfunctionId));
+    info[0] = eax;
+    info[1] = ebx;
+    info[2] = ecx;
+    info[3] = edx;
+    return NV_OK;
+#else
+    (void)functionId;
+    (void)subfunctionId;
+    return NV_ERR_NOT_SUPPORTED;
+#endif
+}
+
+NvU32 NV_API_CALL os_string_length(const char *string)
+{
+    const char *end = string;
+    if (!string)
+        return 0;
+    while (*end)
+        ++end;
+    return (NvU32)(end - string);
+}
+
+char *NV_API_CALL os_string_copy(char *destination, const char *source)
+{
+    char *result = destination;
+    if (!destination || !source)
+        return NULL;
+    while ((*destination++ = *source++) != '\0')
+        ;
+    return result;
+}
+
+NvS32 NV_API_CALL os_string_compare(const char *left, const char *right)
+{
+    if (!left || !right)
+        return left == right ? 0 : (left ? 1 : -1);
+    while (*left && *left == *right) {
+        ++left;
+        ++right;
+    }
+    return (NvS32)(NvU8)*left - (NvS32)(NvU8)*right;
+}
+
+NvU32 NV_API_CALL os_strtoul(const char *string, char **endPointer,
+                             NvU32 base)
+{
+    const char *cursor = string;
+    NvU32 value = 0, digit;
+    NvBool negative = NV_FALSE;
+    NvBool any = NV_FALSE;
+
+    if (endPointer)
+        *endPointer = (char *)string;
+    if (!string)
+        return 0;
+    while (*cursor == ' ' || (*cursor >= '\t' && *cursor <= '\r'))
+        ++cursor;
+    if (*cursor == '+' || *cursor == '-') {
+        negative = *cursor == '-';
+        ++cursor;
+    }
+    if (base == 0) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+            base = 16;
+            cursor += 2;
+        } else {
+            base = cursor[0] == '0' ? 8 : 10;
+        }
+    } else if (base == 16 && cursor[0] == '0' &&
+               (cursor[1] == 'x' || cursor[1] == 'X')) {
+        cursor += 2;
+    }
+    if (base < 2 || base > 36)
+        return 0;
+    for (;;) {
+        char ch = *cursor;
+        if (ch >= '0' && ch <= '9')
+            digit = (NvU32)(ch - '0');
+        else if (ch >= 'a' && ch <= 'z')
+            digit = (NvU32)(ch - 'a') + 10U;
+        else if (ch >= 'A' && ch <= 'Z')
+            digit = (NvU32)(ch - 'A') + 10U;
+        else
+            break;
+        if (digit >= base)
+            break;
+        any = NV_TRUE;
+        if (value > (0xffffffffU - digit) / base)
+            value = 0xffffffffU;
+        else if (value != 0xffffffffU)
+            value = value * base + digit;
+        ++cursor;
+    }
+    if (endPointer)
+        *endPointer = (char *)(any ? cursor : string);
+    return negative ? 0U - value : value;
+}
+#endif
+
+/* Minimal lower-level Unix OS interface used by upstream osinit.c. Route
+ * allocation and MMIO through the existing VideoPort-backed adapter. */
+extern void *osMapKernelSpace(NvU64, NvU64, NvU32, NvU32);
+extern void osUnmapKernelSpace(void *, NvU64);
+
+NvU32 os_page_size = 4096U;
+NvU64 os_page_mask = ~4095ULL;
+NvU8 os_page_shift = 12U;
+
+NV_STATUS os_alloc_mem(void **pointer, NvU64 bytes)
+{
+    if (!pointer || !bytes || bytes > (NvU64)(NvLength)-1)
+        return NV_ERR_INVALID_ARGUMENT;
+    *pointer = nvx_rm_alloc((NvLength)bytes);
+    return *pointer ? NV_OK : NV_ERR_NO_MEMORY;
+}
+
+void os_free_mem(void *pointer)
+{
+    nvx_rm_free(pointer);
+}
+
+void *os_mem_set(void *pointer, NvU8 value, NvU32 bytes)
+{
+    return nvx_rm_set(pointer, value, bytes);
+}
+
+void *os_map_kernel_space(NvU64 address, NvU64 bytes, NvU32 mode)
+{
+    if (bytes > (NvU64)(NvLength)-1)
+        return NULL;
+    return osMapKernelSpace(address, bytes, mode,
+                            NV_PROTECT_READ_WRITE);
+}
+
+void os_unmap_kernel_space(void *address, NvU64 bytes)
+{
+    osUnmapKernelSpace(address, bytes);
+}
+
+NvU64 os_get_num_phys_pages(void)
+{
+    /* Match the upstream sentinel: physical memory size is unknown, so RM
+     * skips setting the optional system-memory-size property. */
+    return ~(NvU64)0;
+}
+
+/* This translation unit exports NvPort's canonical entrypoints. Other RM
+ * units may use the local macro aliases to preserve existing project hooks. */
+#undef portMemAllocNonPaged
+#undef portMemFree
+#undef portMemSet
+
+#define NVX_RM_POOL_TAG 0x4f56584eUL
+#define NVX_RM_ALLOC_MAGIC 0x4e565850UL
+#define NVX_RM_POOL_PAGED 0x00000001UL
+
+typedef union _NVX_RM_ALLOC_HEADER {
+    struct {
+        PVOID Owner;
+        NvU32 Magic;
+        NvU32 PoolType;
+    } Fields;
+    NvU64 Alignment;
+} NVX_RM_ALLOC_HEADER;
+
+struct PORT_SPINLOCK {
+    PVOID Lock;
+    PVOID Owner;
+    UCHAR OldIrql;
+    UCHAR Created;
+    PORT_MEM_ALLOCATOR *Allocator;
+};
+NvLength portSyncSpinlockSize = sizeof(struct PORT_SPINLOCK);
+
+typedef union _NVX_RM_DISPATCHER_STORAGE {
+    NvU64 Alignment;
+    NvU8 Bytes[128];
+} NVX_RM_DISPATCHER_STORAGE;
+
+struct PORT_MUTEX {
+    NVX_RM_DISPATCHER_STORAGE Object;
+    PORT_MEM_ALLOCATOR *Allocator;
+    NvBool Created;
+};
+struct PORT_SEMAPHORE {
+    NVX_RM_DISPATCHER_STORAGE Object;
+    PORT_MEM_ALLOCATOR *Allocator;
+    NvBool Created;
+};
+NvLength portSyncMutexSize = sizeof(struct PORT_MUTEX);
+NvLength portSyncSemaphoreSize = sizeof(struct PORT_SEMAPHORE);
+
+#if !defined(__VXDKERNEL__)
+extern VP_STATUS NTAPI VideoPortCreateSpinLock(PVOID, PVOID *);
+extern VP_STATUS NTAPI VideoPortDeleteSpinLock(PVOID, PVOID);
+extern VOID NTAPI VideoPortAcquireSpinLock(PVOID, PVOID, PUCHAR);
+extern VOID NTAPI VideoPortReleaseSpinLock(PVOID, PVOID, UCHAR);
+extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
+extern VOID NTAPI KeInitializeMutex(PVOID, ULONG);
+extern LONG NTAPI KeReleaseMutex(PVOID, UCHAR);
+extern VOID NTAPI KeInitializeSemaphore(PVOID, LONG, LONG);
+extern LONG NTAPI KeReleaseSemaphore(PVOID, LONG, LONG, UCHAR);
+extern LONG NTAPI KeWaitForSingleObject(PVOID, ULONG, CHAR, UCHAR,
+                                        PLARGE_INTEGER);
+#endif
+
+static PVOID volatile g_nvxRmPoolOwner;
+
+void nvx_rm_port_bind(void *deviceExtension)
+{
+    if (deviceExtension)
+        InterlockedExchangePointer(&g_nvxRmPoolOwner, deviceExtension);
+}
+
+void nvx_rm_port_unbind(void *deviceExtension)
+{
+    if (deviceExtension)
+        InterlockedCompareExchangePointer(&g_nvxRmPoolOwner, NULL,
+                                          deviceExtension);
+}
+
+void *nvx_rm_port_get_owner(void)
+{
+    return InterlockedCompareExchangePointer(&g_nvxRmPoolOwner, NULL, NULL);
+}
+
+static void *nvx_rm_alloc_type(NvLength bytes, VP_POOL_TYPE poolType,
+                               NvU32 savedPoolType)
+{
+    PVOID owner;
+    NVX_RM_ALLOC_HEADER *header;
+    SIZE_T total;
+
+    if (!bytes || bytes > (NvLength)(SIZE_T)-1 - sizeof(*header))
+        return NULL;
+    owner = InterlockedCompareExchangePointer(&g_nvxRmPoolOwner, NULL, NULL);
+    if (!owner)
+        return NULL;
+    total = (SIZE_T)bytes + sizeof(*header);
+    header = (NVX_RM_ALLOC_HEADER *)VideoPortAllocatePool(
+        owner, poolType, total, NVX_RM_POOL_TAG);
+    if (!header)
+        return NULL;
+    header->Fields.Owner = owner;
+    header->Fields.Magic = NVX_RM_ALLOC_MAGIC;
+    header->Fields.PoolType = savedPoolType;
+    return header + 1;
+}
+
+void *nvx_rm_alloc(NvLength bytes)
+{
+    return nvx_rm_alloc_type(bytes, VpNonPagedPool, 0);
+}
+
+void *_portMemAllocNonPagedUntracked(NvLength bytes)
+{
+    return nvx_rm_alloc(bytes);
+}
+
+void *_portMemAllocPagedUntracked(NvLength bytes)
+{
+    return nvx_rm_alloc_type(bytes, VpPagedPool, NVX_RM_POOL_PAGED);
+}
+
+void nvx_rm_free(void *pointer)
+{
+    NVX_RM_ALLOC_HEADER *header;
+    PVOID owner;
+
+    if (!pointer)
+        return;
+    header = (NVX_RM_ALLOC_HEADER *)pointer - 1;
+    if (header->Fields.Magic != NVX_RM_ALLOC_MAGIC)
+        return;
+    owner = header->Fields.Owner;
+    header->Fields.Magic = 0;
+    header->Fields.Owner = NULL;
+    if (owner)
+        VideoPortFreePool(owner, header);
+}
+
+void _portMemFreeUntracked(void *pointer)
+{
+    nvx_rm_free(pointer);
+}
+
+#if !defined(__VXDKERNEL__)
+NvBool portMemExSafeForPagedAlloc(void)
+{
+    return VideoPortGetCurrentIrql() <= 1 ? NV_TRUE : NV_FALSE; /* APC_LEVEL */
+}
+
+NvBool portMemExSafeForNonPagedAlloc(void)
+{
+    return VideoPortGetCurrentIrql() <= 2 ? NV_TRUE : NV_FALSE; /* DISPATCH_LEVEL */
+}
+
+NvBool portSyncExSafeToSleep(void)
+{
+    return VideoPortGetCurrentIrql() <= 1 ? NV_TRUE : NV_FALSE; /* APC_LEVEL */
+}
+
+NvBool portSyncExSafeToWake(void)
+{
+    return VideoPortGetCurrentIrql() <= 2 ? NV_TRUE : NV_FALSE; /* DISPATCH_LEVEL */
+}
+
+NV_STATUS portSyncMutexInitialize(PORT_MUTEX *mutex)
+{
+    if (!mutex)
+        return NV_ERR_INVALID_POINTER;
+    nvx_rm_set(mutex, 0, sizeof(*mutex));
+    KeInitializeMutex(&mutex->Object, 0);
+    return NV_OK;
+}
+
+PORT_MUTEX *portSyncMutexCreate(PORT_MEM_ALLOCATOR *allocator)
+{
+    PORT_MUTEX *mutex;
+    if (!allocator)
+        return NULL;
+    mutex = (PORT_MUTEX *)PORT_ALLOC(allocator, sizeof(*mutex));
+    if (!mutex)
+        return NULL;
+    if (portSyncMutexInitialize(mutex) != NV_OK) {
+        PORT_FREE(allocator, mutex);
+        return NULL;
+    }
+    mutex->Allocator = allocator;
+    mutex->Created = NV_TRUE;
+    return mutex;
+}
+
+void portSyncMutexDestroy(PORT_MUTEX *mutex)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!mutex)
+        return;
+    allocator = mutex->Created ? mutex->Allocator : NULL;
+    nvx_rm_set(mutex, 0, sizeof(*mutex));
+    if (allocator)
+        PORT_FREE(allocator, mutex);
+}
+
+void portSyncMutexAcquire(PORT_MUTEX *mutex)
+{
+    LONG status;
+    if (!mutex) {
+        nvx_rm_assert(__FILE__, __LINE__);
+        return;
+    }
+    status = KeWaitForSingleObject(&mutex->Object, 0, 0, FALSE, NULL);
+    if (status != 0)
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NvBool portSyncMutexAcquireConditional(PORT_MUTEX *mutex)
+{
+    LARGE_INTEGER immediate;
+    if (!mutex)
+        return NV_FALSE;
+    immediate.QuadPart = 0;
+    return KeWaitForSingleObject(&mutex->Object, 0, 0, FALSE, &immediate) == 0 ?
+        NV_TRUE : NV_FALSE;
+}
+
+void portSyncMutexRelease(PORT_MUTEX *mutex)
+{
+    if (!mutex || KeReleaseMutex(&mutex->Object, FALSE) < 0)
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NV_STATUS portSyncSemaphoreInitialize(PORT_SEMAPHORE *semaphore,
+                                       NvU32 startValue)
+{
+    if (!semaphore)
+        return NV_ERR_INVALID_POINTER;
+    if (startValue > 0x7fffffffU)
+        return NV_ERR_INVALID_ARGUMENT;
+    nvx_rm_set(semaphore, 0, sizeof(*semaphore));
+    KeInitializeSemaphore(&semaphore->Object, (LONG)startValue, 0x7fffffffL);
+    return NV_OK;
+}
+
+PORT_SEMAPHORE *portSyncSemaphoreCreate(PORT_MEM_ALLOCATOR *allocator,
+                                        NvU32 startValue)
+{
+    PORT_SEMAPHORE *semaphore;
+    if (!allocator)
+        return NULL;
+    semaphore = (PORT_SEMAPHORE *)PORT_ALLOC(allocator, sizeof(*semaphore));
+    if (!semaphore)
+        return NULL;
+    if (portSyncSemaphoreInitialize(semaphore, startValue) != NV_OK) {
+        PORT_FREE(allocator, semaphore);
+        return NULL;
+    }
+    semaphore->Allocator = allocator;
+    semaphore->Created = NV_TRUE;
+    return semaphore;
+}
+
+void portSyncSemaphoreDestroy(PORT_SEMAPHORE *semaphore)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!semaphore)
+        return;
+    allocator = semaphore->Created ? semaphore->Allocator : NULL;
+    nvx_rm_set(semaphore, 0, sizeof(*semaphore));
+    if (allocator)
+        PORT_FREE(allocator, semaphore);
+}
+
+void portSyncSemaphoreAcquire(PORT_SEMAPHORE *semaphore)
+{
+    if (!semaphore ||
+        KeWaitForSingleObject(&semaphore->Object, 0, 0, FALSE, NULL) != 0)
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NvBool portSyncSemaphoreAcquireConditional(PORT_SEMAPHORE *semaphore)
+{
+    LARGE_INTEGER immediate;
+    if (!semaphore)
+        return NV_FALSE;
+    immediate.QuadPart = 0;
+    return KeWaitForSingleObject(&semaphore->Object, 0, 0, FALSE,
+                                 &immediate) == 0 ? NV_TRUE : NV_FALSE;
+}
+
+void portSyncSemaphoreRelease(PORT_SEMAPHORE *semaphore)
+{
+    if (!semaphore ||
+        KeReleaseSemaphore(&semaphore->Object, 0, 1, FALSE) < 0)
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+#endif
+
+#if defined(__VXDKERNEL__)
+/* The experimental VxD path does not link NvPort memory_tracking.c. These
+ * legacy container entrypoints retain its prior direct-pool behavior. */
+void *portMemAllocNonPaged(NvLength bytes)
+{
+    return nvx_rm_alloc(bytes);
+}
+
+void portMemFree(void *pointer)
+{
+    nvx_rm_free(pointer);
+}
+#endif
+
+void *nvx_rm_set(void *pointer, NvU8 value, NvLength bytes)
+{
+    volatile NvU8 *out = (volatile NvU8 *)pointer;
+    NvLength i;
+    if (!out)
+        return NULL;
+    for (i = 0; i < bytes; ++i)
+        out[i] = value;
+    return pointer;
+}
+
+void *portMemSet(void *pointer, NvU8 value, NvLength bytes)
+{
+    return nvx_rm_set(pointer, value, bytes);
+}
+
+void portSyncInitialize(void)
+{
+    portSyncRwLockSize = sizeof(PORT_RWLOCK);
+}
+
+void portSyncShutdown(void)
+{
+}
+
+/* The native NT backend is built only for XP. Win98 has its own VMM backend. */
+#if !defined(__VXDKERNEL__)
+NV_STATUS portSyncRwLockInitialize(PORT_RWLOCK *lock)
+{
+    if (!lock)
+        return NV_ERR_INVALID_POINTER;
+    lock->pAllocator = NULL;
+    lock->rwlock = NvxNtRwLockCreate();
+    return lock->rwlock ? NV_OK : NV_ERR_NO_MEMORY;
+}
+
+PORT_RWLOCK *portSyncRwLockCreate(PORT_MEM_ALLOCATOR *allocator)
+{
+    PORT_RWLOCK *lock;
+    if (!allocator)
+        return NULL;
+    lock = PORT_ALLOC(allocator, sizeof(*lock));
+    if (!lock)
+        return NULL;
+    if (portSyncRwLockInitialize(lock) != NV_OK) {
+        PORT_FREE(allocator, lock);
+        return NULL;
+    }
+    lock->pAllocator = allocator;
+    return lock;
+}
+
+void portSyncRwLockDestroy(PORT_RWLOCK *lock)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!lock)
+        return;
+    allocator = lock->pAllocator;
+    NvxNtRwLockDestroy(lock->rwlock);
+    lock->rwlock = NULL;
+    if (allocator)
+        PORT_FREE(allocator, lock);
+}
+
+void portSyncRwLockAcquireRead(PORT_RWLOCK *lock)
+{
+    if (!lock || !NvxNtRwLockAcquire(lock->rwlock, 0, 1))
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NvBool portSyncRwLockAcquireReadConditional(PORT_RWLOCK *lock)
+{
+    return lock && NvxNtRwLockAcquire(lock->rwlock, 0, 0);
+}
+
+void portSyncRwLockAcquireWrite(PORT_RWLOCK *lock)
+{
+    if (!lock || !NvxNtRwLockAcquire(lock->rwlock, 1, 1))
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NvBool portSyncRwLockAcquireWriteConditional(PORT_RWLOCK *lock)
+{
+    return lock && NvxNtRwLockAcquire(lock->rwlock, 1, 0);
+}
+
+void portSyncRwLockReleaseRead(PORT_RWLOCK *lock)
+{
+    NvxNtRwLockRelease(lock->rwlock);
+}
+
+void portSyncRwLockReleaseWrite(PORT_RWLOCK *lock)
+{
+    NvxNtRwLockRelease(lock->rwlock);
+}
+
+NvU64 portThreadGetCurrentThreadId(void)
+{
+    return (NvU64)(NvUPtr)PsGetCurrentThreadId();
+}
+
+NvU64 portSyncExDisablePreemption(void)
+{
+    return NvxNtDisablePreemption();
+}
+
+void portSyncExRestorePreemption(NvU64 state)
+{
+    NvxNtRestorePreemption((unsigned char)state);
+}
+
+#endif
+
+NV_STATUS portSyncSpinlockInitialize(PORT_SPINLOCK *spinlock)
+{
+    if (!spinlock)
+        return NV_ERR_INVALID_POINTER;
+#if defined(__VXDKERNEL__)
+    nvx_rm_assert(__FILE__, __LINE__);
+    return NV_ERR_NOT_SUPPORTED;
+#else
+    nvx_rm_set(spinlock, 0, sizeof(*spinlock));
+    spinlock->Owner = InterlockedCompareExchangePointer(&g_nvxRmPoolOwner,
+                                                        NULL, NULL);
+    if (!spinlock->Owner || VideoPortCreateSpinLock(spinlock->Owner,
+                                                   &spinlock->Lock) != NO_ERROR) {
+        nvx_rm_set(spinlock, 0, sizeof(*spinlock));
+        return NV_ERR_OPERATING_SYSTEM;
+    }
+    return NV_OK;
+#endif
+}
+
+PORT_SPINLOCK *portSyncSpinlockCreate(PORT_MEM_ALLOCATOR *allocator)
+{
+    PORT_SPINLOCK *spinlock;
+    if (!allocator)
+        return NULL;
+    spinlock = (PORT_SPINLOCK *)PORT_ALLOC(allocator, sizeof(*spinlock));
+    if (!spinlock)
+        return NULL;
+    if (portSyncSpinlockInitialize(spinlock) != NV_OK) {
+        PORT_FREE(allocator, spinlock);
+        return NULL;
+    }
+    spinlock->Created = 1;
+    spinlock->Allocator = allocator;
+    return spinlock;
+}
+
+void portSyncSpinlockDestroy(PORT_SPINLOCK *spinlock)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!spinlock)
+        return;
+    allocator = spinlock->Created ? spinlock->Allocator : NULL;
+#if !defined(__VXDKERNEL__)
+    if (spinlock->Lock && spinlock->Owner)
+        VideoPortDeleteSpinLock(spinlock->Owner, spinlock->Lock);
+#endif
+    nvx_rm_set(spinlock, 0, sizeof(*spinlock));
+    if (allocator)
+        PORT_FREE(allocator, spinlock);
+}
+
+void portSyncSpinlockAcquire(PORT_SPINLOCK *spinlock)
+{
+    if (!spinlock) {
+        nvx_rm_assert(__FILE__, __LINE__);
+        return;
+    }
+#if defined(__VXDKERNEL__)
+    nvx_rm_assert(__FILE__, __LINE__);
+#else
+    VideoPortAcquireSpinLock(spinlock->Owner, spinlock->Lock,
+                             &spinlock->OldIrql);
+#endif
+}
+
+void portSyncSpinlockRelease(PORT_SPINLOCK *spinlock)
+{
+    if (!spinlock) {
+        nvx_rm_assert(__FILE__, __LINE__);
+        return;
+    }
+#if defined(__VXDKERNEL__)
+    nvx_rm_assert(__FILE__, __LINE__);
+#else
+    VideoPortReleaseSpinLock(spinlock->Owner, spinlock->Lock,
+                             spinlock->OldIrql);
+#endif
+}
+
+void nvx_rm_assert(const char *file, unsigned line)
+{
+    VideoPortDebugPrint(Error, "NVX OpenRM assertion: %s:%u\n",
+                        file ? file : "?", line);
+}
+
+/* The XP display miniport has no platform-neutral IMC BAR descriptor service.
+ * NvPort currently leaves the init state false, so shutdown never calls this;
+ * keep the unsupported boundary explicit if another caller requests it. */
+NV_STATUS portCpuExFreeImcBarDesc(PORT_CPU_BAR_DESC *descriptor)
+{
+    (void)descriptor;
+    return NV_ERR_NOT_SUPPORTED;
+}
+
+#if defined(NVX_OPENRM_FULL_RM) && !defined(__VXDKERNEL__)
+/* Linux OS-interface entrypoints reuse the XP NvPort implementation. */
+NV_STATUS NV_API_CALL os_alloc_mutex(void **mutex)
+{
+    if (!mutex)
+        return NV_ERR_INVALID_ARGUMENT;
+    *mutex = portSyncMutexCreate(portMemAllocatorGetGlobalNonPaged());
+    return *mutex ? NV_OK : NV_ERR_NO_MEMORY;
+}
+void NV_API_CALL os_free_mutex(void *mutex)
+{
+    portSyncMutexDestroy(mutex);
+}
+NV_STATUS NV_API_CALL os_acquire_mutex(void *mutex)
+{
+    if (!mutex || !portSyncExSafeToSleep())
+        return NV_ERR_INVALID_STATE;
+    return KeWaitForSingleObject(&((PORT_MUTEX *)mutex)->Object, 0, 0,
+                                 FALSE, NULL) == 0 ? NV_OK : NV_ERR_OPERATING_SYSTEM;
+}
+NV_STATUS NV_API_CALL os_cond_acquire_mutex(void *mutex)
+{
+    return portSyncMutexAcquireConditional(mutex) ? NV_OK : NV_ERR_TIMEOUT;
+}
+void NV_API_CALL os_release_mutex(void *mutex)
+{
+    portSyncMutexRelease(mutex);
+}
+void *NV_API_CALL os_alloc_semaphore(NvU32 count)
+{
+    return portSyncSemaphoreCreate(portMemAllocatorGetGlobalNonPaged(), count);
+}
+void NV_API_CALL os_free_semaphore(void *semaphore)
+{
+    portSyncSemaphoreDestroy(semaphore);
+}
+NV_STATUS NV_API_CALL os_acquire_semaphore(void *semaphore)
+{
+    if (!semaphore || !portSyncExSafeToSleep())
+        return NV_ERR_INVALID_STATE;
+    return KeWaitForSingleObject(&((PORT_SEMAPHORE *)semaphore)->Object,
+                                 0, 0, FALSE, NULL) == 0 ?
+           NV_OK : NV_ERR_OPERATING_SYSTEM;
+}
+NV_STATUS NV_API_CALL os_cond_acquire_semaphore(void *semaphore)
+{
+    return portSyncSemaphoreAcquireConditional(semaphore) ? NV_OK : NV_ERR_TIMEOUT;
+}
+NV_STATUS NV_API_CALL os_release_semaphore(void *semaphore)
+{
+    if (!semaphore)
+        return NV_ERR_INVALID_ARGUMENT;
+    return KeReleaseSemaphore(&((PORT_SEMAPHORE *)semaphore)->Object,
+                              0, 1, FALSE) >= 0 ? NV_OK : NV_ERR_OPERATING_SYSTEM;
+}
+void *NV_API_CALL os_alloc_rwlock(void) { return NvxNtRwLockCreate(); }
+void NV_API_CALL os_free_rwlock(void *lock) { NvxNtRwLockDestroy(lock); }
+NV_STATUS NV_API_CALL os_acquire_rwlock_read(void *lock)
+{ return NvxNtRwLockAcquire(lock, 0, 1) ? NV_OK : NV_ERR_INVALID_STATE; }
+NV_STATUS NV_API_CALL os_acquire_rwlock_write(void *lock)
+{ return NvxNtRwLockAcquire(lock, 1, 1) ? NV_OK : NV_ERR_INVALID_STATE; }
+NV_STATUS NV_API_CALL os_cond_acquire_rwlock_read(void *lock)
+{ return NvxNtRwLockAcquire(lock, 0, 0) ? NV_OK : NV_ERR_TIMEOUT; }
+NV_STATUS NV_API_CALL os_cond_acquire_rwlock_write(void *lock)
+{ return NvxNtRwLockAcquire(lock, 1, 0) ? NV_OK : NV_ERR_TIMEOUT; }
+void NV_API_CALL os_release_rwlock_read(void *lock) { NvxNtRwLockRelease(lock); }
+void NV_API_CALL os_release_rwlock_write(void *lock) { NvxNtRwLockRelease(lock); }
+NV_STATUS NV_API_CALL os_get_current_thread(NvU64 *thread)
+{
+    if (!thread)
+        return NV_ERR_INVALID_ARGUMENT;
+    *thread = portThreadGetCurrentThreadId();
+    return NV_OK;
+}
+NvBool NV_API_CALL os_semaphore_may_sleep(void) { return portSyncExSafeToSleep(); }
+#endif
+
+#if defined(NVX_OPENRM_FULL_RM)
+extern int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
+NvS32 NV_API_CALL os_vsnprintf(char *buffer, NvU32 bytes,
+                               const char *format, va_list args)
+{
+    int result;
+    if (!buffer || !bytes || !format)
+        return -1;
+    result = _vsnprintf(buffer, bytes, format, args);
+    buffer[bytes - 1] = 0;
+    return result;
+}
+NvS32 NV_API_CALL os_snprintf(char *buffer, NvU32 bytes,
+                              const char *format, ...)
+{
+    va_list args;
+    NvS32 result;
+    va_start(args, format);
+    result = os_vsnprintf(buffer, bytes, format, args);
+    va_end(args);
+    return result;
+}
+int NV_API_CALL nv_printf(NvU32 level, const char *format, ...)
+{
+    char buffer[768];
+    va_list args;
+    int result;
+    va_start(args, format);
+    result = os_vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    VideoPortDebugPrint(level >= NV_DBG_WARNINGS ? 0 : 1, "%s", buffer);
+    return result;
+}
+#endif

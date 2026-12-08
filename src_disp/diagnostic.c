@@ -172,6 +172,11 @@ VOID NvxDispLogEvent(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
     NvxDispDebugPrint("stage=%08lx v0=%08lx v1=%08lx v2=%08lx\n",
         stage, value0, value1, value2);
 #ifdef NVX_DISP_SERIAL_DIAGNOSTIC
+    if (!NVX_DISP_PROFILE_ESCAPE ||
+        stage==0x4553434dUL || stage==0x45534350UL ||
+        stage==0x45534351UL || stage==0x45534357UL ||
+        stage==0x45534377UL || stage==0x45534346UL ||
+        stage==0x45534348UL) {
     {
         CHAR line[48];
         ULONG values[4] = {stage, value0, value1, value2};
@@ -194,6 +199,7 @@ VOID NvxDispLogEvent(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
             if(poll==10000 || ready==0xff) break;
             __asm__ __volatile__("outb %0, %1" : : "a"((UCHAR)line[i]), "Nd"((USHORT)0x3f8));
         }
+    }
     }
 #endif
 }

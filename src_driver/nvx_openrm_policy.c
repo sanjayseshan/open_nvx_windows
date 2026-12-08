@@ -12,7 +12,7 @@ NV_STATUS nvx_openrm_work_submit_token(NvU32 chid,NvU32 runlist,NvU32 *token)
     OBJGPU gpu={0};
     KernelFifo fifo={0};
     if(!token||chid>=4096U||runlist>=128U) return NV_ERR_INVALID_ARGUMENT;
-    return kfifoGenerateWorkSubmitToken_GA100(&gpu,&fifo,&channel,token,NV_TRUE);
+    return kfifoGenerateWorkSubmitToken_TU102(&gpu,&fifo,&channel,token,NV_TRUE);
 }
 
 NV_STATUS nvx_openrm_context_init_entry(NvU32 id,NvU64 physical,NvU64 size,
@@ -101,7 +101,11 @@ static NV_STATUS nvx_openrm_invalidate_external_locked(void *bar0,NvU32 barBytes
     (void)kgmmuSetTlbInvalidateMembarWarParameters_TU102(&gpu,&mmu,&params);
     status=kgmmuSetTlbInvalidationScope_GA100(&gpu,&mmu,
         NV_GMMU_INVAL_SCOPE_NON_LINK_TLBS,&params);
-    if(status!=NV_OK) return status;
+    /* The upstream Turing HAL deliberately returns NOT_SUPPORTED for the
+     * scope field, which Turing does not implement. Upstream GMMU flush paths
+     * accept that result and still commit the invalidate. Ampere/Ada use the
+     * GA100 scope helper and must succeed before the register is written. */
+    if(status!=NV_OK&&status!=NV_ERR_NOT_SUPPORTED) return status;
     __sync_synchronize();
     return kgmmuCommitTlbInvalidate_TU102(&gpu,&mmu,&params);
 }

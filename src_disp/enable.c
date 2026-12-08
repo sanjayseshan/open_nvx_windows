@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * Implements DDI entry points, physical device creation, and GDI hook routing.
  */

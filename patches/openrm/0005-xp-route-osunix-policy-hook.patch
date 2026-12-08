@@ -1,0 +1,11 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/osunix.c
++++ b/src/nvidia/arch/nvalloc/unix/src/osunix.c
+@@ -37,7 +37,7 @@
+  * OS specific initialization for the OS object
+  */
+ void
+-osInitObjOS(OBJOS *pOS)
++nvxUnix_osInitObjOS(OBJOS *pOS)
+ {
+     // Linux-specific defaults
+     pOS->setProperty(pOS, PDB_PROP_OS_ONDEMAND_VBLANK_CONTROL_ENABLE_DEFAULT,

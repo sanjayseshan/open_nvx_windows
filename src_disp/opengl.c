@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * OpenGL Pipeline: DDI pixel format negotiation and swap buffer synchronization.
  */
@@ -7,12 +7,81 @@
 #include "driver.h"
 #include "opengl_icd.h"
 
+#if NVX_DISP_PROFILE_ESCAPE
+/* Low-rate profiling for the DDI-to-miniport boundary. Aggregate every
+ * batch escape so slow calls do not bias a periodic sample. */
+static volatile LONG g_NvxEscapeCalls;
+static volatile LONG g_NvxBatchEscapeSamples;
+static volatile LONG g_NvxBatchEscapeValidateCycles;
+static volatile LONG g_NvxBatchEscapeEngCycles;
+static volatile LONG g_NvxBatchEscapeEngMin = 0x7fffffff;
+static volatile LONG g_NvxBatchEscapeEngMax;
+static volatile LONG g_NvxBatchEscapeQpcTicks;
+static volatile LONG g_NvxBatchEscapeQpcSamples;
+static volatile LONG g_NvxQpcFrequencyLogged;
+static volatile LONG g_NvxWaitEscapeSamples;
+static volatile LONG g_NvxWaitEscapeValidateCycles;
+static volatile LONG g_NvxWaitEscapeEngCycles;
+static volatile LONG g_NvxWaitEscapeEngMin = 0x7fffffff;
+static volatile LONG g_NvxWaitEscapeEngMax;
+
+static VOID
+NvxDispUpdateMin(volatile LONG *target, ULONG value)
+{
+    LONG oldValue=InterlockedCompareExchange(target,0,0);
+    while(value<(ULONG)oldValue) {
+        LONG seen=InterlockedCompareExchange(target,(LONG)value,oldValue);
+        if(seen==oldValue) break;
+        oldValue=seen;
+    }
+}
+
+static VOID
+NvxDispUpdateMax(volatile LONG *target, ULONG value)
+{
+    LONG oldValue=InterlockedCompareExchange(target,0,0);
+    while(value>(ULONG)oldValue) {
+        LONG seen=InterlockedCompareExchange(target,(LONG)value,oldValue);
+        if(seen==oldValue) break;
+        oldValue=seen;
+    }
+}
+
+static __inline ULONG
+NvxDispReadTscLow(VOID)
+{
+    ULONG low, high;
+    __asm__ __volatile__("rdtsc" : "=a"(low), "=d"(high));
+    (void)high;
+    return low;
+}
+#endif
+
 ULONG APIENTRY
 DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
           ULONG cjOut,PVOID pvOut)
 {
     PPDEV ppdev;
     ULONG returned=0,code=0,status;
+#if NVX_DISP_PROFILE_ESCAPE
+    BOOLEAN profileSample=FALSE,profileWait=FALSE;
+    BOOLEAN profileQpcSample=FALSE;
+    ULONG profileEntryTsc=0,profileEngStartTsc=0;
+    LONGLONG profileQpcStart=0;
+    ULONG escapeCall=(ULONG)InterlockedIncrement(&g_NvxEscapeCalls);
+
+    if((escapeCall&0x3fffUL)==0)
+        NvxDispLogEvent(0x45534351UL,iEsc,escapeCall,0);
+
+    if(iEsc==NVX_ESCAPE_3D_SUBMIT_BATCH) {
+        profileSample=TRUE;
+        profileQpcSample=(escapeCall&0x3ffUL)==0;
+        profileEntryTsc=NvxDispReadTscLow();
+    } else if(iEsc==NVX_ESCAPE_3D_WAIT) {
+        profileWait=TRUE;
+        profileEntryTsc=NvxDispReadTscLow();
+    }
+#endif
 
     /* Windows 2000/XP OpenGL32 discovers an ICD through these legacy
        DrvEscape queries. The ICD is selected by the `nvxdisp` registry key. */
@@ -39,7 +108,8 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
             requested==NVX_ESCAPE_3D_UPLOAD_SPANS ||
             requested==NVX_ESCAPE_3D_CLIENT_OPEN ||
             requested==NVX_ESCAPE_3D_CLIENT_CLOSE ||
-            requested==NVX_ESCAPE_3D_CHANNEL_LEASE;
+            requested==NVX_ESCAPE_3D_CHANNEL_LEASE ||
+            requested==NVX_ESCAPE_OPENRM_RMAPI;
         return returned;
     }
     if(iEsc==OPENGL_GETINFO) {
@@ -156,11 +226,97 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
         if(cjIn!=sizeof(NVX_3D_MAP_BUFFER)||!pvIn||
            cjOut<sizeof(NVX_3D_MAP_BUFFER)||!pvOut) return 0;
         code=IOCTL_NVX_3D_MAP_BUFFER;break;
+    case NVX_ESCAPE_OPENRM_RMAPI: {
+        NVX_OPENRM_RMAPI_REQUEST request;
+        if(cjIn!=sizeof(request)||cjOut<sizeof(request)||!pvIn||!pvOut)
+            return 0;
+        memcpy(&request,pvIn,sizeof(request));
+        if(request.Size!=sizeof(request)||request.Reserved||
+           request.ApiBytes>sizeof(request.Api)||
+           (request.Operation!=NVX_OPENRM_RMAPI_ALLOC&&
+            request.Operation!=NVX_OPENRM_RMAPI_FREE&&
+            request.Operation!=NVX_OPENRM_RMAPI_CONTROL&&
+            request.Operation!=NVX_OPENRM_RMAPI_MAP_MEMORY&&
+            request.Operation!=NVX_OPENRM_RMAPI_UNMAP_MEMORY&&
+            request.Operation!=NVX_OPENRM_RMAPI_DUP_OBJECT&&
+            request.Operation!=NVX_OPENRM_RMAPI_SHARE&&
+            request.Operation!=NVX_OPENRM_RMAPI_ALLOC_WITH_ACCESS))
+            return 0;
+        code=IOCTL_NVX_OPENRM_RMAPI;break;
+    }
     default:
         return 0;
     }
+#if NVX_DISP_PROFILE_ESCAPE
+    if(profileQpcSample) {
+        if(InterlockedCompareExchange(&g_NvxQpcFrequencyLogged,1,0)==0) {
+            LONGLONG frequency=0;
+            EngQueryPerformanceFrequency(&frequency);
+            NvxDispLogEvent(0x45534346UL,(ULONG)frequency,
+                            (ULONG)((ULONGLONG)frequency>>32),escapeCall);
+        }
+        EngQueryPerformanceCounter(&profileQpcStart);
+    }
+    if(profileSample||profileWait) {
+        profileEngStartTsc=NvxDispReadTscLow();
+        if(profileSample)
+            InterlockedExchangeAdd(&g_NvxBatchEscapeValidateCycles,
+                                   profileEngStartTsc-profileEntryTsc);
+        else
+            InterlockedExchangeAdd(&g_NvxWaitEscapeValidateCycles,
+                                   profileEngStartTsc-profileEntryTsc);
+    }
+#endif
     status=EngDeviceIoControl(ppdev->hDriver,code,pvIn,cjIn,pvOut,cjOut,
                               &returned);
+#if NVX_DISP_PROFILE_ESCAPE
+    if(profileSample||profileWait) {
+        ULONG engCycles=NvxDispReadTscLow()-profileEngStartTsc;
+        if(profileQpcSample) {
+            LONGLONG qpcEnd=0;
+            EngQueryPerformanceCounter(&qpcEnd);
+            if(qpcEnd>profileQpcStart &&
+               qpcEnd-profileQpcStart<0x7fffffffLL) {
+                InterlockedExchangeAdd(&g_NvxBatchEscapeQpcTicks,
+                    (LONG)(qpcEnd-profileQpcStart));
+                InterlockedIncrement(&g_NvxBatchEscapeQpcSamples);
+            }
+        }
+        volatile LONG *samplesCounter=profileSample?
+            &g_NvxBatchEscapeSamples:&g_NvxWaitEscapeSamples;
+        volatile LONG *validateCounter=profileSample?
+            &g_NvxBatchEscapeValidateCycles:&g_NvxWaitEscapeValidateCycles;
+        volatile LONG *engCounter=profileSample?
+            &g_NvxBatchEscapeEngCycles:&g_NvxWaitEscapeEngCycles;
+        volatile LONG *minCounter=profileSample?
+            &g_NvxBatchEscapeEngMin:&g_NvxWaitEscapeEngMin;
+        volatile LONG *maxCounter=profileSample?
+            &g_NvxBatchEscapeEngMax:&g_NvxWaitEscapeEngMax;
+        ULONG samples=(ULONG)InterlockedIncrement(samplesCounter);
+        InterlockedExchangeAdd(engCounter,engCycles>>8);
+        NvxDispUpdateMin(minCounter,engCycles);
+        NvxDispUpdateMax(maxCounter,engCycles);
+        if((samples&0x3fffUL)==0) {
+            ULONG validateCycles=(ULONG)InterlockedExchange(validateCounter,0);
+            ULONG scaledEngCycles=(ULONG)InterlockedExchange(engCounter,0);
+            ULONG minCycles=(ULONG)InterlockedCompareExchange(minCounter,0,0);
+            ULONG maxCycles=(ULONG)InterlockedCompareExchange(maxCounter,0,0);
+            if(profileSample) {
+                NvxDispLogEvent(0x45534350UL,validateCycles,scaledEngCycles,
+                                0x4000UL);
+                NvxDispLogEvent(0x4553434dUL,minCycles,maxCycles,samples);
+                NvxDispLogEvent(0x45534348UL,
+                    (ULONG)InterlockedExchange(&g_NvxBatchEscapeQpcTicks,0),
+                    (ULONG)InterlockedExchange(&g_NvxBatchEscapeQpcSamples,0),
+                    samples);
+            } else {
+                NvxDispLogEvent(0x45534357UL,validateCycles,scaledEngCycles,
+                                0x4000UL);
+                NvxDispLogEvent(0x45534377UL,minCycles,maxCycles,samples);
+            }
+        }
+    }
+#endif
     if(status) return 0;
     return returned?returned:1;
 }

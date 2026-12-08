@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * Screen modes, PDEV initialization, Palette and Surface management.
  */
@@ -398,7 +398,8 @@ DrvEnablePDEV(
     pdi->cxDither        = 0;
     pdi->cyDither        = 0;
     pdi->hpalDefault     = 0;
-    pdi->flGraphicsCaps2 = 0;
+    /* DrvSetPointerShape accepts and uploads premultiplied alpha shapes. */
+    pdi->flGraphicsCaps2 = GCAPS2_ALPHACURSOR;
 
     if (ppdev->BitsPerPixel == 8)
     {
@@ -527,31 +528,33 @@ DrvEnableSurface(
         ULONG framebufferBytes=ppdev->ScreenDelta*ppdev->ScreenHeight;
         BOOL haveGpuScanout=!ioctlStatus &&
             outBytes==sizeof(ppdev->ScreenGpuVaBase) && ppdev->ScreenGpuVaBase;
-        if (!haveGpuScanout) {
-            /* A mapped BAR aperture is not proof of active scanout. Until a
-               verified GSP scanout surface exists, reject this DDI surface so
-               XP can return to its safe VGA fallback instead of showing black. */
-            NvxDispLogEvent(16,ioctlStatus,VideoMemoryInfo.FrameBufferLength,
-                            framebufferBytes);
+        /* Always give GDI a coherent system-memory bitmap. If the optional
+           GSP copy VA is unavailable, NvxUploadSurfaceRect presents changed
+           rows through the mapped pitch-linear RM allocation with CPU copies.
+           This avoids exposing BAR1 directly as a GDI bitmap, which lets GDI
+           bypass the driver's presentation bookkeeping for some raster ops. */
+        if (!ppdev->MappedFramebuffer ||
+            VideoMemoryInfo.FrameBufferLength < framebufferBytes) {
+            NvxDispLogEvent(16,ioctlStatus,
+                VideoMemoryInfo.FrameBufferLength,framebufferBytes);
             DrvDisableSurface(dhpdev);
             return NULL;
         }
-        /* Keep authoritative GDI pixels in system memory and present them
-           through the verified GSP copy channel. */
-        ppdev->ScreenPtr = EngAllocMem(0, framebufferBytes, ALLOC_TAG);
+        ppdev->ScreenPtr=EngAllocMem(FL_ZERO_MEMORY,framebufferBytes,ALLOC_TAG);
         if (!ppdev->ScreenPtr) {
             DrvDisableSurface(dhpdev);
             return NULL;
         }
-        memset(ppdev->ScreenPtr, 0, framebufferBytes);
         ppdev->PresentedPixels=EngAllocMem(FL_ZERO_MEMORY,
             framebufferBytes,ALLOC_TAG);
         if(!ppdev->PresentedPixels) {
             DrvDisableSurface(dhpdev);
             return NULL;
         }
+        ppdev->DirectFramebuffer=FALSE;
         ppdev->PresentationValid=FALSE;
-        NvxDispLogEvent(17,0,framebufferBytes,ppdev->ModeIndex);
+        NvxDispLogEvent(haveGpuScanout?17:19,haveGpuScanout,
+                        framebufferBytes,ppdev->ModeIndex);
     }
     ppdev->PresentationValid=FALSE;
 
@@ -568,7 +571,8 @@ DrvEnableSurface(
     ScreenSize.cx = ppdev->ScreenWidth;
     ScreenSize.cy = ppdev->ScreenHeight;
 
-    /* Create the primary GDI bitmap on coherent system memory. */
+    /* Use the verified GSP shadow when available, otherwise use the RM-backed
+       BAR1 mapping established by the miniport's successful NVKMS modeset. */
     hSurface = (HSURF)EngCreateBitmap(ScreenSize, ppdev->ScreenDelta, BitmapType,
                                       (ppdev->ScreenDelta > 0) ? BMF_TOPDOWN : 0,
                                       ppdev->ScreenPtr);
@@ -588,6 +592,16 @@ DrvEnableSurface(
     }
 
     ppdev->hSurfEng = hSurface;
+    {
+        SURFOBJ *screenSurface=EngLockSurface(hSurface);
+        if (screenSurface) {
+            RECTL fullScreen={0,0,(LONG)ppdev->ScreenWidth,
+                              (LONG)ppdev->ScreenHeight};
+            (void)NvxUploadSurfaceRect(ppdev,screenSurface,&fullScreen,
+                                       NVX_UPLOAD_KIND_COPYBITS);
+            EngUnlockSurface(screenSurface);
+        }
+    }
     NvxGdiTrace(ppdev->hDriver,12,ppdev->ScreenWidth,ppdev->ScreenHeight,
                 ppdev->BitsPerPixel);
     return hSurface;
@@ -613,13 +627,15 @@ DrvDisableSurface(
     if (ppdev->hDriver) {
         NvxDispFlushMiniportLog(ppdev->hDriver);
     }
-    if (ppdev->ScreenPtr) EngFreeMem(ppdev->ScreenPtr);
+    if (ppdev->ScreenPtr && !ppdev->DirectFramebuffer)
+        EngFreeMem(ppdev->ScreenPtr);
     if (ppdev->PresentedPixels) EngFreeMem(ppdev->PresentedPixels);
     if (ppdev->CopyScratch) EngFreeMem(ppdev->CopyScratch);
     ppdev->CopyScratch=NULL;
     ppdev->CopyScratchBytes=0;
     ppdev->PresentedPixels=NULL;
     ppdev->PresentationValid=FALSE;
+    ppdev->DirectFramebuffer=FALSE;
     ppdev->ScreenPtr = NULL;
     ppdev->MappedFramebuffer = NULL;
 }
@@ -705,6 +721,40 @@ DrvSynchronize(
     IN DHPDEV dhpdev,
     IN RECTL *prcl)
 {
+    PPDEV ppdev=(PPDEV)dhpdev;
+    SURFOBJ *pso;
+    RECTL fullScreen;
+    (void)prcl;
+    if(!ppdev||!ppdev->hSurfEng) return;
+    pso=EngLockSurface(ppdev->hSurfEng);
+    if(!pso) return;
+    fullScreen.left=0;fullScreen.top=0;
+    fullScreen.right=(LONG)ppdev->ScreenWidth;
+    fullScreen.bottom=(LONG)ppdev->ScreenHeight;
+    (void)NvxUploadSurfaceRect(ppdev,pso,&fullScreen,
+                               NVX_UPLOAD_KIND_COPYBITS);
+    EngUnlockSurface(pso);
+}
+
+static volatile LONG g_NvxCursorDiagCount;
+
+static VOID
+NvxCursorLog(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
+{
+    if (__sync_fetch_and_add(&g_NvxCursorDiagCount, 1) < 48)
+        NvxDispLogEvent(stage, value0, value1, value2);
+}
+
+static VOID
+NvxSetHardwareCursorVisible(PPDEV ppdev, BOOLEAN visible)
+{
+    ULONG request[4] = {0, 0, visible ? 1U : 0U, 0};
+    ULONG bytes = 0;
+
+    if (ppdev && ppdev->hDriver &&
+        EngDeviceIoControl(ppdev->hDriver, 0x00230880UL, request,
+                           sizeof(request), NULL, 0, &bytes) == 0)
+        ppdev->HwCursorVisible = visible;
 }
 
 ULONG APIENTRY
@@ -720,13 +770,176 @@ DrvSetPointerShape(
     RECTL *prcl,
     FLONG fl)
 {
-    ULONG result=EngSetPointerShape(pso,psoMask,psoColor,pxlo,xHot,yHot,x,y,prcl,fl);
-    if(pso && pso->dhpdev) {
-        PPDEV ppdev=(PPDEV)pso->dhpdev;
-        RECTL full={0,0,(LONG)ppdev->ScreenWidth,(LONG)ppdev->ScreenHeight};
-        (void)NvxUploadSurfaceRect(ppdev,pso,&full,NVX_UPLOAD_KIND_COPYBITS);
+    PPDEV ppdev = (pso && pso->dhpdev) ? (PPDEV)pso->dhpdev : NULL;
+    typedef struct { ULONG Width; ULONG Height; ULONG Visible; ULONG Reserved; ULONG Pixels[64 * 64]; } NVX_CURSOR_IMAGE_IOCTL;
+    NVX_CURSOR_IMAGE_IOCTL *ioctlBuf;
+    ULONG w = 0, h = 0, ix, iy, bytes = 0;
+    BOOL ok = FALSE;
+
+    NvxCursorLog(0x120, psoMask ? psoMask->iBitmapFormat : 0,
+                 psoColor ? psoColor->iBitmapFormat : 0, fl);
+
+    if ((fl & ~(SPS_CHANGE | SPS_ALPHA)) != 0 ||
+        ((fl & SPS_ALPHA) && (psoMask || !psoColor ||
+                              psoColor->iBitmapFormat != BMF_32BPP))) {
+        NvxCursorLog(0x122, 1, fl,
+                     psoColor ? psoColor->iBitmapFormat : 0);
+        NvxSetHardwareCursorVisible(ppdev, FALSE);
+        if (ppdev) ppdev->HwCursorActive = FALSE;
+        {
+            ULONG result = EngSetPointerShape(pso, psoMask, psoColor,
+                pxlo, xHot, yHot, x, y, prcl, fl);
+            if (ppdev && prcl && prcl->right > prcl->left &&
+                prcl->bottom > prcl->top)
+                (void)NvxUploadSurfaceRect(ppdev, pso, prcl,
+                                           NVX_UPLOAD_KIND_COPYBITS);
+            NvxCursorLog(0x124, result, (ULONG)x, (ULONG)y);
+            return result;
+        }
     }
-    return result;
+
+    if (ppdev && ppdev->hDriver) {
+        if (!psoMask && !psoColor) {
+            NvxSetHardwareCursorVisible(ppdev, FALSE);
+            ppdev->HwCursorActive = FALSE;
+            return SPS_ACCEPT_NOEXCLUDE;
+        }
+        ioctlBuf = (NVX_CURSOR_IMAGE_IOCTL *)EngAllocMem(FL_ZERO_MEMORY, sizeof(*ioctlBuf), ALLOC_TAG);
+        if (ioctlBuf) {
+            if (psoColor &&
+                psoColor->sizlBitmap.cx > 0 && psoColor->sizlBitmap.cy > 0 &&
+                psoColor->sizlBitmap.cx <= 64 && psoColor->sizlBitmap.cy <= 64) {
+                w = (ULONG)psoColor->sizlBitmap.cx;
+                h = (ULONG)psoColor->sizlBitmap.cy;
+                if ((fl & SPS_ALPHA) && psoColor->iBitmapFormat == BMF_32BPP && psoColor->pvScan0) {
+                    for (iy = 0; iy < h; ++iy) {
+                        const ULONG *src = (const ULONG *)((const BYTE *)psoColor->pvScan0 + iy * psoColor->lDelta);
+                        for (ix = 0; ix < w; ++ix)
+                            ioctlBuf->Pixels[iy * w + ix] = src[ix];
+                    }
+                    ok = TRUE;
+                } else if (!(fl & SPS_ALPHA) && psoColor->pvScan0 &&
+                           (psoColor->iBitmapFormat == BMF_32BPP ||
+                           psoColor->iBitmapFormat == BMF_24BPP ||
+                           psoColor->iBitmapFormat == BMF_16BPP ||
+                           psoColor->iBitmapFormat == BMF_8BPP ||
+                           psoColor->iBitmapFormat == BMF_4BPP)) {
+                    for (iy = 0; iy < h; ++iy) {
+                        const BYTE *src = (const BYTE *)psoColor->pvScan0 + iy * psoColor->lDelta;
+                        const BYTE *andRow = (psoMask && psoMask->pvScan0 && psoMask->iBitmapFormat == BMF_1BPP)
+                            ? ((const BYTE *)psoMask->pvScan0 + iy * psoMask->lDelta) : NULL;
+                        for (ix = 0; ix < w; ++ix) {
+                            ULONG raw = 0, rgb = 0;
+                            BYTE maskBit = andRow ? ((andRow[ix >> 3] >> (7U - (ix & 7U))) & 1U) : 0U;
+                            if (psoColor->iBitmapFormat == BMF_32BPP) {
+                                raw = ((const ULONG *)src)[ix];
+                                rgb = raw & 0x00FFFFFFUL;
+                            } else if (psoColor->iBitmapFormat == BMF_24BPP) {
+                                rgb = ((ULONG)src[ix * 3 + 2] << 16) | ((ULONG)src[ix * 3 + 1] << 8) | src[ix * 3];
+                            } else if (psoColor->iBitmapFormat == BMF_16BPP) {
+                                raw = ((const USHORT *)src)[ix];
+                                rgb = pxlo ? XLATEOBJ_iXlate(pxlo, raw) :
+                                    ((((raw >> 11) & 0x1F) * 255 / 31) << 16) |
+                                    ((((raw >> 5) & 0x3F) * 255 / 63) << 8) |
+                                    ((raw & 0x1F) * 255 / 31);
+                            } else if (psoColor->iBitmapFormat == BMF_8BPP) {
+                                raw = src[ix];
+                                rgb = pxlo ? XLATEOBJ_iXlate(pxlo, raw) : (raw | (raw << 8) | (raw << 16));
+                            } else {
+                                raw = (ix & 1U) ? (src[ix >> 1] & 0x0FU) : (src[ix >> 1] >> 4);
+                                rgb = pxlo ? XLATEOBJ_iXlate(pxlo, raw) : (raw * 0x111111UL);
+                            }
+                            ioctlBuf->Pixels[iy * w + ix] = (andRow && maskBit)
+                                ? 0x00000000UL : (0xFF000000UL | (rgb & 0x00FFFFFFUL));
+                        }
+                    }
+                    ok = TRUE;
+                }
+                } else if (!(fl & SPS_ALPHA) && psoMask && psoMask->pvScan0 && psoMask->iBitmapFormat == BMF_1BPP &&
+                       psoMask->sizlBitmap.cx > 0 && psoMask->sizlBitmap.cy >= 2 &&
+                       psoMask->sizlBitmap.cx <= 64 && (psoMask->sizlBitmap.cy / 2) <= 64) {
+                w = (ULONG)psoMask->sizlBitmap.cx;
+                h = (ULONG)(psoMask->sizlBitmap.cy / 2);
+                for (iy = 0; iy < h; ++iy) {
+                    const BYTE *andRow = (const BYTE *)psoMask->pvScan0 + iy * psoMask->lDelta;
+                    const BYTE *xorRow = (const BYTE *)psoMask->pvScan0 + (iy + h) * psoMask->lDelta;
+                    for (ix = 0; ix < w; ++ix) {
+                        BYTE maskBit = (andRow[ix >> 3] >> (7U - (ix & 7U))) & 1U;
+                        BYTE xorBit  = (xorRow[ix >> 3] >> (7U - (ix & 7U))) & 1U;
+                        ULONG px;
+
+                        /* Windows monochrome pointers use AND/XOR truth
+                         * table semantics: 00=black, 01=white, 10=transparent,
+                         * 11=invert. Alpha cursors cannot represent invert. */
+                        if (maskBit && xorBit) {
+                            ok = FALSE;
+                            break;
+                        }
+                        if (!maskBit)
+                            px = xorBit ? 0xFFFFFFFFUL : 0xFF000000UL;
+                        else
+                            px = 0x00000000UL;
+                        ioctlBuf->Pixels[iy * w + ix] = px;
+                    }
+                    if (!ok && ix < w)
+                        break;
+                }
+                if (ok || iy == h)
+                    ok = TRUE;
+            }
+            if (ok) {
+                ioctlBuf->Width = w;
+                ioctlBuf->Height = h;
+                /* The secondary PDEV uses negative X when the pointer is
+                 * owned by another display. Upload its new shape without
+                 * showing it there; DrvMovePointer restores visibility when
+                 * the pointer returns to this PDEV. */
+                ioctlBuf->Visible = x < 0 ? 0U : 1U;
+                if (EngDeviceIoControl(ppdev->hDriver, 0x00230880UL,
+                                       ioctlBuf, 16U + w * h * 4U, NULL, 0, &bytes) == 0) {
+                    ppdev->CursorHotX = (ULONG)(xHot > 0 ? xHot : 0);
+                    ppdev->CursorHotY = (ULONG)(yHot > 0 ? yHot : 0);
+                    ppdev->HwCursorActive = TRUE;
+                    ppdev->HwCursorVisible = ioctlBuf->Visible != 0;
+                    if (ioctlBuf->Visible) {
+                        { LONG pos[2] = { x - (LONG)ppdev->CursorHotX,
+                                          y - (LONG)ppdev->CursorHotY };
+                          ULONG moveStatus = EngDeviceIoControl(ppdev->hDriver,
+                              0x00230884UL, pos, sizeof(pos), NULL, 0, &bytes);
+                          NvxCursorLog(0x121, (w << 16) | h, moveStatus,
+                              ((ULONG)ppdev->CursorHotX << 16) | ppdev->CursorHotY); }
+                    } else {
+                        NvxCursorLog(0x121, (w << 16) | h, 1,
+                            ((ULONG)ppdev->CursorHotX << 16) | ppdev->CursorHotY);
+                    }
+                    EngFreeMem(ioctlBuf);
+                    return SPS_ACCEPT_NOEXCLUDE;
+                }
+            }
+            EngFreeMem(ioctlBuf);
+        }
+    }
+
+    NvxCursorLog(0x122, 2, fl,
+                 psoColor ? psoColor->iBitmapFormat :
+                 (psoMask ? psoMask->iBitmapFormat : 0));
+    /* Keep the last valid hardware cursor if NVKMS rejects a replacement.
+     * Falling back here makes every subsequent pointer move upload a GDI
+     * cursor rectangle to scanout, which is noticeably slower. */
+    if (ppdev && ppdev->HwCursorActive && ppdev->HwCursorVisible)
+        return SPS_ACCEPT_NOEXCLUDE;
+    NvxSetHardwareCursorVisible(ppdev, FALSE);
+    if (ppdev) ppdev->HwCursorActive = FALSE;
+    {
+        ULONG result = EngSetPointerShape(pso, psoMask, psoColor, pxlo,
+                                          xHot, yHot, x, y, prcl, fl);
+        if (ppdev && prcl && prcl->right > prcl->left &&
+            prcl->bottom > prcl->top)
+            (void)NvxUploadSurfaceRect(ppdev, pso, prcl,
+                                       NVX_UPLOAD_KIND_COPYBITS);
+        NvxCursorLog(0x124, result, (ULONG)x, (ULONG)y);
+        return result;
+    }
 }
 
 VOID APIENTRY
@@ -736,10 +949,29 @@ DrvMovePointer(
     LONG y,
     RECTL *prcl)
 {
-    EngMovePointer(pso,x,y,prcl);
-    if(pso && pso->dhpdev) {
-        PPDEV ppdev=(PPDEV)pso->dhpdev;
-        RECTL full={0,0,(LONG)ppdev->ScreenWidth,(LONG)ppdev->ScreenHeight};
-        (void)NvxUploadSurfaceRect(ppdev,pso,&full,NVX_UPLOAD_KIND_COPYBITS);
+    PPDEV ppdev = (pso && pso->dhpdev) ? (PPDEV)pso->dhpdev : NULL;
+    if (ppdev && ppdev->HwCursorActive && ppdev->hDriver) {
+        ULONG bytes = 0;
+        if (x < 0) {
+            NvxSetHardwareCursorVisible(ppdev, FALSE);
+        } else {
+            LONG pos[2] = { x - (LONG)ppdev->CursorHotX,
+                            y - (LONG)ppdev->CursorHotY };
+            if (!ppdev->HwCursorVisible)
+                NvxSetHardwareCursorVisible(ppdev, TRUE);
+            {
+                ULONG moveStatus = EngDeviceIoControl(ppdev->hDriver,
+                    0x00230884UL, pos, sizeof(pos), NULL, 0, &bytes);
+                NvxCursorLog(0x123, (ULONG)x, (ULONG)y,
+                             (moveStatus << 2) | (ppdev->HwCursorVisible ? 2U : 0U) |
+                             (ppdev->HwCursorActive ? 1U : 0U));
+            }
+        }
+        return;
     }
+    EngMovePointer(pso,x,y,prcl);
+    if (ppdev && prcl && prcl->right > prcl->left &&
+        prcl->bottom > prcl->top)
+        (void)NvxUploadSurfaceRect(ppdev, pso, prcl,
+                                   NVX_UPLOAD_KIND_COPYBITS);
 }

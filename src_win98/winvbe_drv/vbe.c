@@ -1043,9 +1043,9 @@ static void nvx_add_mode(WORD w, WORD h, BYTE bpp)
 static int nvx_init_modes(void)
 {
 #ifdef SECONDARY_HEAD
-    DBG("NVX2: Initializing native GA104 secondary display modes (Head 1, LFB=0xE2000000)...\n");
+    DBG("NVX2: Initializing native secondary display modes (Head 1)...\n");
 #else
-    DBG("NVX: Initializing native GA104 display modes...\n");
+    DBG("NVX: Initializing native display modes...\n");
 #endif
     g.vbever = 0x300;
     g.totalmem64k = 4096; /* 256MB */
@@ -1054,7 +1054,7 @@ static int nvx_init_modes(void)
 
     /* These fallback entries must have a matching VBE mode-set candidate.
        Do not advertise arbitrary EDID modes here: mode metadata alone does
-       not program GA104 scanout. The normal VBE path below uses the modes
+       not program native scanout. The normal VBE path below uses the modes
        actually returned by the option ROM. */
     nvx_add_mode(1920, 1080, 32); /* VBE 0x177 */
     nvx_add_mode(640, 480, 16);   /* VBE 0x111 */
@@ -1086,7 +1086,7 @@ int vbe_probe(void)
     rmr.eax = 0x4F00; rmr.es = g.dosbuf_seg; rmr.edi = 0;
     if (!int10(&rmr) || (WORD)rmr.eax != 0x004F ||
         info[0] != 'V' || info[1] != 'E' || info[2] != 'S' || info[3] != 'A') {
-        DBG("VBE: not present (ax=%x); falling back to native GA104 modes\n", (WORD)rmr.eax);
+        DBG("VBE: not present (ax=%x); falling back to native modes\n", (WORD)rmr.eax);
         return nvx_init_modes();
     }
     g.vbever = *(LPWORD)(info + 4);
@@ -1103,8 +1103,8 @@ int vbe_probe(void)
     while (ml && n < 140 && ml[n] != 0xFFFF)
         { list[n] = ml[n]; n++; }
 
-    /* RTX 3070 VBIOS omits 0x177 (1920x1080) and other modes from 4F00h enumeration list.
-       Proactively add high-res VESA modes so they get probed via 4F01h. */
+    /* Some VBIOS implementations omit common modes from the 4F00h list.
+       Probe standard VESA mode IDs through 4F01h as a fallback. */
     {
         static const WORD cand_modes[] = {
             0x177, 0x171, 0x170, 0x11B, 0x11A, 0x118, 0x117, 0x115, 0x114, 0x112, 0x111, 0x107, 0x105, 0
@@ -1159,8 +1159,8 @@ int vbe_probe(void)
         DBG("NVX2 [MODE]: native head-1 QHD mode added from EDID; primary VBE list unchanged\n");
     }
 #else
-    /* The VBE BIOS on GA104 does not enumerate QHD. Add it only when the
-       ring-0 GSP reports a real native primary timing; the mode setter below
+    /* Add QHD only when the ring-0 GSP reports a real native primary timing;
+       the mode setter below
        commits that timing through the shared EVO scanout path. */
     if (g.win9x) {
         WORD native_w = 0, native_h = 0;
@@ -1711,7 +1711,7 @@ int vbe_set_mode(void)
 
     g.svga = 0;
     if ((m & 0xF000) == 0x6000) {
-        /* Native NVX GA104 Direct Scanout Mode */
+        /* Native NVX direct scanout mode */
         g.pitch = g.mi.lpitch;
         g.dacbits = (g.bpp == 8) ? 8 : 0;
 #ifndef SECONDARY_HEAD
@@ -1798,7 +1798,7 @@ int vbe_set_mode(void)
             if (!int10(&rmr) || (WORD)rmr.eax != 0x004F) {
                 DBG("modeset %x failed ax=%x\n", m, (WORD)rmr.eax);
                 if (g.access == ACC_LFB && g.lfbsel) {
-                    DBG("modeset %x: preserving GA104 LFB scanout\n", m);
+                    DBG("modeset %x: preserving native LFB scanout\n", m);
                 } else if (g.access == ACC_LFB && mode_banked_ok(&g.mi)) {
                     g.access = ACC_BANKED;
                     rclear(); rmr.eax = 0x4F02; rmr.ebx = m;

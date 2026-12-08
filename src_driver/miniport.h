@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #include "nvx_3d_abi.h"
+#include "include/nvx_openrm_rmapi_abi.h"
 
 #define FILE_DEVICE_VIDEO 0x00000023
 
@@ -43,6 +44,15 @@ VOID NTAPI VideoPortFreePool(PVOID HwDeviceExtension, PVOID Ptr);
 #endif
 #ifndef ERROR_DEVICE_NOT_READY
 #define ERROR_DEVICE_NOT_READY 21
+#endif
+#ifndef VIDEO_MEMORY_SPACE_MEMORY
+#define VIDEO_MEMORY_SPACE_MEMORY 0x00
+#endif
+#ifndef VIDEO_MEMORY_SPACE_USER_MODE
+#define VIDEO_MEMORY_SPACE_USER_MODE 0x02
+#endif
+#ifndef VIDEO_MEMORY_SPACE_P6CACHE
+#define VIDEO_MEMORY_SPACE_P6CACHE 0x08
 #endif
 
 #define VIDEO_ENUM_MORE_DEVICES    234  /* ERROR_MORE_DATA (0xEA) */
@@ -214,6 +224,9 @@ typedef VP_STATUS (NTAPI *PVIDEO_HW_GET_CHILD_DESCRIPTOR)(
     PULONG pUnused
 );
 
+typedef VOID (NTAPI *PMINIPORT_DPC_ROUTINE)(PVOID HwDeviceExtension,
+                                            PVOID Context);
+
 /*
  * Standard 64-bit VIDEO_HW_INITIALIZATION_DATA (144 bytes = 0x90)
  */
@@ -313,6 +326,8 @@ typedef struct _VIDEO_SHARE_MEMORY {
 #define IOCTL_NVX_ACCEL_UPLOAD           CTL_CODE(FILE_DEVICE_VIDEO, 0x202, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_SCANOUT_GPU_VA         CTL_CODE(FILE_DEVICE_VIDEO, 0x203, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_DIAGNOSTIC_TRACE       CTL_CODE(FILE_DEVICE_VIDEO, 0x204, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_SCANOUT_READBACK       CTL_CODE(FILE_DEVICE_VIDEO, 0x21C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_SCANOUT_UPLOAD         CTL_CODE(FILE_DEVICE_VIDEO, 0x21D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_DIAGNOSTIC_STATE       CTL_CODE(FILE_DEVICE_VIDEO, 0x205, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_GET_LOG                CTL_CODE(FILE_DEVICE_VIDEO, 0x206, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_QUERY_CAPS          CTL_CODE(FILE_DEVICE_VIDEO, 0x207, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -335,6 +350,7 @@ typedef struct _VIDEO_SHARE_MEMORY {
 #define IOCTL_NVX_3D_PRESENT_BATCH        CTL_CODE(FILE_DEVICE_VIDEO, 0x218, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_MAP_BUFFER           CTL_CODE(FILE_DEVICE_VIDEO, 0x219, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_ACCEL_FILL_RECT         CTL_CODE(FILE_DEVICE_VIDEO, 0x21A, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_OPENRM_RMAPI             CTL_CODE(FILE_DEVICE_VIDEO, NVX_OPENRM_RMAPI_IOCTL_FUNCTION, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define NVX_UPLOAD_KIND_COPYBITS         1UL
 #define NVX_UPLOAD_KIND_BITBLT           2UL
 #define NVX_UPLOAD_KIND_TEXTOUT          3UL
@@ -431,6 +447,9 @@ ULONG VPAPI VideoPortInitialize(
     PVOID HwContext
 );
 
+ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
+                                void *output, ULONG outputBytes);
+
 VOID VPAPI VideoPortZeroMemory(PVOID Destination, ULONG Length);
 VOID VPAPI VideoPortMoveMemory(PVOID Destination, PVOID Source, ULONG Length);
 
@@ -452,6 +471,7 @@ typedef struct _VP_DEVICE_DESCRIPTION {
     BOOLEAN Dma64BitAddresses;
     ULONG MaximumLength;
 } VP_DEVICE_DESCRIPTION, *PVP_DEVICE_DESCRIPTION;
+
 
 PVOID VPAPI VideoPortGetDmaAdapter(
     PVOID HwDeviceExtension,
@@ -533,6 +553,10 @@ ULONG VPAPI VideoPortSetBusData(
     ULONG Offset,
     ULONG Length
 );
+
+BOOLEAN VPAPI VideoPortQueueDpc(PVOID HwDeviceExtension,
+                                PMINIPORT_DPC_ROUTINE CallbackRoutine,
+                                PVOID Context);
 
 VP_STATUS VPAPI VideoPortGetAccessRanges(
     PVOID HwDeviceExtension,

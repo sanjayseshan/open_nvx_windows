@@ -158,7 +158,7 @@ static BOOLEAN NvxVbeEnumerate(PVOID extension, BOOLEAN recoverNative)
         if(NvxVbeSuccess(status,a.Eax) && api.Read(api.Context,seg,off,&mode,sizeof(mode))==NO_ERROR)
             AddMode(dev,list[i],&mode,info.VbeVersion);
     }
-    /* GA104 previously reports 0x177 as 1920x1080x32. On the second
+    /* Some VBE BIOSes report mode 0x177 as 1920x1080x32. On the second
        degraded-list attempt, query it directly; never invent its metadata. */
     if(recoverNative && dev->NumModes<=4) {
         VideoPortZeroMemory(&mode,sizeof(mode));

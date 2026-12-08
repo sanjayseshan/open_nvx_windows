@@ -1,0 +1,129 @@
+--- a/src/nvidia/src/kernel/core/system.c
++++ b/src/nvidia/src/kernel/core/system.c
+@@ -28,6 +28,8 @@
+ \***************************************************************************/
+ 
+ #include "core/core.h"
++
++extern void LogStr(const char *);
+ #include "core/system.h"
+ #include "gpu/gpu.h"
+ #include "gpu_mgr/gpu_mgr.h"
+@@ -447,24 +449,32 @@
+     //
+ 
+     // Portable runtime init
++    LogStr("NVX [OPENRM-INIT]: portInitialize begin.\n");
+     status = portInitialize();
+     if (status != NV_OK)
+         return status;
++    LogStr("NVX [OPENRM-INIT]: portInitialize returned.\n");
+ 
+     // Required before any NvLog (NV_PRINTF) calls
++    LogStr("NVX [OPENRM-INIT]: NvLog init begin.\n");
+     NVLOG_INIT(NULL);
++    LogStr("NVX [OPENRM-INIT]: NvLog init returned.\n");
+ 
+     // Required before any NV_PRINTF() calls
++    LogStr("NVX [OPENRM-INIT]: debug init begin.\n");
+     if (!DBG_INIT())
+     {
+         status = NV_ERR_GENERIC;
+         return status;
+     }
++    LogStr("NVX [OPENRM-INIT]: debug init returned.\n");
+ 
+     //
+     // Initialize OBJSYS which spawns all the RM internal modules
+     //
++    LogStr("NVX [OPENRM-INIT]: OBJSYS construction begin.\n");
+     status = objCreate(&pSys, NVOC_NULL_OBJECT, OBJSYS);
++    LogStr("NVX [OPENRM-INIT]: OBJSYS construction returned.\n");
+ 
+     nvAssertInit();
+ 
+--- a/src/nvidia/src/libraries/nvport/core/core.c
++++ b/src/nvidia/src/libraries/nvport/core/core.c
+@@ -22,6 +22,8 @@
+  */
+ #include "nvport/nvport.h"
+ 
++extern void LogStr(const char *);
++
+ typedef struct _PORT_STATE
+ {
+     NvU32 initCount;
+@@ -42,27 +44,35 @@
+ /// @todo Add better way to initialize all modules
+ NV_STATUS portInitialize(void)
+ {
++    LogStr("NVX [OPENRM-INIT]: NvPort entered.\n");
+     if (PORT_INC(portState.initCount) == 1)
+     {
+ #if PORT_IS_MODULE_SUPPORTED(debug)
++        LogStr("NVX [OPENRM-INIT]: NvPort debug begin.\n");
+         portDbgInitialize();
+ #endif
+ #if PORT_IS_MODULE_SUPPORTED(atomic)
++        LogStr("NVX [OPENRM-INIT]: NvPort atomic begin.\n");
+         portAtomicInit();
+ #endif
+ #if PORT_IS_MODULE_SUPPORTED(sync)
++        LogStr("NVX [OPENRM-INIT]: NvPort sync begin.\n");
+         portSyncInitialize();
+ #endif
+ #if PORT_IS_MODULE_SUPPORTED(memory)
++        LogStr("NVX [OPENRM-INIT]: NvPort memory begin.\n");
+         portMemInitialize();
+ #endif
+ #if PORT_IS_MODULE_SUPPORTED(crypto)
++        LogStr("NVX [OPENRM-INIT]: NvPort crypto begin.\n");
+         portCryptoInitialize();
+ #endif
+ #if PORT_IS_MODULE_SUPPORTED(cpu)
++        LogStr("NVX [OPENRM-INIT]: NvPort CPU begin.\n");
+         portCpuInitialize();
+ #endif
+     }
++    LogStr("NVX [OPENRM-INIT]: NvPort returned.\n");
+     return NV_OK;
+ }
+ 
+--- a/src/nvidia/src/libraries/nvport/memory/memory_tracking.c
++++ b/src/nvidia/src/libraries/nvport/memory/memory_tracking.c
+@@ -28,6 +28,8 @@
+  */
+ 
+ #include "nvport/nvport.h"
++
++extern void LogStr(const char *);
+ #include <nvport/safe.h>
+ 
+ #if !PORT_IS_MODULE_SUPPORTED(debug)
+@@ -693,7 +695,9 @@
+     portMemGlobals.mainTracking.pPrev = &portMemGlobals.mainTracking;
+     PORT_MEM_COUNTER_INIT(&portMemGlobals.mainTracking.counter);
+     PORT_MEM_LIST_INIT(&portMemGlobals.mainTracking);
++    LogStr("NVX [OPENRM-INIT]: memory tracking lock init begin.\n");
+     PORT_MEM_LOCK_INIT(portMemGlobals.trackingLock);
++    LogStr("NVX [OPENRM-INIT]: memory tracking lock init returned.\n");
+ 
+ #if PORT_MEM_TRACK_USE_LIMIT
+     // Initialize process heap limit to max int (i.e. no limit)
+@@ -731,13 +735,16 @@
+         // Use the same impl for both paged and nonpaged.
+         portMemGlobals.alloc.paged.pImpl    = &portMemGlobals.alloc.pagedImpl;
+         portMemGlobals.alloc.nonPaged.pImpl = &portMemGlobals.alloc.pagedImpl;
++        LogStr("NVX [OPENRM-INIT]: allocator tracking init begin.\n");
+         portMemInitializeAllocatorTracking(NULL,
+                              &portMemGlobals.alloc.pagedImpl.tracking
+                              PORT_MEM_CALLERINFO_COMMA_PARAM);
+         portMemGlobals.alloc.paged.pTracking    = &portMemGlobals.alloc.pagedImpl.tracking;
+         portMemGlobals.alloc.nonPaged.pTracking = &portMemGlobals.alloc.pagedImpl.tracking;
+     }
++    LogStr("NVX [OPENRM-INIT]: memory log init begin.\n");
+     PORT_MEM_LOG_INIT();
++    LogStr("NVX [OPENRM-INIT]: memory log init returned.\n");
+ }
+ void
+ portMemShutdown(NvBool bForceSilent)

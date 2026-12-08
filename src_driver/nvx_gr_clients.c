@@ -27,6 +27,15 @@ BOOLEAN NvxGspGetClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease)
     lease->M2mfClassEngineId=c->ClassIds[2];
     lease->TwoDClassEngineId=c->ClassIds[3];
     lease->CopyClassEngineId=c->ClassIds[4];
+    lease->GraphicsClassId=c->ObjectClasses[0];
+    lease->ComputeClassId=c->ObjectClasses[1];
+    lease->M2mfClassId=c->ObjectClasses[2];
+    lease->TwoDClassId=c->ObjectClasses[3];
+    lease->CopyClassId=c->ObjectClasses[4];
+    lease->UserdOffset=c->UserdOffset;
+    lease->UserdAperture=c->UserdAperture;
+    lease->UserdAttribute=c->UserdAttribute;
+    lease->GpfifoEntries=c->GpfifoEntries;
     return TRUE;
 }
 
@@ -40,6 +49,45 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
        is NV01_NULL_OBJECT, including frees of children of a TSG. */
     ULONG release[4]={dev->GspClientHandle,0,0,0};
     c->Ready=FALSE;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(c->OpenRmObjects) {
+        NVC36F_CTRL_GPFIFO_SCHEDULE_PARAMS unschedule={NV_FALSE,NV_FALSE};
+        ULONG clientHandle,deviceHandle,subdeviceHandle,vaSpaceHandle;
+        if(!Nvx3dOpenRmGetSessionHandles(dev,c->ClientToken,&clientHandle,
+                &deviceHandle,&subdeviceHandle,&vaSpaceHandle))
+            goto unsafe;
+        (void)clientHandle;(void)subdeviceHandle;(void)vaSpaceHandle;
+        if(c->Scheduled) {
+            if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
+                    NVC36F_CTRL_CMD_GPFIFO_SCHEDULE,&unschedule,
+                    sizeof(unschedule)))
+                goto unsafe;
+            c->Scheduled=FALSE;
+        }
+        if(c->Channel) {
+            if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,c->Tsg,c->Channel))
+                goto unsafe;
+            c->Channel=0;
+        }
+        c->UsermodeMapping=NULL; /* Device-owned doorbell mapping is shared. */
+        if(c->TsgAllocated) {
+            if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,deviceHandle,c->Tsg))
+                goto unsafe;
+            c->TsgAllocated=FALSE;
+        }
+        if(c->NotifierAllocated) {
+            if(!Nvx3dOpenRmFreeObject(dev,c->ClientToken,deviceHandle,
+                                      c->Notifier))
+                goto unsafe;
+            c->NotifierAllocated=FALSE;
+        }
+        c->MemoryAllocated=FALSE; /* Backing BO owns this RM memory object. */
+        c->HardwareIdAllocated=FALSE; /* The upstream channel owns its CID. */
+        c->Faulted=FALSE;
+        c->OpenRmObjects=FALSE;
+        return TRUE;
+    }
+#endif
     if(c->Scheduled) {
         if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_STOP_CHANNEL,&stop,sizeof(stop)))
             goto unsafe;
@@ -117,12 +165,79 @@ BOOLEAN NvxGspCloseClientChannel(PVOID extension,ULONG64 token)
     return ok;
 }
 
+#if defined(NVX_OPENRM_FULL_RM)
+static BOOLEAN NvxGrOpenRmChannelClasses(PNVX_DEVICE_EXTENSION dev,
+    ULONG64 token, ULONG *channelClass, ULONG classes[5])
+{
+    const ULONG candidates[]={AMPERE_CHANNEL_GPFIFO_A,TURING_CHANNEL_GPFIFO_A,
+        AMPERE_B,AMPERE_A,TURING_A,
+        AMPERE_COMPUTE_B,AMPERE_COMPUTE_A,TURING_COMPUTE_A,
+        NVX_RM_CLASS_KEPLER_I2M_B,NVX_RM_CLASS_FERMI_2D_A,
+        AMPERE_DMA_COPY_B,AMPERE_DMA_COPY_A,TURING_DMA_COPY_A};
+    ULONG supported[sizeof(candidates)/sizeof(candidates[0])];
+
+    if (!dev || !channelClass || !classes ||
+        !Nvx3dOpenRmFilterSupportedClasses(dev,token,candidates,
+            sizeof(candidates)/sizeof(candidates[0]),supported))
+        return FALSE;
+    *channelClass=supported[0]?supported[0]:supported[1];
+    classes[0]=supported[2]?supported[2]:supported[3]?supported[3]:
+        supported[4];
+    classes[1]=supported[5]?supported[5]:supported[6]?supported[6]:
+        supported[7];
+    classes[2]=supported[8];
+    classes[3]=supported[9];
+    classes[4]=supported[10]?supported[10]:supported[11]?supported[11]:
+        supported[12];
+    return *channelClass && classes[0] && classes[1] && classes[2] &&
+        classes[3] && classes[4];
+}
+
+static BOOLEAN NvxGrOpenRmChannelBacking(PNVX_DEVICE_EXTENSION dev,
+    ULONG64 token, ULONG memoryHandle, ULONG64 gpuVa, NV_CHANNEL_ALLOC_PARAMS *chan,
+    ULONG *userdOffset, ULONG *userdAperture, ULONG *userdAttribute)
+{
+    ULONG aperture, attribute;
+    if(!dev||!memoryHandle||!gpuVa||!chan||!userdOffset||
+       !userdAperture||!userdAttribute||
+       !Nvx3dOpenRmGetUserdLocation(dev,token,&aperture,&attribute))
+        return FALSE;
+    *userdOffset=0x1000U;
+    *userdAperture=aperture;
+    *userdAttribute=attribute;
+    chan->gpFifoOffset=gpuVa+0x9000U;
+    chan->gpFifoEntries=512U;
+    chan->hUserdMemory[0]=memoryHandle;
+    chan->userdOffset[0]=*userdOffset;
+    chan->hVASpace=0; /* hContextShare supplies the session VA space. */
+    return TRUE;
+}
+
+static BOOLEAN NvxGrOpenRmGetClassEngineId(PNVX_DEVICE_EXTENSION dev,
+    ULONG64 token, ULONG channel, ULONG object, ULONG classId, ULONG *engineId)
+{
+    NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS params={0};
+    if (!dev || !channel || !object || !classId || !engineId)
+        return FALSE;
+    params.hObject=object;
+    if (!Nvx3dOpenRmControlObject(dev,token,channel,
+            NVC36F_CTRL_GET_CLASS_ENGINEID,&params,sizeof(params)) ||
+        !params.classEngineID || params.classID != classId)
+        return FALSE;
+    *engineId=params.classEngineID;
+    return TRUE;
+}
+#endif
+
 /* Bind only the class and fence the private queue. No boot draw state is
  * inherited. This also makes a 3D completion tail valid if Mesa's first batch
- * contains only auxiliary-engine setup before its own 3D SET_OBJECT. */
-#if NVX_ENABLE_GR_CHANNEL_PROBE
+ * contains only auxiliary-engine setup before its own 3D SET_OBJECT. The
+ * OpenRM-managed channel implementation is part of the production RM profile;
+ * only the direct-GSP diagnostic path remains probe-gated. */
+#if NVX_ENABLE_GR_CHANNEL_PROBE || defined(NVX_OPENRM_FULL_RM)
 /* Caller holds NvxGrUserSubmitBusy. Use CE to distinguish stale GART
  * translations from FIFO/context state, without modifying the failed queue. */
+#if !defined(NVX_OPENRM_FULL_RM)
 static VOID NvxGrCheckQueueMapping(PNVX_DEVICE_EXTENSION dev,
                                   NVX_GR_CLIENT_CHANNEL *c)
 {
@@ -146,46 +261,72 @@ static VOID NvxGrCheckQueueMapping(PNVX_DEVICE_EXTENSION dev,
     }
     NvxGspUnlockEngine();
 }
+#endif
 
 static BOOLEAN NvxGrVerifyClientQueue(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNEL *c)
 {
     PUCHAR scratch=c->Virtual;
     PULONG push=(PULONG)(scratch+0xf000);
     volatile ULONG *fence=(volatile ULONG *)(scratch+0x5000);
-    volatile ULONG *userd=(volatile ULONG *)(scratch+NVX_GR_CLIENT_USERD_OFFSET);
+    volatile ULONG *userd=(volatile ULONG *)(scratch+c->UserdOffset);
     volatile ULONG64 *fifo=(volatile ULONG64 *)(scratch+0x9000);
+    ULONG semaphoreMethod,semaphoreRelease;
     ULONG64 va=c->GpuVa+0xf000,fenceVa=c->GpuVa+0x5000;
+    if(!NvxGspGetGraphicsSemaphoreRelease(c->ObjectClasses[0],
+            &semaphoreMethod,&semaphoreRelease)) return FALSE;
     fence[0]=0;
     push[0]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(1U<<16)|(NVC56F_SET_OBJECT>>2);
     push[1]=c->ClassIds[0];
-    push[2]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(4U<<16)|(NVC797_SET_REPORT_SEMAPHORE_A>>2);
+    push[2]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(4U<<16)|(semaphoreMethod>>2);
     push[3]=(ULONG)(fenceVa>>32);push[4]=(ULONG)fenceVa;push[5]=0x4752434cU;
-    push[6]=DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_OPERATION,_RELEASE)|
-        DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_RELEASE,_AFTER_ALL_PRECEEDING_WRITES_COMPLETE)|
-        DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_PIPELINE_LOCATION,_ALL)|
-        DRF_DEF(C797,_SET_REPORT_SEMAPHORE_D,_STRUCTURE_SIZE,_ONE_WORD);
+    push[6]=semaphoreRelease;
     fifo[0]=(va&0xfffffffcULL)|(((va>>32)&0xffULL)<<32)|(7ULL<<42);
     __sync_synchronize();
-    c->Put=1;userd[0x8c/4]=1;
+    c->Put=1;userd[NVX_RM_USERD_GP_PUT_OFFSET/4]=1;
     __sync_synchronize();
-    if(nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,c->RunlistBase,c->HardwareChannelId,c->SubmitToken)!=NV_OK) {
+#if defined(NVX_OPENRM_FULL_RM)
+    if(c->OpenRmObjects) {
+        volatile ULONG *doorbell;
+        if(!c->UsermodeMapping ||
+           NVX_RM_USERMODE_DOORBELL_OFFSET>NVX_RM_USERMODE_BYTES-sizeof(ULONG)) {
+            c->Faulted=TRUE;
+            return FALSE;
+        }
+        doorbell=(volatile ULONG *)((PUCHAR)c->UsermodeMapping+
+            NVX_RM_USERMODE_DOORBELL_OFFSET);
+        *doorbell=c->SubmitToken;
+        __sync_synchronize();
+    } else if(nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,
+            c->RunlistBase,c->HardwareChannelId,c->SubmitToken)!=NV_OK) {
+#else
+    if(nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,c->RunlistBase,
+            c->HardwareChannelId,c->SubmitToken)!=NV_OK) {
+#endif
         c->Faulted=TRUE;
         return FALSE;
     }
     for(ULONG wait=0;wait<50000U;wait++) {
         if(fence[0]==0x4752434cU) {
             __sync_synchronize();
+#if defined(NVX_OPENRM_FULL_RM)
+            if(c->OpenRmObjects)
+                return !c->Faulted;
+#endif
             return NvxGspGetName(dev)&&!c->Faulted&&!dev->GspGraphicsDeviceFaulted&&!dev->GspMmuFaultQueued;
         }
         if(c->Faulted||dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued) break;
         VideoPortStallExecution(100U);
     }
     LogStr("NVX [GR-CLIENT]: queue verification timeout chid=");LogHex(c->HardwareChannelId);
-    LogStr(" USERD_GET=");LogHex(userd[0x88/4]);
-    LogStr(" USERD_PUT=");LogHex(userd[0x8c/4]);
+    LogStr(" USERD_GET=");LogHex(userd[NVX_RM_USERD_GP_GET_OFFSET/4]);
+    LogStr(" USERD_PUT=");LogHex(userd[NVX_RM_USERD_GP_PUT_OFFSET/4]);
     LogStr(" FIFO0=");LogHex(fifo[0]);
     LogStr(" RAMFC_CHID=");LogHex(((volatile ULONG *)(scratch+0xa000))[0xe8/4]);
     LogStr("\n");
+#if defined(NVX_OPENRM_FULL_RM)
+    c->Faulted=TRUE;
+    return FALSE;
+#else
     /* A userd GPGet may have been retained in the PBDMA diagnostics without
        a firmware RC notification. Capture channel fetch/interrupt state
        before STOP_CHANNEL and FREE erase the evidence. */
@@ -205,14 +346,16 @@ static BOOLEAN NvxGrVerifyClientQueue(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CH
     (void)NvxGspGetName(dev); /* Drain delayed firmware errors before teardown. */
     c->Faulted=TRUE;
     return FALSE;
+#endif
 }
 
 #endif
 
 BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
-    PVOID backing,PHYSICAL_ADDRESS physical,ULONG64 gpuVa,ULONG64 bufferId)
+    PVOID backing,PHYSICAL_ADDRESS physical,ULONG64 gpuVa,ULONG64 bufferId,
+    ULONG rmMemoryHandle)
 {
-#if NVX_ENABLE_GR_CHANNEL_PROBE
+#if NVX_ENABLE_GR_CHANNEL_PROBE || defined(NVX_OPENRM_FULL_RM)
     PNVX_DEVICE_EXTENSION dev=extension;
     NVX_GR_CLIENT_CHANNEL *c=NULL;
     NV_CHANNEL_ALLOC_PARAMS chan={0};
@@ -223,15 +366,44 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
     const char *stage="preconditions";
     ULONG registration[46]={0};
     NVA06F_CTRL_BIND_PARAMS bind={NV2080_ENGINE_TYPE_GRAPHICS};
-    ULONG slot,base,doorbellConfig,classes[5]={AMPERE_B,
-        NVX_RM_CLASS_AMPERE_COMPUTE_B,NVX_RM_CLASS_KEPLER_I2M_B,
-        NVX_RM_CLASS_FERMI_2D_A,NVX_RM_CLASS_AMPERE_DMA_COPY_B};
+    ULONG slot,base,doorbellConfig;
+#if defined(NVX_OPENRM_FULL_RM)
+    ULONG classes[5]={0};
+#else
+    ULONG classes[5]={AMPERE_B,NVX_RM_CLASS_AMPERE_COMPUTE_B,
+        NVX_RM_CLASS_KEPLER_I2M_B,NVX_RM_CLASS_FERMI_2D_A,
+        NVX_RM_CLASS_AMPERE_DMA_COPY_B};
+#endif
     NvU32 expectedToken,channelId;
     NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS schedule={NV_TRUE,NV_FALSE};
     BOOLEAN ok=FALSE;
-    if(!dev||!lease||!backing||!gpuVa||!bufferId||!dev->GspGrPromotionAccepted||
-       !dev->GspClientGrLayout.count||!dev->GspGartReady||
-       dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued||
+    BOOLEAN openRm=FALSE;
+#if !defined(NVX_OPENRM_FULL_RM)
+    (void)openRm;
+    (void)rmMemoryHandle;
+#endif
+#if defined(NVX_OPENRM_FULL_RM)
+    ULONG channelClass=0;
+    ULONG openRmClient=0,openRmDevice=0,openRmSubdevice=0,openRmVaSpace=0;
+#endif
+#if defined(NVX_OPENRM_FULL_RM)
+    openRm=rmMemoryHandle &&
+        Nvx3dOpenRmGetSessionHandles(dev,lease?lease->ClientToken:0,
+            &openRmClient,&openRmDevice,&openRmSubdevice,&openRmVaSpace);
+#endif
+    if(!dev||!lease||!backing||!gpuVa||!bufferId||
+#if defined(NVX_OPENRM_FULL_RM)
+       !openRm||
+       (openRm?!dev->OpenRmLifecycleState:
+#endif
+       (!dev->GspGrPromotionAccepted||!dev->GspClientGrLayout.count||
+        !dev->GspGartReady||dev->GspGraphicsDeviceFaulted||
+        dev->GspMmuFaultQueued)
+#if defined(NVX_OPENRM_FULL_RM)
+       )||
+#else
+       ||
+#endif
        __sync_lock_test_and_set(&NvxGrUserSubmitBusy,1)) return FALSE;
     for(slot=0;slot<NVX_3D_CLIENT_SESSION_SLOTS;slot++)
         if(dev->Nvx3dClientSessions[slot].ClientToken==lease->ClientToken) break;
@@ -241,70 +413,222 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
     VideoPortZeroMemory(c,sizeof(*c));
     c->ClientToken=lease->ClientToken;c->Virtual=backing;c->Physical=physical;
     c->GpuVa=gpuVa;c->BackingBufferId=bufferId;
+#if defined(NVX_OPENRM_FULL_RM)
+    c->OpenRmObjects=openRm;
+#endif
     /* Handles are unique in the RM client namespace, including child objects. */
     base=0x61000000U+slot*0x100U;
     c->Memory=base+1;c->Notifier=base+2;c->Tsg=base+3;c->ContextShare=base+4;
-    registration[0]=dev->GspClientHandle;registration[1]=dev->GspDeviceHandle;
-    registration[2]=c->Memory;registration[3]=0x81;
-    registration[4]=0x40000010U;registration[8]=0x10000U;
-    registration[10]=16;registration[12]=16U<<16;
-    for(ULONG i=0;i<16;i++) {
-        ULONG64 page=((ULONG64)physical.QuadPart>>12)+i;
-        registration[14+i*2]=(ULONG)page;registration[15+i*2]=(ULONG)(page>>32);
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        if(!rmMemoryHandle) goto fail;
+        c->Memory=rmMemoryHandle; /* Owned by the existing private BO entry. */
+    } else {
+#endif
+        registration[0]=dev->GspClientHandle;registration[1]=dev->GspDeviceHandle;
+        registration[2]=c->Memory;registration[3]=0x81;
+        registration[4]=0x40000010U;registration[8]=0x10000U;
+        registration[10]=16;registration[12]=16U<<16;
+        for(ULONG i=0;i<16;i++) {
+            ULONG64 page=((ULONG64)physical.QuadPart>>12)+i;
+            registration[14+i*2]=(ULONG)page;registration[15+i*2]=(ULONG)(page>>32);
+        }
+        stage="scratch registration";
+        if(!NvxGspCall(dev,4,registration,sizeof(registration))) goto fail;
+        c->MemoryAllocated=TRUE;
+#if defined(NVX_OPENRM_FULL_RM)
     }
-    stage="scratch registration";
-    if(!NvxGspCall(dev,4,registration,sizeof(registration))) goto fail;
-    c->MemoryAllocated=TRUE;
+#endif
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        if(!dev->GspUserdVirtual) {
+            stage="device usermode doorbell mapping";
+            goto fail;
+        }
+        /* RM maps one device-wide doorbell aperture during bootstrap.
+         * Each private channel carries its own work-submit token, so sharing
+         * this MMIO address does not share USERD, GPFIFO, TSG, or GR state. */
+        c->UsermodeMapping=dev->GspUserdVirtual;
+    }
+#endif
     dma.flags=DRF_DEF(OS03,_FLAGS,_MAPPING,_KERNEL)|DRF_DEF(OS03,_FLAGS,_HASH_TABLE,_DISABLE);
     dma.hMemory=c->Memory;dma.offset=0xe000;dma.limit=0xfff;
     stage="notifier";
-    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Notifier,NV01_CONTEXT_DMA,&dma,sizeof(dma))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,openRmDevice,
+                c->Notifier,NV01_CONTEXT_DMA,&dma,sizeof(dma))) goto fail;
+    } else if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Notifier,
+                NV01_CONTEXT_DMA,&dma,sizeof(dma))) goto fail;
+#else
+    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Notifier,
+                NV01_CONTEXT_DMA,&dma,sizeof(dma))) goto fail;
+#endif
     c->NotifierAllocated=TRUE;
-    tsg.hVASpace=dev->GspVaSpaceHandle;tsg.engineType=NV2080_ENGINE_TYPE_GRAPHICS;
+    tsg.hVASpace=dev->GspVaSpaceHandle;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) tsg.hVASpace=openRmVaSpace;
+#endif
+    tsg.engineType=NV2080_ENGINE_TYPE_GRAPHICS;
     stage="TSG";
-    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Tsg,KEPLER_CHANNEL_GROUP_A,&tsg,sizeof(tsg))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,openRmDevice,c->Tsg,
+                KEPLER_CHANNEL_GROUP_A,&tsg,sizeof(tsg))) goto fail;
+    } else if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Tsg,
+                KEPLER_CHANNEL_GROUP_A,&tsg,sizeof(tsg))) goto fail;
+#else
+    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,c->Tsg,
+            KEPLER_CHANNEL_GROUP_A,&tsg,sizeof(tsg))) goto fail;
+#endif
     c->TsgAllocated=TRUE;
     share.hVASpace=dev->GspVaSpaceHandle;
     share.flags=NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_SYNC;
     stage="context share";
-    if(!NvxGspAlloc(dev,c->Tsg,c->ContextShare,FERMI_CONTEXT_SHARE_A,&share,sizeof(share))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    share.hVASpace=openRm?openRmVaSpace:dev->GspVaSpaceHandle;
+    if(openRm) {
+        if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,c->Tsg,c->ContextShare,
+                FERMI_CONTEXT_SHARE_A,&share,sizeof(share))) goto fail;
+    } else if(!NvxGspAlloc(dev,c->Tsg,c->ContextShare,
+                FERMI_CONTEXT_SHARE_A,&share,sizeof(share))) goto fail;
+#else
+    if(!NvxGspAlloc(dev,c->Tsg,c->ContextShare,
+            FERMI_CONTEXT_SHARE_A,&share,sizeof(share))) goto fail;
+#endif
     /* Direct GSP allocation needs the explicit context object, as does the
      * verified boot setup; full host RM normally creates it in the TSG path. */
     stage="kernel graphics context";
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm && !NvxGspAlloc(dev,c->Tsg,base+6,
+            KERNEL_GRAPHICS_CONTEXT,NULL,0)) goto fail;
+#else
     if(!NvxGspAlloc(dev,c->Tsg,base+6,KERNEL_GRAPHICS_CONTEXT,NULL,0)) goto fail;
+#endif
     chan.gpFifoOffset=gpuVa+0x9000;chan.gpFifoEntries=512;
+#if defined(NVX_OPENRM_FULL_RM)
+    stage="supported channel classes";
+    if(openRm && !NvxGrOpenRmChannelClasses(dev,c->ClientToken,
+            &channelClass,classes)) goto fail;
+    stage="OpenRM USERD and GPFIFO layout";
+    if(openRm && !NvxGrOpenRmChannelBacking(dev,c->ClientToken,c->Memory,
+            gpuVa,&chan,&c->UserdOffset,&c->UserdAperture,
+            &c->UserdAttribute)) goto fail;
+#endif
     /* The actual upstream allocator chooses the ChID and enforces USERD
      * owner isolation. This adapter supplies OS ownership, not page arithmetic. */
     stage="upstream channel-ID allocation";
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm) {
+#endif
     if(!dev->GspChannelIdHeap&&
        nvx_openrm_chid_heap_create(&dev->GspChannelIdHeap)!=NV_OK) goto fail;
     if(nvx_openrm_chid_alloc(dev->GspChannelIdHeap,&c->ClientToken,
             NVX_GR_CLIENT_USERD_OFFSET,&channelId)!=NV_OK) goto fail;
     c->HardwareChannelId=channelId;c->HardwareIdAllocated=TRUE;
     if(!nvx_openrm_channel_identity(channelId,0,&chan.flags,&expectedToken)) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    }
+#endif
     chan.hContextShare=c->ContextShare;chan.engineType=NV2080_ENGINE_TYPE_GRAPHICS;
-    chan.hObjectError=c->Notifier;chan.hUserdMemory[0]=c->Memory;
-    chan.userdOffset[0]=NVX_GR_CLIENT_USERD_OFFSET;chan.internalFlags=nvx_openrm_channel_internal_flags();
+    chan.hObjectError=c->Notifier;
+    if(!openRm) {
+        chan.hUserdMemory[0]=c->Memory;
+        chan.userdOffset[0]=NVX_GR_CLIENT_USERD_OFFSET;
+    }
+    c->GpfifoEntries=chan.gpFifoEntries;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        chan.hVASpace=0; /* hContextShare carries the session VASpace. */
+        chan.internalFlags=0; /* OpenRM derives internal channel policy. */
+    } else
+#endif
+    chan.internalFlags=nvx_openrm_channel_internal_flags();
     stage="channel memory descriptors";
-    if(!nvx_openrm_channel_memory(&chan,(NvU64)physical.QuadPart+0xa000,
-        (NvU64)physical.QuadPart+NVX_GR_CLIENT_USERD_OFFSET,
-        (NvU64)physical.QuadPart+0xc000,(NvU64)physical.QuadPart+0xe000)) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm) {
+#endif
+        if(!nvx_openrm_channel_memory(&chan,(NvU64)physical.QuadPart+0xa000,
+            (NvU64)physical.QuadPart+NVX_GR_CLIENT_USERD_OFFSET,
+            (NvU64)physical.QuadPart+0xc000,
+            (NvU64)physical.QuadPart+0xe000)) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    }
+#endif
     /* Explicitly zero USERD, RAMFC, GPFIFO, and pushbuffer scratch regions
        before RM publishes descriptors and the hardware channel is scheduled. */
+    if(openRm)
+        VideoPortZeroMemory((PUCHAR)backing+c->UserdOffset,0x200U);
     VideoPortZeroMemory((PUCHAR)backing+0x9000,0x7000);
     __sync_synchronize();
-    stage="GPFIFO";
-    if(!NvxGspAlloc(dev,c->Tsg,base+5,AMPERE_CHANNEL_GPFIFO_A,&chan,sizeof(chan))) goto fail;
-    c->Channel=base+5;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        stage="OpenRM GPFIFO allocation";
+        if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,c->Tsg,base+5,
+                channelClass,&chan,sizeof(chan))) goto fail;
+        stage="OpenRM GPFIFO entries";
+        c->GpfifoEntries=chan.gpFifoEntries;
+        if(!c->GpfifoEntries||
+           c->GpfifoEntries>(NVX_GR_CLIENT_BACKING_BYTES-0x9000U)/8U)
+            goto fail;
+        c->Channel=base+5;
+        channelId=chan.cid;
+        stage="OpenRM channel ID";
+        if(!channelId) goto fail;
+        c->HardwareChannelId=channelId;
+    } else
+#endif
+    {
+        if(!NvxGspAlloc(dev,c->Tsg,base+5,AMPERE_CHANNEL_GPFIFO_A,
+                &chan,sizeof(chan))) goto fail;
+        c->Channel=base+5;
+    }
     stage="engine objects";
     for(ULONG i=0;i<5;i++) {
         ULONG object=base+0x10U+i;
+        if(!classes[i]) continue;
+#if defined(NVX_OPENRM_FULL_RM)
+        if(openRm) {
+            if(!Nvx3dOpenRmAllocObject(dev,c->ClientToken,c->Channel,
+                    object,classes[i],NULL,0)) goto fail;
+        } else
+#endif
         if(!NvxGspAlloc(dev,c->Channel,object,classes[i],NULL,0)) goto fail;
         c->Objects[i]=object;
+        c->ObjectClasses[i]=classes[i];
+#if defined(NVX_OPENRM_FULL_RM)
+        if(openRm) {
+            if(!NvxGrOpenRmGetClassEngineId(dev,c->ClientToken,c->Channel,
+                    object,classes[i],&c->ClassIds[i])) goto fail;
+        } else
+#endif
         if(!NvxGspGetClassEngineId(dev,c->Channel,object,&c->ClassIds[i])) goto fail;
     }
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN_PARAMS tokenParams={0};
+        /* OpenRM's channel submission contract queries this only after an
+         * engine object is attached to the newly allocated channel. Match
+         * nvGpuOps engineAllocate(), which creates its engine object before
+         * asking RM for the channel-specific doorbell token. */
+        stage="OpenRM submit token";
+        if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
+                NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,&tokenParams,
+                sizeof(tokenParams)) || !tokenParams.workSubmitToken) goto fail;
+        expectedToken=tokenParams.workSubmitToken;
+    }
+#endif
     stage="bind";
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
+                NVC36F_CTRL_CMD_BIND,&bind,sizeof(bind))) goto fail;
+    } else
+#endif
     if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_BIND,&bind,sizeof(bind))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm) {
+#endif
     /* Upstream selects which buffers need physical initialization. All global
      * IDs use the boot backing, already initialized before client admission. */
     promote=(NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS *)&dev->GrContextInfoParams;
@@ -338,19 +662,49 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
     stage="context VA binding";
     c->Promoted=TRUE;
     if(!NvxGspControl(dev,dev->GspSubdeviceHandle,NV2080_CTRL_CMD_GPU_PROMOTE_CTX,promote,sizeof(*promote))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    }
+#endif
     stage="runlist identity";
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        c->RunlistBase=0;
+        c->RunlistId=0;
+    } else
+#endif
     if(!NvxGspQueryGraphicsRunlist(dev,&c->RunlistBase)) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm) {
+#endif
     if(!c->RunlistBase||dev->Bar0Length<0x30094||c->RunlistBase>dev->Bar0Length-0x304) goto fail;
     doorbellConfig=VideoPortReadRegisterUlong((PULONG)((PUCHAR)dev->Bar0MmioVirtual+c->RunlistBase+8));
     if(doorbellConfig==0xffffffffU||(doorbellConfig&0xffff0000U)==0xbadf0000U) goto fail;
-    if(!nvx_openrm_channel_identity(channelId,(doorbellConfig>>16)&0x7fU,
+    c->RunlistId=(doorbellConfig>>16)&0x7fU;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(!openRm && !nvx_openrm_channel_identity(channelId,
+            c->RunlistId,&chan.flags,&expectedToken)) goto fail;
+#else
+    if(!nvx_openrm_channel_identity(channelId,c->RunlistId,
             &chan.flags,&expectedToken)) goto fail;
+#endif
+#if defined(NVX_OPENRM_FULL_RM)
+    }
+#endif
     /* GET_WORK_SUBMIT_TOKEN is not implemented by the pinned direct GSP
      * path. Supply the host-RM service using the explicitly reserved ChID.
      * Avoid sending the known-unsupported firmware control on each open. */
     c->SubmitToken=expectedToken;
     stage="schedule";
-    if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,&schedule,sizeof(schedule))) goto fail;
+#if defined(NVX_OPENRM_FULL_RM)
+    if(openRm) {
+        NVC36F_CTRL_GPFIFO_SCHEDULE_PARAMS rmSchedule={NV_TRUE,NV_FALSE};
+        if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
+                NVC36F_CTRL_CMD_GPFIFO_SCHEDULE,&rmSchedule,
+                sizeof(rmSchedule))) goto fail;
+    } else
+#endif
+    if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,
+            &schedule,sizeof(schedule))) goto fail;
     c->Scheduled=TRUE;
     stage="private queue fence verification";
     if(!NvxGrVerifyClientQueue(dev,c)) goto fail;
@@ -371,7 +725,7 @@ done:
     __sync_lock_release(&NvxGrUserSubmitBusy);
     return ok;
 #else
-    (void)extension;(void)lease;(void)backing;(void)physical;(void)gpuVa;(void)bufferId;
+    (void)extension;(void)lease;(void)backing;(void)physical;(void)gpuVa;(void)bufferId;(void)rmMemoryHandle;
     return FALSE;
 #endif
 }

@@ -1,5 +1,5 @@
 /*
- * NVIDIA GA104 XDDM Display Driver
+ * NVX XP XDDM Display Driver
  *
  * Text output handling: delegates glyph rasterization to GDI engine.
  */

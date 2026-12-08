@@ -15,13 +15,12 @@ src_win98/winvbe_drv/obj/
 src_win98/winvbe_drv/obj_sec/
 src_win98/obj_vxd/
 dist_win98/*.lst
-/dist_win98/GSPGA104.BIN
 __pycache__/
 
 # Mutable hardware logs and local tools
 *.log
 /log
-/test_logs/
+/vm/test_logs/
 /dist_probe/
 /dist/nvxmp.sys
 /dist/nvxdisp.dll
@@ -51,9 +50,23 @@ system_hive_xp32
 core
 *.core
 
-# Keep the matching GSP firmware input needed by the experimental build.
-!dist_full/gsp_ga104.bin
+# Keep the matching GSP firmware inputs needed by the experimental build.
+!dist_full/gsp_ga10x.bin
+!dist_full/gsp_tu10x.bin
 autoretry.out
+
+/notes_local/
 
 /src_driver/nvx_openrm_policy_generated.c
 /src_driver/nvx_openrm_channel_flags_generated.h
+
+# Local VM infrastructure, images, logs, and imported guest files
+/vm/
+
+# Win98 staging is generated from src_win98 and build scripts.
+/dist_win98/*
+!/dist_win98/nvx.inf
+!/dist_win98/install.bat
+!/dist_win98/GSPGA10X.BIN
+!/dist_win98/GSPTU10X.BIN
+/dist_full/nvxgdi.dl

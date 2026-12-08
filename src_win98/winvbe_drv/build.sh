@@ -91,12 +91,12 @@ BEGIN
         BLOCK "040904E4"
         BEGIN
             VALUE "CompanyName", "NVIDIA Corporation (Win98SE Port)\0"
-            VALUE "FileDescription", "NVX GA104 Secondary Display Driver\0"
+            VALUE "FileDescription", "NVX Secondary Display Driver\0"
             VALUE "FileVersion", "1.2\0"
             VALUE "InternalName", "NVX2\0"
             VALUE "LegalCopyright", "GNU General Public License v3\0"
             VALUE "OriginalFilename", "NVX2.DRV\0"
-            VALUE "ProductName", "NVX GA104\0"
+            VALUE "ProductName", "NVX Display Driver\0"
             VALUE "ProductVersion", "1.2\0"
         END
     END

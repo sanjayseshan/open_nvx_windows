@@ -255,11 +255,32 @@ VP_STATUS VPAPI VideoPortGetAccessRanges(
     PVOID DeviceId,
     PULONG Slot
 ) {
-    (void)HwDeviceExtension; (void)NumPathRanges; (void)PathRange; (void)VendorId; (void)DeviceId;
-    if (!AccessRanges || NumAccessRanges < 2) return ERROR_INVALID_PARAMETER;
+    (void)HwDeviceExtension; (void)NumPathRanges; (void)PathRange;
+    (void)VendorId; (void)DeviceId;
+    if (!AccessRanges || NumAccessRanges < 4) return ERROR_INVALID_PARAMETER;
 
-    /* Scan PCI Bus 0 Dev 2 Func 0 for GA104 BAR0 and BAR1 */
-    uint8_t bus = 0, dev = 2, func = 0;
+    /* The miniport is loaded for a PCI ID from NVX.INF. Locate its NVIDIA
+       display-class function instead of assuming a particular slot or GPU. */
+    uint8_t bus = 0, dev = 0, func = 0;
+    uint8_t found = 0;
+    for (uint8_t candidateDev = 0; candidateDev < 32 && !found;
+         ++candidateDev) {
+        for (uint8_t candidateFunc = 0; candidateFunc < 8; ++candidateFunc) {
+            uint32_t id = PciReadConfig32(bus, candidateDev, candidateFunc, 0x00);
+            uint32_t classCode = PciReadConfig32(bus, candidateDev,
+                                                 candidateFunc, 0x08);
+            if ((id & 0xffffU) == 0x10deU &&
+                ((classCode >> 16) & 0xffffU) == 0x0300U) {
+                dev = candidateDev;
+                func = candidateFunc;
+                found = 1;
+                break;
+            }
+        }
+    }
+    if (!found)
+        return ERROR_DEV_NOT_EXIST;
+
     uint32_t bar0 = PciReadConfig32(bus, dev, func, 0x10) & ~0xF;
     uint32_t bar1 = PciReadConfig32(bus, dev, func, 0x14) & ~0xF;
     uint32_t bar2 = PciReadConfig32(bus, dev, func, 0x1C) & ~0xF;
@@ -515,15 +536,13 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
     if (g_pNvxFirmwareStart) return 1;
 
     const char *paths[] = {
-        "C:\\WINDOWS\\SYSTEM\\GSPGA104.BIN",
-        "C:\\WINDOWS\\SYSTEM\\GSP_GA104.BIN",
-        "C:\\GSP_GA104.BIN",
-        "C:\\DRIVER\\GSP_GA104.BIN"
+        "C:\\WINDOWS\\SYSTEM\\GSPGA10X.BIN",
+        "C:\\GSPGA10X.BIN"
     };
 
     uint32_t hFile = 0;
     int found = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++) {
         NvxShimLog("NVX [FIRMWARE]: Probing for GSP container: ");
         NvxShimLog(paths[i]);
         NvxShimLog("\n");
@@ -631,7 +650,7 @@ static void NvxEnableWriteCombining(uint32_t base, uint32_t size) {
 
 VOID NvxVxDDeviceInit(VOID) {
     NvxShimLog("\n========================================\n");
-    NvxShimLog(" NVX Miniport Driver (GA104 Win98 Ring 0 Authentic GSP)\n");
+    NvxShimLog(" NVX Miniport Driver (Win98 Ring 0 GSP)\n");
     NvxShimLog("========================================\n");
     /* Keep the LE image small and allocate large adapter state through VMM.
        Win9x locks preloaded VxD objects; embedding the full BO/session tables

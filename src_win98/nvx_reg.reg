@@ -7,14 +7,14 @@ REGEDIT4
 [-HKEY_LOCAL_MACHINE\Enum\PCI\VEN_10DE&DEV_2488&SUBSYS_47553842&REV_A1]
 [-HKEY_LOCAL_MACHINE\Enum\Root\*PNP0900]
 
-; --- Ring 0 Miniport VxD Driver Registration (Authentic GA104 GSP + Copy Engine) ---
+; --- Ring 0 Miniport VxD Driver Registration (GSP + Copy Engine) ---
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\VxD\NVX]
 "StaticVxD"="nvx.vxd"
 "Start"=hex:00
 
-; --- Primary Display Adapter (GA104 Head 0, Dell 1080p, LFB 0xE0000000) ---
+; --- Primary Display Adapter (Head 0, configured LFB 0xE0000000) ---
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Display\0000]
-"DriverDesc"="NVIDIA GeForce RTX 3070 (GA104 Win98 Primary)"
+"DriverDesc"="NVIDIA Display Adapter (Win98 Primary)"
 "MatchingDeviceId"="PCI\\VEN_10DE&DEV_2488"
 "ProviderName"="NVIDIA Corporation (Win98SE Port)"
 "DriverDate"="11-05-2026"
@@ -47,7 +47,7 @@ REGEDIT4
 [HKEY_LOCAL_MACHINE\Enum\PCI\VEN_10DE&DEV_2488&SUBSYS_47553842&REV_A1]
 
 [HKEY_LOCAL_MACHINE\Enum\PCI\VEN_10DE&DEV_2488&SUBSYS_47553842&REV_A1\BUS_00&DEV_02&FUNC_00]
-"DeviceDesc"="NVIDIA GeForce RTX 3070 LHR (GA104 Win98 Primary)"
+"DeviceDesc"="NVIDIA Display Adapter (Win98 Primary)"
 "Driver"="Display\\0000"
 "Child0000"="MONITOR\\DEFAULT_MONITOR\\0000"
 "Class"="Display"

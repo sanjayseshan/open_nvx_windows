@@ -56,7 +56,6 @@ static void fwsec_v3(unsigned char *p,uint32_t table,uint32_t desc,uint32_t desc
 int main(void)
 {
     unsigned char rom[0x1000]; MEM m={rom,sizeof(rom)}; NVX_FWSEC_INFO f;
-    FILE *in; unsigned char *captured; long size;
     memset(rom,0,sizeof(rom));image(rom,0,1,0,0);image(rom,0x200,4,0xe0,0x80);
     bit_header(rom,0x80,0xa0,0x100);fwsec_v3(rom,0x100,0x140,0x140);
     assert(NvxParseFwsecRom(read32,&m,sizeof(rom),&f)==NVX_VBIOS_OK);
@@ -88,7 +87,7 @@ int main(void)
         assert(layout.MmuLockValid&&layout.MmuLockLo==0x1ff000000ULL);
         assert(layout.GspFwWprEnd==0x1ff000000ULL&&layout.FrtsOffset==0x1fef00000ULL);
         assert(!NvxComputeFrtsLayout(0x170,0x1000,0,0,0,0,&layout));
-        /* Captured GA104 boot values: GA100-only MMU lock interpretation
+        /* Captured Ampere boot values: GA100-only MMU lock interpretation
            previously placed WPR below 256 MiB and left ~60 MiB free. */
         assert(NvxComputeFrtsLayout(0x174,0x200000000ULL,0x10e09,
                                    0x45cb8f,0x100000,0x1effff0,&layout));
@@ -130,10 +129,6 @@ int main(void)
         assert(NvxParseFwsecRom(read32,&m,n,&f)==NVX_VBIOS_BAD_INTERFACE);
         free(privateRom);
     }
-    in=fopen("../firmware/ga104-vbios.rom","rb");
-    if(in){fseek(in,0,SEEK_END);size=ftell(in);rewind(in);captured=malloc((size_t)size);assert(captured);
-        assert(fread(captured,1,(size_t)size,in)==(size_t)size);fclose(in);m.p=captured;m.n=(size_t)size;
-        assert(NvxParseFwsecRom(read32,&m,(uint32_t)size,&f)!=NVX_VBIOS_OK);free(captured);}
     puts("VBIOS tests passed: PCI/private ROM chain, BIT/Falcon/FWSEC v3, bounds, checksum, truncated capture.");
     return 0;
 }

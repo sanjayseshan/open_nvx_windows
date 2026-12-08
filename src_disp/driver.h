@@ -18,6 +18,7 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #include <winioctl.h>
 #include <ntddvdeo.h>
 #include "../src_driver/nvx_3d_abi.h"
+#include "../src_driver/include/nvx_openrm_rmapi_abi.h"
 
 /* Custom Miniport Hardware Acceleration IOCTLs */
 #define IOCTL_NVX_ACCEL_COPY             CTL_CODE(FILE_DEVICE_VIDEO, 0x200, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -25,6 +26,8 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define IOCTL_NVX_ACCEL_UPLOAD           CTL_CODE(FILE_DEVICE_VIDEO, 0x202, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_SCANOUT_GPU_VA         CTL_CODE(FILE_DEVICE_VIDEO, 0x203, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_DIAGNOSTIC_TRACE       CTL_CODE(FILE_DEVICE_VIDEO, 0x204, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_SCANOUT_READBACK       CTL_CODE(FILE_DEVICE_VIDEO, 0x21C, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_SCANOUT_UPLOAD         CTL_CODE(FILE_DEVICE_VIDEO, 0x21D, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_DIAGNOSTIC_STATE       CTL_CODE(FILE_DEVICE_VIDEO, 0x205, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_GET_LOG                CTL_CODE(FILE_DEVICE_VIDEO, 0x206, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_QUERY_CAPS          CTL_CODE(FILE_DEVICE_VIDEO, 0x207, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -46,6 +49,7 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define IOCTL_NVX_3D_UPLOAD_SPANS         CTL_CODE(FILE_DEVICE_VIDEO, 0x217, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_PRESENT_BATCH        CTL_CODE(FILE_DEVICE_VIDEO, 0x218, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_MAP_BUFFER           CTL_CODE(FILE_DEVICE_VIDEO, 0x219, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_OPENRM_RMAPI            CTL_CODE(FILE_DEVICE_VIDEO, NVX_OPENRM_RMAPI_IOCTL_FUNCTION, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define NVX_ACCEL_UPLOAD_MAX_BYTES       0x0000F000UL
 #define NVX_UPLOAD_KIND_COPYBITS         1UL
 #define NVX_UPLOAD_KIND_BITBLT           2UL
@@ -110,6 +114,8 @@ typedef struct _PDEV
     ULONG    BlueMask;
     PVOID    ScreenPtr; /* coherent GDI desktop bitmap */
     PVOID    MappedFramebuffer;
+    BOOL     DirectFramebuffer; /* GDI bitmap is the RM-backed BAR1 scanout */
+    BOOL     ScanoutReadbackChecked;
     PVOID    PresentedPixels; /* last successfully uploaded bitmap */
     BOOL     PresentationValid;
     HPALETTE DefaultPalette;
@@ -119,7 +125,12 @@ typedef struct _PDEV
     ULONG    AccelCopies;
     ULONG    AccelFills;
     PVOID    CopyScratch; /* temporary source snapshot for safe CopyBits fallback */
+    PVOID    UploadScratch; /* pre-allocated buffer for IOCTL_NVX_SCANOUT_UPLOAD */
     ULONG    CopyScratchBytes;
+    ULONG    CursorHotX;
+    ULONG    CursorHotY;
+    BOOL     HwCursorActive;
+    BOOL     HwCursorVisible;
 } PDEV, *PPDEV;
 
 /* DDI Prototypes */

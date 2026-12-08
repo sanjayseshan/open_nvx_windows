@@ -1,0 +1,102 @@
+--- a/src/nvidia/src/kernel/gpu/intr/arch/turing/intr_tu102.c
++++ b/src/nvidia/src/kernel/gpu/intr/arch/turing/intr_tu102.c
+@@ -398,6 +398,8 @@
+  * @param[in]   pIntr         Intr pointer
+  * @param[in]   pThreadState  thread state node pointer
+  */
++extern void NvxOpenRmTrace(const char *);
++
+ void
+ intrSetStall_TU102
+ (
+@@ -419,7 +421,9 @@
+     }
+     else
+     {
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: enable tree begin\r\n");
+         _intrEnableStall_TU102(pGpu, pIntr, pThreadState);
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: enable tree returned\r\n");
+     }
+ }
+ 
+@@ -461,15 +465,22 @@
+ {
+     NvU32 idx;
+ 
++    NvxOpenRmTrace("NVX [OPENRM-STALL]: TU102 enable helper enter\r\n");
+     //
+     // 1. Enable the UVM interrupts that RM currently owns at INTR_LEAF
+     // level.
+     //
++    NvxOpenRmTrace("NVX [OPENRM-STALL]: UVM mask begin\r\n");
+     NvU32 val = _intrGetUvmLeafMask_TU102(pGpu, pIntr);
++    NvxOpenRmTrace("NVX [OPENRM-STALL]: UVM mask returned\r\n");
+     idx = NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(pIntr->accessCntrIntrVector);
+     if (val != 0)
+     {
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: UVM leaf write begin\r\n");
++
+         intrWriteRegLeafEnSet_HAL(pGpu, pIntr, idx, val, pThreadState);
++
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: UVM leaf write returned\r\n");
+     }
+ 
+     //
+@@ -492,17 +503,25 @@
+ 
+     if (NvU64_HI32(pIntr->uvmSharedCpuLeafEn) != 0)
+     {
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: shared leaf high write begin\r\n");
++
+         intrWriteRegLeafEnSet_HAL(pGpu, pIntr,
+                                   NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_START(idx),
+                                   NvU64_HI32(pIntr->uvmSharedCpuLeafEn),
+                                   pThreadState);
++
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: shared leaf high write returned\r\n");
+     }
+     if (NvU64_LO32(pIntr->uvmSharedCpuLeafEn) != 0)
+     {
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: shared leaf low write begin\r\n");
++
+         intrWriteRegLeafEnSet_HAL(pGpu, pIntr,
+                                   NV_CTRL_INTR_SUBTREE_TO_LEAF_IDX_END(idx),
+                                   NvU64_LO32(pIntr->uvmSharedCpuLeafEn),
+                                   pThreadState);
++
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: shared leaf low write returned\r\n");
+     }
+ 
+     // We use the assumption that 1 == ENABLE below
+@@ -515,21 +534,31 @@
+         //
+         NvU64 mask = NV_U64_MAX;
+ 
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: top mask lookup begin\r\n");
+         mask &= ~intrGetIntrTopNonStallMask_HAL(pGpu, pIntr);
++        NvxOpenRmTrace("NVX [OPENRM-STALL]: top mask lookup returned\r\n");
+ 
+         if (NvU64_LO32(mask) != 0)
+         {
++            NvxOpenRmTrace("NVX [OPENRM-STALL]: top low write begin\r\n");
++
+             intrWriteRegTopEnSet_HAL(pGpu, pIntr,
+                                      0,
+                                      NvU64_LO32(mask),
+                                      pThreadState);
++
++            NvxOpenRmTrace("NVX [OPENRM-STALL]: top low write returned\r\n");
+         }
+         if (NvU64_HI32(mask) != 0)
+         {
++            NvxOpenRmTrace("NVX [OPENRM-STALL]: top high write begin\r\n");
++
+             intrWriteRegTopEnSet_HAL(pGpu, pIntr,
+                                      1,
+                                      NvU64_HI32(mask),
+                                      pThreadState);
++
++            NvxOpenRmTrace("NVX [OPENRM-STALL]: top high write returned\r\n");
+         }
+     }
+ }

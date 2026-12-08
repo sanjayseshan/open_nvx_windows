@@ -10,11 +10,18 @@ EXPORTS
     VideoPortDebugPrint
     VideoPortVerifyAccessRanges
     VideoPortGetAccessRanges
+    VideoPortQueueDpc
     VideoPortInt10
     VideoPortFreeDeviceBase
     VideoPortAllocateCommonBuffer
     VideoPortFreeCommonBuffer
     VideoPortStallExecution
+    VideoPortCreateEvent
+    VideoPortDeleteEvent
+    VideoPortSetEvent
+    VideoPortClearEvent
+    VideoPortWaitForSingleObject
+    VideoPortQueryPerformanceCounter
     VideoPortReadRegisterUlong
     VideoPortWriteRegisterUlong
     VideoPortReadRegisterUchar
@@ -27,3 +34,11 @@ EXPORTS
     VideoPortEnumerateChildren
     VideoPortAllocatePool
     VideoPortFreePool
+    VideoPortCreateSpinLock
+    VideoPortDeleteSpinLock
+    VideoPortAcquireSpinLock
+    VideoPortReleaseSpinLock
+    VideoPortGetCurrentIrql
+    VideoPortQuerySystemTime
+    VideoPortGetRegistryParameters
+    VideoPortSetRegistryParameters

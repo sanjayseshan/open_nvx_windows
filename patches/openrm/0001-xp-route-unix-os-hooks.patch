@@ -1,0 +1,53 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/osinit.c
++++ b/src/nvidia/arch/nvalloc/unix/src/osinit.c
+@@ -187,6 +187,7 @@
+ static NV_STATUS   teardownCoreLogic(OBJOS *, OBJGPU *);
+ static void        initUnixSpecificRegistry(OBJGPU *);
+ 
++#if !defined(NVX_OPENRM_OS_PORTED)
+ NvBool osRmInitRm(OBJOS *pOS)
+ {
+     OBJSYS    *pSys = SYS_GET_INSTANCE();
+@@ -290,6 +291,8 @@
+     return NV_TRUE;
+ }
+ 
++#endif /* !NVX_OPENRM_OS_PORTED */
++
+ void RmShutdownRm(void)
+ {
+     NV_PRINTF(LEVEL_INFO, "shutdown rm\n");
+@@ -307,6 +310,7 @@
+ // interface to allow os-dependent code to set up any state
+ // before engine construction begins.
+ //
++#if !defined(NVX_OPENRM_OS_PORTED)
+ NV_STATUS osAttachGpu(
+     OBJGPU    *pGpu,
+     void      *pOsGpuInfo
+@@ -332,6 +336,8 @@
+     return NV_OK;
+ }
+ 
++#endif /* !NVX_OPENRM_OS_PORTED */
++
+ NV_STATUS osDpcAttachGpu(
+     OBJGPU    *pGpu,
+     void      *pOsGpuInfo
+@@ -958,6 +964,7 @@
+     return;
+ }
+ 
++#if !defined(NVX_OPENRM_OS_PORTED)
+ NV_STATUS osInitMapping(
+     OBJGPU *pGpu
+ )
+@@ -986,6 +993,8 @@
+ 
+ } // end of osInitMapping()
+ 
++#endif /* !NVX_OPENRM_OS_PORTED */
++
+ static NV_STATUS
+ initCoreLogic(
+     OBJGPU *pGpu

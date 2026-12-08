@@ -6,13 +6,14 @@ if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
 echo  NVIDIA RTX XDDM graphics installer - Windows XP x86
+echo  Version: 535.113.01.500
 echo  Package: %SRC_DIR%
 echo ==========================================================
 
 if /i not "%PROCESSOR_ARCHITECTURE%"=="x86" goto :wrong_arch
 if defined PROCESSOR_ARCHITEW6432 goto :wrong_arch
 
-for %%F in (nvxmp.sys nvxdisp.dll nvx.inf gsp_ga104.bin nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
+for %%F in (nvxmp.sys nvxdisp.dll nvx.inf gsp_ga10x.bin gsp_tu10x.bin nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do (
     if not exist "%SRC_DIR%\%%F" (
         echo [ERROR] Missing package component: %%F
         echo Assemble the complete native XP x86 package as described in README.md.
@@ -27,12 +28,16 @@ set "STAGE=%SystemDrive%\nvx_driver_x86"
 
 if not exist "%BACKUP%\drivers" mkdir "%BACKUP%\drivers"
 if not exist "%BACKUP%\System32" mkdir "%BACKUP%\System32"
-for %%F in (nvxmp.sys gsp_ga104.bin) do if exist "%DRV%\%%F" copy /y "%DRV%\%%F" "%BACKUP%\drivers\%%F" >nul
-for %%F in (nvxdisp.dll nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do if exist "%SYS%\%%F" copy /y "%SYS%\%%F" "%BACKUP%\System32\%%F" >nul
+for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do if exist "%DRV%\%%F" copy /y "%DRV%\%%F" "%BACKUP%\drivers\%%F" >nul
+for %%F in (nvxdisp.dll nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do if exist "%SYS%\%%F" if not exist "%BACKUP%\System32\%%F" copy "%SYS%\%%F" "%BACKUP%\System32\%%F" >nul
 echo [1/4] Existing driver and DirectX files backed up to %BACKUP%.
 
-for %%F in (nvxmp.sys gsp_ga104.bin) do copy /y "%SRC_DIR%\%%F" "%DRV%\%%F" >nul || goto :copy_fail
-for %%F in (nvxdisp.dll nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SYS%\%%F" >nul || goto :copy_fail
+for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do copy /y "%SRC_DIR%\%%F" "%DRV%\%%F" >nul || goto :copy_fail
+for %%F in (nvxdisp.dll nvxogl32.dll) do copy /y "%SRC_DIR%\%%F" "%SYS%\%%F" >nul || goto :copy_fail
+if not exist "%SYS%\msd3d9.dll" if exist "%BACKUP%\System32\d3d9.dll" copy "%BACKUP%\System32\d3d9.dll" "%SYS%\msd3d9.dll" >nul || goto :copy_fail
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\%%F" "%SYS%\%%F" >nul || goto :copy_fail
+:: Default all x86 D3D9 applications to Gallium Nine; app overrides remain valid.
+reg add "HKLM\SOFTWARE\D9Switcher" /v global /t REG_SZ /d nineforce /f >nul || goto :registry_fail
 copy /y "%SRC_DIR%\nvx.inf" "%SystemRoot%\inf\nvx.inf" >nul || goto :copy_fail
 echo [2/4] Driver, OpenGL ICD, Gallium Nine D3D9, and WineD3D D3D8/DirectDraw files installed.
 
@@ -62,8 +67,11 @@ echo [3/4] Registering the display miniport and OpenGL ICD...
 rundll32.exe setupapi,InstallHinfSection nvx_Inst 132 "%STAGE%\nvx.inf"
 if errorlevel 1 echo [WARNING] INF installation returned an error; use Device Manager Have Disk with %STAGE%\nvx.inf.
 
+del /q "%ALLUSERSPROFILE%\Start Menu\Programs\Startup\nvx_run_test.bat" 2>nul
 if not exist "%SystemDrive%\test_accel" mkdir "%SystemDrive%\test_accel"
-for %%F in (test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe) do if exist "%SRC_DIR%\%%F" copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\%%F" >nul
+if not exist "%SystemDrive%\test_accel\x86\opengl" mkdir "%SystemDrive%\test_accel\x86\opengl"
+for %%F in (test_gpu_accel32.exe wglgears32.exe) do if exist "%SRC_DIR%\%%F" copy /y "%SRC_DIR%\%%F" "%SystemDrive%\test_accel\x86\opengl\%%F" >nul
+if exist "%SRC_DIR%\test_3dmark_launch_diag.exe" copy /y "%SRC_DIR%\test_3dmark_launch_diag.exe" "%SystemDrive%\test_accel\test_3dmark_launch_diag.exe" >nul
 echo [4/4] Installation files and optional test programs staged.
 echo.
 echo Reboot Windows XP to load the driver.

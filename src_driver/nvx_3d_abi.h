@@ -5,9 +5,21 @@
 #include <stddef.h>
 #include <string.h>
 
+/* Kernel builds disable implicit compiler builtins. These small, fixed-size
+ * ABI reads still need inline copies: the validator performs them for every
+ * reference/address and must also accept unaligned byte buffers. Explicit
+ * builtin memcpy preserves those semantics without a runtime call per read. */
+#if defined(__GNUC__) || defined(__clang__)
+#define NVX_3D_COPY_BYTES(destination, source, bytes) \
+    __builtin_memcpy((destination), (source), (bytes))
+#else
+#define NVX_3D_COPY_BYTES(destination, source, bytes) \
+    memcpy((destination), (source), (bytes))
+#endif
+
 /* Fixed-width ABI shared by XP x64/x86 clients and the miniport.  GPU VAs are
  * always 64-bit; no kernel pointers or RM handles cross this boundary. */
-#define NVX_3D_ABI_VERSION 22U
+#define NVX_3D_ABI_VERSION 23U
 #define NVX_3D_MAX_PUSH_DWORDS 16384U
 #define NVX_3D_MAX_BATCH_RELOCATIONS 256U
 /* 3DMark05 pushbufs in the .271 hardware trace carry 94 BO entries. Leave
@@ -33,6 +45,25 @@
 #define NVX_3D_GOB_HEIGHT_ROWS 8U
 #define NVX_3D_SURFACE_ALIGNMENT 65536U
 #define NVX_3D_READBACK_PIXELS (NVX_3D_TRIANGLE_WIDTH * NVX_3D_TRIANGLE_HEIGHT)
+
+/* Bounded cross-mapping check for a GDI-written primary-surface span. */
+typedef struct NVX_SCANOUT_READBACK {
+    uint64_t Offset;
+    uint32_t Bytes;
+    uint32_t ExpectedHash;
+    uint32_t ActualHash;
+    uint32_t Reserved;
+} NVX_SCANOUT_READBACK;
+
+/* CPU presentation fallback for an RM BAR1 scanout mapping while no RM copy
+ * channel is available. The miniport checks bounds and performs the copy. */
+typedef struct NVX_SCANOUT_UPLOAD {
+    uint64_t Offset;
+    uint32_t Bytes;
+    uint32_t Reserved;
+    uint8_t Data[1];
+} NVX_SCANOUT_UPLOAD;
+#define NVX_SCANOUT_UPLOAD_MAX_BYTES 0x0000F000U
 #define NVX_3D_READBACK_BYTES (NVX_3D_READBACK_PIXELS * sizeof(uint32_t))
 
 #define NVX_3D_FEATURE_GR_CHANNEL       0x00000001U
@@ -44,7 +75,7 @@
 #define NVX_3D_FEATURE_UPLOAD           0x00000040U
 #define NVX_3D_FEATURE_CLIENT_TRIANGLE   0x00000080U
 #define NVX_3D_FEATURE_DOWNLOAD          0x00000100U
-/* Reserved for a real validated NVC0 batch execution path. */
+/* Validated NVC0 batch path using channel-owned RM objects and BO tracking. */
 #define NVX_3D_FEATURE_NVC0_BATCH_SUBMIT 0x00000200U
 #define NVX_3D_FEATURE_NVC0_M2MF_OBJECT  0x00000400U
 #define NVX_3D_FEATURE_NVC0_COPY_OBJECT  0x00000800U
@@ -121,9 +152,11 @@ Nvx3dDepthModeForOperation(uint32_t operation)
 #define NVX_ESCAPE_3D_UPLOAD_SPANS  0x8011U
 #define NVX_ESCAPE_3D_PRESENT_BATCH 0x8012U
 #define NVX_ESCAPE_3D_MAP_BUFFER    0x8013U
+#define NVX_ESCAPE_OPENRM_RMAPI     0x8014U
 #define NVX_3D_FEATURE_UPLOAD_SPANS 0x00002000U
 #define NVX_3D_FEATURE_PRESENT_BATCH 0x00004000U
 #define NVX_3D_FEATURE_DIRECT_MAP   0x00008000U
+#define NVX_3D_FEATURE_OPENRM_CLIENT 0x00010000U
 #define NVX_3D_MAX_COPY_RECTS 64U
 #define NVX_3D_MAX_UPLOAD_SPANS 64U
 #define NVX_3D_STATUS_SUCCESS            0U
@@ -131,7 +164,7 @@ Nvx3dDepthModeForOperation(uint32_t operation)
 #define NVX_3D_STATUS_NOT_SUPPORTED     50U
 #define NVX_3D_STATUS_BUFFER_TOO_SMALL 122U
 
-/* Checked block-linear RGBA8 layout for a 2D C797 color target. This mirrors
+/* Checked block-linear RGBA8 layout for a 2D Ampere color target. This mirrors
  * the NVC0/NIL 64x8-byte GOB tiling and height-based block-height selection;
  * allocation remains 64 KiB aligned for the current VRAM page-table mapping.
  * TileMode is the NVC797_SET_COLOR_TARGET_MEMORY encoding (Y in bits 6:4). */
@@ -284,7 +317,29 @@ typedef struct NVX_3D_CHANNEL_LEASE {
     uint32_t M2mfClassEngineId;
     uint32_t CopyClassEngineId;
     uint32_t TwoDClassEngineId;
+    uint32_t GraphicsClassId;
+    uint32_t ComputeClassId;
+    uint32_t M2mfClassId;
+    uint32_t TwoDClassId;
+    uint32_t CopyClassId;
+    /* RM-derived queue metadata for the process bridge. Offsets are relative
+     * to the returned channel memory object; handles remain kernel-private. */
+    uint32_t UserdOffset;
+    uint32_t UserdAperture;
+    uint32_t UserdAttribute;
+    uint32_t GpfifoEntries;
+    /* Explicitly occupy the tail padding of the 64-bit build so the wire
+     * size is identical for x86 clients and x86/x64 miniports. */
+    uint32_t Reserved2;
 } NVX_3D_CHANNEL_LEASE;
+
+#ifdef __cplusplus
+static_assert(sizeof(NVX_3D_CHANNEL_LEASE) == 96,
+              "channel lease must have a fixed cross-architecture size");
+#else
+_Static_assert(sizeof(NVX_3D_CHANNEL_LEASE) == 96,
+               "channel lease must have a fixed cross-architecture size");
+#endif
 
 static inline int
 Nvx3dValidateChannelLease(const NVX_3D_CHANNEL_LEASE *request,
@@ -292,7 +347,7 @@ Nvx3dValidateChannelLease(const NVX_3D_CHANNEL_LEASE *request,
 {
     if(!request||request->Size!=sizeof(*request)||
        request->Version!=NVX_3D_ABI_VERSION||
-       request->Operation!=operation||request->Reserved||
+       request->Operation!=operation||request->Reserved||request->Reserved2||
        !request->ClientToken)
         return 0;
     if(operation==NVX_3D_CHANNEL_OPEN)
@@ -300,10 +355,21 @@ Nvx3dValidateChannelLease(const NVX_3D_CHANNEL_LEASE *request,
             !request->ComputeObjectHandle&&!request->GraphicsClassEngineId&&
             !request->ComputeClassEngineId&&!request->M2mfClassEngineId&&
             !request->CopyClassEngineId&&
-            !request->TwoDClassEngineId;
+            !request->TwoDClassEngineId&&!request->GraphicsClassId&&
+            !request->ComputeClassId&&!request->M2mfClassId&&
+            !request->TwoDClassId&&!request->CopyClassId&&
+            !request->UserdOffset&&
+            !request->UserdAperture&&!request->UserdAttribute&&
+            !request->GpfifoEntries;
     if(operation==NVX_3D_CHANNEL_CLOSE)
         return request->ChannelHandle&&request->GraphicsObjectHandle&&
-            request->ComputeObjectHandle&&request->GraphicsClassEngineId;
+            request->ComputeObjectHandle&&request->GraphicsClassEngineId&&
+            request->ComputeClassEngineId&&request->M2mfClassEngineId&&
+            request->TwoDClassEngineId&&request->CopyClassEngineId&&
+            request->GraphicsClassId&&request->ComputeClassId&&
+            request->M2mfClassId&&request->TwoDClassId&&request->CopyClassId&&
+            request->UserdOffset&&request->GpfifoEntries&&
+            request->UserdAperture<=1U&&request->UserdAttribute<=2U;
     return 0;
 }
 
@@ -330,17 +396,13 @@ Nvx3dPackPciLocation(uint32_t bus, uint32_t slot)
            ((slot & 0xffU) << NVX_3D_PCI_LOCATION_SLOT_SHIFT);
 }
 
+/* Nouveau/OpenRM chipset identifier is PMC_BOOT_0[28:20], not the PCI
+ * product ID. Keep capability reporting valid across board SKUs. */
 static inline uint32_t
-Nvx3dChipsetFromDeviceId(uint32_t deviceId)
+Nvx3dChipsetFromBoot0(uint32_t boot0)
 {
-    switch (deviceId) {
-    case 0x2484U: /* GA104 RTX 3070 */
-    case 0x2488U: /* GA104 RTX 3070 LHR */
-    case 0x249dU: /* GA104 RTX 3070 mobile */
-        return 0x170U;
-    default:
-        return 0;
-    }
+    if (boot0 == 0xffffffffU) return 0;
+    return (boot0 & 0x1ff00000U) >> 20;
 }
 
 typedef struct NVX_3D_ALLOC_BUFFER {
@@ -460,7 +522,7 @@ static inline uint32_t
 Nvx3dBatchReadDword(const uint8_t *dwords, uint32_t index)
 {
     uint32_t value;
-    memcpy(&value, dwords + (uint64_t)index * sizeof(value), sizeof(value));
+    NVX_3D_COPY_BYTES(&value, dwords + (uint64_t)index * sizeof(value), sizeof(value));
     return value;
 }
 
@@ -507,7 +569,7 @@ Nvx3dTranslateNvc0ObjectBindings(uint8_t *dwords, uint32_t dwordCount,
                        bindings[binding].ClassEngineId)
                         break;
                 if(binding==bindingCount) return 0;
-                memcpy(dwords+(uint64_t)(cursor+1U)*sizeof(uint32_t),
+                NVX_3D_COPY_BYTES(dwords+(uint64_t)(cursor+1U)*sizeof(uint32_t),
                        &bindings[binding].ClassEngineId,sizeof(uint32_t));
             }
             cursor+=count+1U;
@@ -563,6 +625,41 @@ Nvx3dValidateNvc0ObjectBindings(const uint8_t *dwords, uint32_t dwordCount,
 {
     return Nvx3dValidateNvc0ObjectBindingsEx(dwords,dwordCount,
             classEngineIds,requireGraphicsBinding,NULL,NULL);
+}
+
+/* An RM channel can have fewer than five engine objects. Require every packet
+ * to target a subchannel with an object actually allocated on this channel;
+ * otherwise methods sent to an unbound slot are undefined and can bypass the
+ * class-aware policy. This check deliberately does not authorize methods. */
+static inline int
+Nvx3dValidateNvc0BoundSubchannels(const uint8_t *dwords,
+                                  uint32_t dwordCount,
+                                  const uint32_t classEngineIds[5])
+{
+    uint32_t cursor=0;
+    if(!dwords||!dwordCount||!classEngineIds) return 0;
+    while(cursor<dwordCount) {
+        uint32_t header=Nvx3dBatchReadDword(dwords,cursor);
+        uint32_t type=header&0xe0000000U;
+        uint32_t subchannel=(header>>13)&7U;
+        if(subchannel>=5U||!classEngineIds[subchannel]) return 0;
+        if(type==0x80000000U) {
+            cursor++;
+            continue;
+        }
+        if(type!=0x20000000U&&type!=0x60000000U&&type!=0xa0000000U)
+            return 0;
+        {
+            uint32_t count=(header>>16)&0x1fffU;
+            uint32_t method=header&0x1fffU;
+            if(!count||count>dwordCount-cursor-1U||
+               (type==0x20000000U&&count>0x2000U-method)||
+               (type==0xa0000000U&&count>1U&&method==0x1fffU))
+                return 0;
+            cursor+=count+1U;
+        }
+    }
+    return 1;
 }
 
 static inline int
@@ -641,7 +738,7 @@ Nvx3dNvc0AddressIsOwned(uint64_t address,
             NVX_3D_BUFFER_REFERENCE reference;
             const NVX_3D_ALLOC_BUFFER *allocation=&ownedAllocations[i];
             uint64_t end;
-            memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+            NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                    sizeof(reference));
             if((reference.Access&pair->Access)!=pair->Access||
                allocation->BufferId!=reference.BufferId||
@@ -659,7 +756,7 @@ Nvx3dNvc0AddressIsOwned(uint64_t address,
      * so the hot driver path normally returns above. */
     for(i=0;i<referenceCount;i++) {
         NVX_3D_BUFFER_REFERENCE reference;
-        memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+        NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                sizeof(reference));
         if((reference.Access&pair->Access)!=pair->Access) continue;
         for(j=0;j<ownedAllocationCount;j++) {
@@ -845,8 +942,9 @@ Nvx3dValidateNvc0AddressPacket(const uint8_t *dwords, uint32_t cursor,
 }
 
 /* Validate packet framing, client-owned BO references, known direct address
- * pairs, and resource-relative relocations. This still does not enforce a
- * complete C797 method/subchannel allowlist or authorize command execution. */
+ * pairs, and resource-relative relocations. This does not itself authorize
+ * execution; the submit path additionally requires a live RM channel with
+ * matching engine-object bindings and validates its subchannel assignments. */
 static inline int
 Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
                          const NVX_3D_ALLOC_BUFFER *ownedAllocations,
@@ -877,7 +975,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
        ownedAllocationCount>NVX_3D_MAX_BATCH_BUFFERS||
        (ownedAllocationCount&&!ownedAllocations)||!expectedClientToken)
         return 0;
-    memcpy(&header,input,sizeof(header));
+    NVX_3D_COPY_BYTES(&header,input,sizeof(header));
     if(header.Size!=sizeof(header)||header.Version!=NVX_3D_ABI_VERSION||
        !header.DwordCount||header.DwordCount>NVX_3D_MAX_PUSH_DWORDS||
        header.BufferReferenceCount>NVX_3D_MAX_BATCH_BUFFERS||
@@ -899,7 +997,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.RelocationCount;i++) {
         NVX_3D_RELOCATION relocation;
         uint32_t insert;
-        memcpy(&relocation,relocations+(uint64_t)i*sizeof(relocation),
+        NVX_3D_COPY_BYTES(&relocation,relocations+(uint64_t)i*sizeof(relocation),
                sizeof(relocation));
         if(relocation.CommandWord>=header.DwordCount) return 0;
         insert=i;
@@ -917,7 +1015,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.BufferReferenceCount;i++) {
         NVX_3D_BUFFER_REFERENCE reference;
         uint32_t matches=0;
-        memcpy(&reference,references+(uint64_t)i*sizeof(reference),
+        NVX_3D_COPY_BYTES(&reference,references+(uint64_t)i*sizeof(reference),
                sizeof(reference));
         if(!reference.BufferId||reference.Reserved||
            !(reference.Access&(NVX_3D_RELOC_READ|NVX_3D_RELOC_WRITE))||
@@ -925,7 +1023,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
             return 0;
         for(j=0;j<i;j++) {
             NVX_3D_BUFFER_REFERENCE previous;
-            memcpy(&previous,references+(uint64_t)j*sizeof(previous),
+            NVX_3D_COPY_BYTES(&previous,references+(uint64_t)j*sizeof(previous),
                    sizeof(previous));
             if(previous.BufferId==reference.BufferId) return 0;
         }
@@ -1005,7 +1103,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
     for(i=0;i<header.RelocationCount;i++) {
         NVX_3D_RELOCATION relocation;
         uint32_t matches=0;
-        memcpy(&relocation,relocations+
+        NVX_3D_COPY_BYTES(&relocation,relocations+
                (uint64_t)i*sizeof(relocation),sizeof(relocation));
         for(j=0;j<ownedAllocationCount;j++) {
             const NVX_3D_ALLOC_BUFFER *allocation=&ownedAllocations[j];
@@ -1019,7 +1117,7 @@ Nvx3dValidateNvc0BatchEx(const void *input, uint32_t inputBytes,
         matches=0;
         for(j=0;j<header.BufferReferenceCount;j++) {
             NVX_3D_BUFFER_REFERENCE reference;
-            memcpy(&reference,references+(uint64_t)j*sizeof(reference),
+            NVX_3D_COPY_BYTES(&reference,references+(uint64_t)j*sizeof(reference),
                    sizeof(reference));
             if(reference.BufferId==relocation.BufferId &&
                (reference.Access&relocation.Access)==relocation.Access)
@@ -1360,7 +1458,8 @@ Nvx3dValidateReadback(const NVX_3D_READBACK *request, uint32_t outputBytes,
 }
 
 static inline void
-Nvx3dBuildCaps(NVX_3D_QUERY_CAPS *caps, int channelReady,
+Nvx3dBuildCaps(NVX_3D_QUERY_CAPS *caps, uint32_t graphicsClass,
+               int channelReady,
                int commandVerified, int channelFaulted, int mmuFaulted,
                int dataWriteVerified, int clearVerified,
                int userAllocReady, int submitReady)
@@ -1370,7 +1469,7 @@ Nvx3dBuildCaps(NVX_3D_QUERY_CAPS *caps, int channelReady,
     for(i=0;i<sizeof(*caps);i++) ((uint8_t *)caps)[i]=0;
     caps->Size=(uint32_t)sizeof(*caps);
     caps->Version=NVX_3D_ABI_VERSION;
-    caps->GraphicsClass=0xC797U;
+    caps->GraphicsClass=channelReady?graphicsClass:0U;
     caps->MaxPushDwords=NVX_3D_MAX_PUSH_DWORDS;
     caps->PageBytes=NVX_3D_PAGE_BYTES;
     caps->MaxBufferBytes=NVX_3D_MAX_BUFFER_BYTES;
@@ -1386,14 +1485,35 @@ Nvx3dBuildCaps(NVX_3D_QUERY_CAPS *caps, int channelReady,
         caps->Features|=NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
 }
 
+/* Capabilities backed by the per-process OpenRM RMAPI path alone. Keep this
+ * separate from GSP channel/copy readiness so dormant legacy state cannot
+ * accidentally select or advertise the handwritten backend. */
+static inline void
+Nvx3dBuildOpenRmCaps(NVX_3D_QUERY_CAPS *caps)
+{
+    uint32_t i;
+    if(!caps) return;
+    for(i=0;i<sizeof(*caps);i++) ((uint8_t *)caps)[i]=0;
+    caps->Size=(uint32_t)sizeof(*caps);
+    caps->Version=NVX_3D_ABI_VERSION;
+    caps->MaxPushDwords=NVX_3D_MAX_PUSH_DWORDS;
+    caps->PageBytes=NVX_3D_PAGE_BYTES;
+    caps->MaxBufferBytes=NVX_3D_MAX_BUFFER_BYTES;
+    caps->Features=NVX_3D_FEATURE_OPENRM_CLIENT|
+                   NVX_3D_FEATURE_USER_ALLOC|
+                   NVX_3D_FEATURE_DIRECT_MAP|
+                   NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+}
+
 static inline int
-Nvx3dQueryCaps(void *output, uint32_t outputBytes, int channelReady,
+Nvx3dQueryCaps(void *output, uint32_t outputBytes, uint32_t graphicsClass,
+               int channelReady,
                int commandVerified, int channelFaulted, int mmuFaulted,
                int dataWriteVerified, int clearVerified,
                int userAllocReady, int submitReady)
 {
     if(!output || outputBytes<sizeof(NVX_3D_QUERY_CAPS)) return 0;
-    Nvx3dBuildCaps((NVX_3D_QUERY_CAPS *)output,channelReady,commandVerified,
+    Nvx3dBuildCaps((NVX_3D_QUERY_CAPS *)output,graphicsClass,channelReady,commandVerified,
                    channelFaulted,mmuFaulted,dataWriteVerified,clearVerified,
                    userAllocReady,submitReady);
     return 1;
@@ -1666,7 +1786,7 @@ Nvx3dDispatch(uint32_t operation, const void *input, uint32_t inputBytes,
     if(information) *information=0;
     switch(operation) {
     case NVX_3D_OP_QUERY_CAPS:
-        if(!Nvx3dQueryCaps(output,outputBytes,channelReady,commandVerified,
+        if(!Nvx3dQueryCaps(output,outputBytes,0,channelReady,commandVerified,
             channelFaulted,mmuFaulted,dataWriteVerified,clearVerified,0,0))
             return NVX_3D_STATUS_BUFFER_TOO_SMALL;
         if(information) *information=(uint32_t)sizeof(NVX_3D_QUERY_CAPS);

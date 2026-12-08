@@ -1,0 +1,18 @@
+diff --git a/src/gallium/drivers/nouveau/nvc0/nvc0_program.c b/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
+index 8851503ccb970..92c4aa692eb22 100644
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
+@@ -856,6 +856,12 @@ nvc0_program_upload_code(struct nvc0_context *nvc0, struct nvc0_program *prog)
+    nvc0->base.push_data(&nvc0->base, screen->text, code_pos,
+                         NV_VRAM_DOMAIN(&screen->base), prog->code_size,
+                         prog->code);
++
++#if defined(NVX_XP_WIN32_SHIMS) || defined(_WIN32)
++   /* Kick the P2MF upload on the shared GPFIFO channel without blocking on a
++    * synchronous fence wait; commands on the same channel execute in FIFO order.
++    */
++   PUSH_KICK(nvc0->base.pushbuf);
++#endif
+ }
+ 
+ bool

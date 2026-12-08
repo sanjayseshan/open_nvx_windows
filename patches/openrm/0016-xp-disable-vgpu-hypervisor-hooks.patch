@@ -1,0 +1,46 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/os-hypervisor.c
++++ b/src/nvidia/arch/nvalloc/unix/src/os-hypervisor.c
+@@ -54,12 +54,22 @@
+ 
+ void hypervisorSetHypervVgpuSupported_IMPL(POBJHYPERVISOR pHypervisor)
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    pHypervisor->bIsHypervVgpuSupported = NV_FALSE;
++#else
+     pHypervisor->bIsHypervVgpuSupported = NV_TRUE;
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NvBool hypervisorIsVgxHyper_IMPL(void)
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    return NV_FALSE;
++#else
+     return os_is_vgx_hyper();
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ NvBool hypervisorIsAC_IMPL(void)
+@@ -78,6 +88,11 @@
+     VGPU_NS_INTR   *pVgpuNsIntr
+ )
+ {
++#if defined(NVX_OPENRM_OS_XP)
++    (void)pHypervisor;
++    (void)pVgpuNsIntr;
++    return NV_ERR_NOT_SUPPORTED;
++#else
+     NV_STATUS status = NV_ERR_NOT_SUPPORTED;
+ 
+     if (pVgpuNsIntr->pVgpuVfioRef)
+@@ -93,6 +108,8 @@
+     }
+ 
+     return status;
++
++#endif /* NVX_OPENRM_OS_XP */
+ }
+ 
+ HYPERVISOR_TYPE NV_API_CALL nv_get_hypervisor_type(void)

@@ -8,6 +8,7 @@ LDFLAGS32 = -shared -nostdlib -Wl,-e,_DrvEnableDriver@12 -Wl,--subsystem,native:
 HOSTCC ?= cc
 NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI ?= 0
 NVX_DISP_SERIAL_DIAGNOSTIC ?= 0
+NVX_DISP_PROFILE_ESCAPE ?= 0
 
 ifeq ($(NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI),1)
 CFLAGS += -DNVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1
@@ -18,10 +19,21 @@ ifeq ($(NVX_DISP_SERIAL_DIAGNOSTIC),1)
 CFLAGS32 += -DNVX_DISP_SERIAL_DIAGNOSTIC=1
 endif
 
-OBJS = enable.o screen.o blt.o text.o diagnostic.o opengl.o
-OBJS32 = runtime32.o enable32.o screen32.o blt32.o text32.o diagnostic32.o opengl32.o
+ifeq ($(NVX_DISP_PROFILE_ESCAPE),1)
+CFLAGS += -DNVX_DISP_PROFILE_ESCAPE=1
+CFLAGS32 += -DNVX_DISP_PROFILE_ESCAPE=1
+endif
+
+OBJS = version.o enable.o screen.o blt.o text.o diagnostic.o opengl.o
+OBJS32 = version32.o runtime32.o enable32.o screen32.o blt32.o text32.o diagnostic32.o opengl32.o
 
 all: nvxdisp.dll nvxdisp32.dll
+
+version.o: ../build/nvx_version.rc ../build/nvx_version.h
+	x86_64-w64-mingw32-windres -I../build -DNVX_DISPLAY_RESOURCE=1 $< $@
+
+version32.o: ../build/nvx_version.rc ../build/nvx_version.h
+	i686-w64-mingw32-windres -I../build -DNVX_DISPLAY_RESOURCE=1 $< $@
 
 libwin32k.a: win32k.def
 	$(DLLTOOL) -d $< -l $@
