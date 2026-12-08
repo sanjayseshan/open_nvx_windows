@@ -55,8 +55,18 @@ core
 !dist_full/gsp_tu10x.bin
 autoretry.out
 
+/notes_local/
+
 /src_driver/nvx_openrm_policy_generated.c
 /src_driver/nvx_openrm_channel_flags_generated.h
 
 # Local VM infrastructure, images, logs, and imported guest files
 /vm/
+
+# Win98 staging is generated from src_win98 and build scripts.
+/dist_win98/*
+!/dist_win98/nvx.inf
+!/dist_win98/install.bat
+!/dist_win98/GSPGA10X.BIN
+!/dist_win98/GSPTU10X.BIN
+/dist_full/nvxgdi.dl

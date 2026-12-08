@@ -6,6 +6,7 @@ if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
 echo  NVIDIA RTX XDDM graphics installer - Windows XP x86
+echo  Version: 535.113.01.500
 echo  Package: %SRC_DIR%
 echo ==========================================================
 
@@ -33,7 +34,10 @@ echo [1/4] Existing driver and DirectX files backed up to %BACKUP%.
 
 for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do copy /y "%SRC_DIR%\%%F" "%DRV%\%%F" >nul || goto :copy_fail
 for %%F in (nvxdisp.dll nvxogl32.dll) do copy /y "%SRC_DIR%\%%F" "%SYS%\%%F" >nul || goto :copy_fail
+if not exist "%SYS%\msd3d9.dll" if exist "%BACKUP%\System32\d3d9.dll" copy "%BACKUP%\System32\d3d9.dll" "%SYS%\msd3d9.dll" >nul || goto :copy_fail
 for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\%%F" "%SYS%\%%F" >nul || goto :copy_fail
+:: Default all x86 D3D9 applications to Gallium Nine; app overrides remain valid.
+reg add "HKLM\SOFTWARE\D9Switcher" /v global /t REG_SZ /d nineforce /f >nul || goto :registry_fail
 copy /y "%SRC_DIR%\nvx.inf" "%SystemRoot%\inf\nvx.inf" >nul || goto :copy_fail
 echo [2/4] Driver, OpenGL ICD, Gallium Nine D3D9, and WineD3D D3D8/DirectDraw files installed.
 

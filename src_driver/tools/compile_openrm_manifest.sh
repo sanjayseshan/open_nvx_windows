@@ -1100,11 +1100,12 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             fi
             shader_objects+=("$shader_object")
         done
+        "${cc%gcc}windres" -I"$ROOT/build" "$ROOT/build/nvx_version.rc" "$OUT/$arch-version.o"
         "$cc" "${driver_flags[@]}" "${driver_sources[@]}" \
             "${manifest_objects[@]}" "${adapter_objects[@]}" \
             "${dplib_objects[@]}" "${nvkms_objects[@]}" \
             "${shader_objects[@]}" "${firmware_objects[@]}" \
-            "${definition_files[@]}" \
+            "$OUT/$arch-version.o" "${definition_files[@]}" \
             "${link_args[@]}" \
             "${import_paths[@]}" "${runtime_libraries[@]}" \
             -o "$driver_output" >"$OUT/$arch-full-driver-link.log" 2>&1 || {

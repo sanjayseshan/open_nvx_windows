@@ -127,7 +127,7 @@ openrm-manifest-compile:
 OPENRM_FULL_DRIVER_OUT ?= /tmp/nvx-openrm-production-driver
 OPENRM_RELINK ?= 0
 .PHONY: openrm-full-driver
-openrm-full-driver:
+openrm-full-driver: libvideoprt.a
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
 	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
 	NVX_OPENRM_RELINK=1 \
@@ -135,7 +135,7 @@ openrm-full-driver:
 	./tools/compile_openrm_manifest.sh
 
 .PHONY: openrm-production-driver
-openrm-production-driver:
+openrm-production-driver: libvideoprt.a
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
 	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
 	NVX_OPENRM_RELINK=$(OPENRM_RELINK) \

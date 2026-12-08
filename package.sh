@@ -3,7 +3,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="${NVX_PACKAGE_VERSION:-4.0.0.45}"
+VERSION="$(sed -n 's/^#define NVX_VERSION_STRING "\(.*\)"/\1/p' "$ROOT/build/nvx_version.h")"
+TARGETS="${NVX_PACKAGE_TARGETS:-all}"
+case "$TARGETS" in all|xp) ;; *) echo "NVX_PACKAGE_TARGETS must be all or xp" >&2; exit 1 ;; esac
 OUT="${NVX_RELEASE_DIR:-$ROOT/release_packages}"
 DATE="${NVX_PACKAGE_DATE:-$(date +%m/%d/%Y)}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvx-package.XXXXXX")"
@@ -73,6 +75,7 @@ NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
 "$ROOT/build/build_wine9x_xp.sh"
 "$ROOT/build/build_d3d9_nine.sh"
 
+if [[ "$TARGETS" == all ]]; then
 echo '==> Building Win98 SE driver and Nine runtime'
 (
     set -a
@@ -82,6 +85,7 @@ echo '==> Building Win98 SE driver and Nine runtime'
     "$ROOT/src_win98/build.sh"
 )
 "$ROOT/build/build_win98_nine.sh"
+fi
 
 # Refresh the legacy staging directories from this build so the allowlisted
 # packages below cannot accidentally include stale files or the VNC bundle.
@@ -127,10 +131,10 @@ for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dl
     copy "$ROOT/dist_full/x86/$f" "$X64/x86/$f"
 done
 copy "$ROOT/dist_full/x86/mesa99.dll" "$X64/x86/mesa99.dll"
-for f in ucrtbase.dll nvxgdi.dl test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe run_gallium_nine_test.bat; do
+for f in ucrtbase.dll test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe run_gallium_nine_test.bat; do
     optional "$ROOT/dist_full/$f" "$X64/$f"
 done
-for f in ucrtbase.dll nvxgdi.dl test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe; do
+for f in ucrtbase.dll test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe; do
     optional "$ROOT/dist_full/$f" "$X64/x86/$f"
 done
 set_inf_version "$X64/nvx.inf"
@@ -143,7 +147,7 @@ Visible OpenRM display and 3DMark05 rendering have been confirmed on an RTX
 Extract all files, run INSTALL.BAT as Administrator, then use Device Manager
 and Have Disk with C:\\nvx_driver\\nvx.inf if prompted. Reboot after install.
 The x86 subfolder contains the WoW64 Direct3D runtime. This package contains
-no VNC server or VNC setup files.
+no VNC server or VNC setup files. 32-bit D3D9 defaults globally to Gallium Nine.
 EOF
 make_zip 'NVX-WindowsXP-x64' "$X64"
 
@@ -160,20 +164,21 @@ cat > "$X86/README.txt" <<EOF
 NVX native Windows XP x86 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
 
 Runtime coverage across GPU families remains unvalidated. The confirmed XP
-hardware result is from an RTX 3070 on the x64 target.
+hardware results include visible 3DMark05 on RTX 3070 with both XP targets.
 
 For 32-bit Windows XP only (not WoW64): extract all files and run INSTALL.BAT
 as Administrator. If needed, use Device Manager > Have Disk and select
-C:\\nvx_driver_x86\\nvx.inf, then reboot. This package contains no VNC setup.
+C:\\nvx_driver_x86\\nvx.inf, then reboot. D3D9 defaults globally to Gallium Nine.
+This package contains no VNC setup.
 EOF
 make_zip 'NVX-WindowsXP-x86' "$X86"
 
+if [[ "$TARGETS" == all ]]; then
 W98="$WORK/win98se"
 mkdir -p "$W98"
-for f in nvx.inf nvx.drv nvx.vxd GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt winvbe.386; do
+for f in nvx.inf nvx.drv nvx.vxd GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt; do
     copy "$ROOT/dist_win98/$f" "$W98/$f"
 done
-optional "$ROOT/dist_win98/attach_sec.exe" "$W98/attach_sec.exe"
 for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
     optional "$ROOT/dist_win98/nine/$f" "$W98/nine/$f"
 done
@@ -186,8 +191,9 @@ testing has been performed on an RTX 3070; other listed devices are unvalidated.
 to a DOS-accessible folder, boot to Command Prompt Only, run INSTALL.BAT,
 then start Windows and select NVX.INF in Device Manager. The 3D path is WIP,
 slow, and not validated with a complete 3DMark run. NINE\ contains optional
-experimental D3D9 files; ATTACH_SEC.EXE is included but untested. No VNC files.
+experimental D3D9 files. No VNC files.
 EOF
 make_zip 'NVX-Windows98SE-experimental' "$W98"
 
-echo 'All three release ZIPs passed archive integrity and VNC-content checks.'
+fi
+echo 'Requested release ZIPs passed archive integrity and VNC-content checks.'
