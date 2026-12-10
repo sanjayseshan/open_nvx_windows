@@ -1,0 +1,43 @@
+From: NVX contributors
+Subject: [PATCH] Win98: trace VASPACE constructor allocation failures
+
+--- a/src/nvidia/src/kernel/mem_mgr/gpu_vaspace.c
++++ b/src/nvidia/src/kernel/mem_mgr/gpu_vaspace.c
+@@ -569,6 +569,12 @@
+     // Create per-GPU state array.
+     highestBitIdx = pVAS->gpuMask;
+     HIGHESTBITIDX_32(highestBitIdx);
++#if defined(NVX_WIN98_DIAG_VASPACE)
++    LogStr("NVX [WIN98-VAS]: state array allocation bytes="); LogHex(sizeof(*pGVAS->pGpuStates) * (highestBitIdx + 1)); LogStr(" gpuMask="); LogHex(pVAS->gpuMask); LogStr("\n");
++#endif
+     pGVAS->pGpuStates = portMemAllocNonPaged(sizeof(*pGVAS->pGpuStates) * (highestBitIdx + 1));
++#if defined(NVX_WIN98_DIAG_VASPACE)
++    LogStr("NVX [WIN98-VAS]: state array pointer="); LogHex((unsigned long long)pGVAS->pGpuStates); LogStr("\n");
++#endif
+     NV_ASSERT_OR_RETURN(NULL != pGVAS->pGpuStates, NV_ERR_NO_MEMORY);
+     portMemSet(pGVAS->pGpuStates, 0, sizeof(*pGVAS->pGpuStates) * (highestBitIdx + 1));
+ 
+@@ -1230,9 +1236,18 @@
+     //
+     walkFlags.bAtsEnabled = gvaspaceIsAtsEnabled(pGVAS);
+     walkFlags.bUseIterative = gpuIsIterativeMmuWalkerEnabled(pGpu);
+-    NV_ASSERT_OK_OR_RETURN(
+-        mmuWalkCreate(pFmt->pRoot, NULL,
++#if defined(NVX_WIN98_DIAG_VASPACE)
++    LogStr("NVX [WIN98-VAS]: mmuWalkCreate begin gpu="); LogHex(pGpu->gpuInstance); LogStr("\n");
++#endif
++    {
++        NV_STATUS walkStatus = mmuWalkCreate(pFmt->pRoot, NULL,
+                       &g_gmmuWalkCallbacks,
+                       walkFlags,
+                       &pGpuState->pWalk,
+-                      NULL));
++                      NULL);
++#if defined(NVX_WIN98_DIAG_VASPACE)
++        LogStr("NVX [WIN98-VAS]: mmuWalkCreate status="); LogHex(walkStatus); LogStr(" walk="); LogHex((unsigned long long)pGpuState->pWalk); LogStr("\n");
++#endif
++        if (walkStatus != NV_OK) return walkStatus;
++    }
+ 
+     listInit(&pGpuState->reservedPageTableEntries,
+              portMemAllocatorGetGlobalNonPaged());

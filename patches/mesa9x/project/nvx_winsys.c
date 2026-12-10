@@ -688,6 +688,10 @@ nvx_winsys_openrm_client(NVX_WINSYS_DEVICE *device)
    memset(&vaspace_parameters, 0, sizeof(vaspace_parameters));
    /* Acquire OpenRM's device VA space; RM remains the page-table owner. */
    vaspace_parameters.index = 0x03U; /* GPU_DEVICE */
+   /* Match the adapter's OpenRM VA-space contract. Without this, RM tries to
+    * create/manage page tables for a second GPU_DEVICE VA space in the user
+    * client and returns NV_ERR_NO_MEMORY during WGL initialization. */
+   vaspace_parameters.flags = 0x00000008U; /* IS_EXTERNALLY_OWNED */
    if (!nvx_winsys_rm_alloc(device, device->OpenRmClientHandle,
                             device->OpenRmDeviceHandle, 0x90f1U,
                             &vaspace_parameters, sizeof(vaspace_parameters),
@@ -760,10 +764,13 @@ NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
       memset(device, 0, sizeof(*device));
       return 0;
    }
-   if (!(device->caps.Features & NVX_3D_FEATURE_USER_ALLOC) ||
-       !(device->caps.Features & NVX_3D_FEATURE_UPLOAD)) {
-      if (!(device->caps.Features & NVX_3D_FEATURE_OPENRM_CLIENT) ||
-          !nvx_winsys_openrm_client(device)) {
+   /* OpenRM and the legacy GSP client expose overlapping allocation/upload
+    * capabilities. Select OpenRM by its explicit backend bit, before testing
+    * those shared capability bits; otherwise the OpenRM path is mistaken for
+    * the legacy client and the Nouveau device is rejected without RM handles.
+    */
+   if (device->caps.Features & NVX_3D_FEATURE_OPENRM_CLIENT) {
+      if (!nvx_winsys_openrm_client(device)) {
          memset(device, 0, sizeof(*device));
          return 0;
       }
@@ -773,6 +780,11 @@ NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
          return 0;
       }
       return 1;
+   }
+   if (!(device->caps.Features & NVX_3D_FEATURE_USER_ALLOC) ||
+       !(device->caps.Features & NVX_3D_FEATURE_UPLOAD)) {
+      memset(device, 0, sizeof(*device));
+      return 0;
    }
    {
       NVX_3D_CLIENT_SESSION session;

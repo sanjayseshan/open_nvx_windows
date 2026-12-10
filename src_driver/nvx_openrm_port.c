@@ -41,6 +41,8 @@ struct PORT_RWLOCK {
     void *rwlock;
     PORT_MEM_ALLOCATOR *pAllocator;
 };
+static PVOID volatile g_nvxRmPoolOwner;
+void *nvx_rm_set(void *pointer, NvU8 value, NvLength bytes);
 
 extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
 extern HANDLE NTAPI PsGetCurrentThreadId(VOID);
@@ -271,7 +273,301 @@ extern LONG NTAPI KeWaitForSingleObject(PVOID, ULONG, CHAR, UCHAR,
                                         PLARGE_INTEGER);
 #endif
 
-static PVOID volatile g_nvxRmPoolOwner;
+#if defined(NVX_OPENRM_OS_WIN98)
+typedef struct NVX_WIN98_PORT_SYNC {
+    PVOID Owner;
+    PVOID Event;
+    volatile LONG Count;
+    LONG Maximum;
+} NVX_WIN98_PORT_SYNC;
+
+extern VP_STATUS NTAPI VideoPortCreateEvent(PVOID, ULONG, PVOID, PVOID *);
+extern VP_STATUS NTAPI VideoPortDeleteEvent(PVOID, PVOID);
+extern LONG NTAPI VideoPortSetEvent(PVOID, PVOID);
+extern VOID NTAPI VideoPortClearEvent(PVOID, PVOID);
+extern VP_STATUS NTAPI VideoPortWaitForSingleObject(PVOID, PVOID,
+                                                     PLARGE_INTEGER);
+extern VOID NTAPI VideoPortStallExecution(ULONG);
+extern VOID NTAPI _NvxVmmBeginCriticalSection(VOID);
+extern VOID NTAPI _NvxVmmEndCriticalSection(VOID);
+extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
+
+static NVX_WIN98_PORT_SYNC *nvx_win98_sync_object(void *storage)
+{
+    return (NVX_WIN98_PORT_SYNC *)storage;
+}
+
+static NV_STATUS nvx_win98_sync_initialize(void *storage, LONG initial,
+                                           LONG maximum)
+{
+    NVX_WIN98_PORT_SYNC *sync = nvx_win98_sync_object(storage);
+    PVOID owner = InterlockedCompareExchangePointer(&g_nvxRmPoolOwner,
+                                                     NULL, NULL);
+    if (!sync || !owner || maximum <= 0 || initial < 0 || initial > maximum)
+        return NV_ERR_INVALID_ARGUMENT;
+    nvx_rm_set(sync, 0, sizeof(*sync));
+    sync->Owner = owner;
+    sync->Maximum = maximum;
+    sync->Count = initial;
+    if (VideoPortCreateEvent(owner, 1U, NULL, &sync->Event) != NO_ERROR ||
+        !sync->Event) {
+        nvx_rm_set(sync, 0, sizeof(*sync));
+        return NV_ERR_OPERATING_SYSTEM;
+    }
+    if (initial && VideoPortSetEvent(owner, sync->Event) != NO_ERROR) {
+        (void)VideoPortDeleteEvent(owner, sync->Event);
+        nvx_rm_set(sync, 0, sizeof(*sync));
+        return NV_ERR_OPERATING_SYSTEM;
+    }
+    return NV_OK;
+}
+
+static void nvx_win98_sync_destroy(void *storage)
+{
+    NVX_WIN98_PORT_SYNC *sync = nvx_win98_sync_object(storage);
+    if (sync && sync->Owner && sync->Event)
+        (void)VideoPortDeleteEvent(sync->Owner, sync->Event);
+    if (sync)
+        nvx_rm_set(sync, 0, sizeof(*sync));
+}
+
+static NvBool nvx_win98_sync_try_acquire(NVX_WIN98_PORT_SYNC *sync)
+{
+    LONG count;
+    if (!sync || !sync->Event)
+        return NV_FALSE;
+    for (;;) {
+        count = __sync_val_compare_and_swap(&sync->Count, 0, 0);
+        if (count <= 0)
+            return NV_FALSE;
+        if (__sync_bool_compare_and_swap(&sync->Count, count, count - 1)) {
+            if (count > 1)
+                (void)VideoPortSetEvent(sync->Owner, sync->Event);
+            else
+                VideoPortClearEvent(sync->Owner, sync->Event);
+            return NV_TRUE;
+        }
+    }
+}
+
+static void nvx_win98_sync_acquire(NVX_WIN98_PORT_SYNC *sync)
+{
+    while (!nvx_win98_sync_try_acquire(sync)) {
+        if (!sync || !sync->Event ||
+            VideoPortWaitForSingleObject(sync->Owner, sync->Event, NULL) !=
+                NO_ERROR) {
+            nvx_rm_assert(__FILE__, __LINE__);
+            return;
+        }
+    }
+}
+
+static NvBool nvx_win98_sync_release(NVX_WIN98_PORT_SYNC *sync,
+                                     LONG increment)
+{
+    LONG count;
+    if (!sync || !sync->Event || increment <= 0)
+        return NV_FALSE;
+    for (;;) {
+        count = __sync_val_compare_and_swap(&sync->Count, 0, 0);
+        if (count > sync->Maximum - increment)
+            return NV_FALSE;
+        if (__sync_bool_compare_and_swap(&sync->Count, count,
+                                         count + increment)) {
+            if (count == 0 &&
+                VideoPortSetEvent(sync->Owner, sync->Event) != NO_ERROR)
+                return NV_FALSE;
+            return NV_TRUE;
+        }
+    }
+}
+
+NvBool portMemExSafeForPagedAlloc(void)
+{
+    return VideoPortGetCurrentIrql() == 0 ? NV_TRUE : NV_FALSE;
+}
+NvBool portMemExSafeForNonPagedAlloc(void)
+{
+    return VideoPortGetCurrentIrql() <= 2 ? NV_TRUE : NV_FALSE;
+}
+NvBool portSyncExSafeToSleep(void)
+{
+    return VideoPortGetCurrentIrql() == 0 ? NV_TRUE : NV_FALSE;
+}
+NvBool portSyncExSafeToWake(void)
+{
+    return VideoPortGetCurrentIrql() <= 2 ? NV_TRUE : NV_FALSE;
+}
+
+NV_STATUS portSyncMutexInitialize(PORT_MUTEX *mutex)
+{
+    if (!mutex)
+        return NV_ERR_INVALID_POINTER;
+    nvx_rm_set(mutex, 0, sizeof(*mutex));
+    return nvx_win98_sync_initialize(&mutex->Object, 1, 1);
+}
+PORT_MUTEX *portSyncMutexCreate(PORT_MEM_ALLOCATOR *allocator)
+{
+    PORT_MUTEX *mutex;
+    if (!allocator)
+        return NULL;
+    mutex = (PORT_MUTEX *)PORT_ALLOC(allocator, sizeof(*mutex));
+    if (!mutex)
+        return NULL;
+    if (portSyncMutexInitialize(mutex) != NV_OK) {
+        PORT_FREE(allocator, mutex);
+        return NULL;
+    }
+    mutex->Allocator = allocator;
+    mutex->Created = NV_TRUE;
+    return mutex;
+}
+void portSyncMutexDestroy(PORT_MUTEX *mutex)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!mutex)
+        return;
+    allocator = mutex->Created ? mutex->Allocator : NULL;
+    nvx_win98_sync_destroy(&mutex->Object);
+    if (allocator)
+        PORT_FREE(allocator, mutex);
+}
+void portSyncMutexAcquire(PORT_MUTEX *mutex)
+{
+    if (!mutex)
+        nvx_rm_assert(__FILE__, __LINE__);
+    else
+        nvx_win98_sync_acquire(nvx_win98_sync_object(&mutex->Object));
+}
+NvBool portSyncMutexAcquireConditional(PORT_MUTEX *mutex)
+{
+    return mutex ? nvx_win98_sync_try_acquire(
+        nvx_win98_sync_object(&mutex->Object)) : NV_FALSE;
+}
+void portSyncMutexRelease(PORT_MUTEX *mutex)
+{
+    if (!mutex || !nvx_win98_sync_release(
+            nvx_win98_sync_object(&mutex->Object), 1))
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NV_STATUS portSyncSemaphoreInitialize(PORT_SEMAPHORE *semaphore,
+                                       NvU32 startValue)
+{
+    if (!semaphore || startValue > 0x7fffffffU)
+        return NV_ERR_INVALID_ARGUMENT;
+    nvx_rm_set(semaphore, 0, sizeof(*semaphore));
+    return nvx_win98_sync_initialize(&semaphore->Object,
+                                     (LONG)startValue, 0x7fffffffL);
+}
+PORT_SEMAPHORE *portSyncSemaphoreCreate(PORT_MEM_ALLOCATOR *allocator,
+                                        NvU32 startValue)
+{
+    PORT_SEMAPHORE *semaphore;
+    if (!allocator)
+        return NULL;
+    semaphore = (PORT_SEMAPHORE *)PORT_ALLOC(allocator, sizeof(*semaphore));
+    if (!semaphore)
+        return NULL;
+    if (portSyncSemaphoreInitialize(semaphore, startValue) != NV_OK) {
+        PORT_FREE(allocator, semaphore);
+        return NULL;
+    }
+    semaphore->Allocator = allocator;
+    semaphore->Created = NV_TRUE;
+    return semaphore;
+}
+void portSyncSemaphoreDestroy(PORT_SEMAPHORE *semaphore)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!semaphore)
+        return;
+    allocator = semaphore->Created ? semaphore->Allocator : NULL;
+    nvx_win98_sync_destroy(&semaphore->Object);
+    if (allocator)
+        PORT_FREE(allocator, semaphore);
+}
+void portSyncSemaphoreAcquire(PORT_SEMAPHORE *semaphore)
+{
+    if (!semaphore)
+        nvx_rm_assert(__FILE__, __LINE__);
+    else
+        nvx_win98_sync_acquire(nvx_win98_sync_object(&semaphore->Object));
+}
+NvBool portSyncSemaphoreAcquireConditional(PORT_SEMAPHORE *semaphore)
+{
+    return semaphore ? nvx_win98_sync_try_acquire(
+        nvx_win98_sync_object(&semaphore->Object)) : NV_FALSE;
+}
+void portSyncSemaphoreRelease(PORT_SEMAPHORE *semaphore)
+{
+    if (!semaphore || !nvx_win98_sync_release(
+            nvx_win98_sync_object(&semaphore->Object), 1))
+        nvx_rm_assert(__FILE__, __LINE__);
+}
+
+NV_STATUS portSyncRwLockInitialize(PORT_RWLOCK *lock)
+{
+    if (!lock)
+        return NV_ERR_INVALID_POINTER;
+    lock->pAllocator = NULL;
+    lock->rwlock = portSyncMutexCreate(portMemAllocatorGetGlobalNonPaged());
+    return lock->rwlock ? NV_OK : NV_ERR_NO_MEMORY;
+}
+PORT_RWLOCK *portSyncRwLockCreate(PORT_MEM_ALLOCATOR *allocator)
+{
+    PORT_RWLOCK *lock;
+    if (!allocator)
+        return NULL;
+    lock = (PORT_RWLOCK *)PORT_ALLOC(allocator, sizeof(*lock));
+    if (!lock)
+        return NULL;
+    if (portSyncRwLockInitialize(lock) != NV_OK) {
+        PORT_FREE(allocator, lock);
+        return NULL;
+    }
+    lock->pAllocator = allocator;
+    return lock;
+}
+void portSyncRwLockDestroy(PORT_RWLOCK *lock)
+{
+    PORT_MEM_ALLOCATOR *allocator;
+    if (!lock)
+        return;
+    allocator = lock->pAllocator;
+    portSyncMutexDestroy((PORT_MUTEX *)lock->rwlock);
+    lock->rwlock = NULL;
+    if (allocator)
+        PORT_FREE(allocator, lock);
+}
+void portSyncRwLockAcquireRead(PORT_RWLOCK *lock)
+{ if (lock) portSyncMutexAcquire((PORT_MUTEX *)lock->rwlock); }
+NvBool portSyncRwLockAcquireReadConditional(PORT_RWLOCK *lock)
+{ return lock ? portSyncMutexAcquireConditional((PORT_MUTEX *)lock->rwlock) : NV_FALSE; }
+void portSyncRwLockAcquireWrite(PORT_RWLOCK *lock)
+{ if (lock) portSyncMutexAcquire((PORT_MUTEX *)lock->rwlock); }
+NvBool portSyncRwLockAcquireWriteConditional(PORT_RWLOCK *lock)
+{ return lock ? portSyncMutexAcquireConditional((PORT_MUTEX *)lock->rwlock) : NV_FALSE; }
+void portSyncRwLockReleaseRead(PORT_RWLOCK *lock)
+{ if (lock) portSyncMutexRelease((PORT_MUTEX *)lock->rwlock); }
+void portSyncRwLockReleaseWrite(PORT_RWLOCK *lock)
+{ if (lock) portSyncMutexRelease((PORT_MUTEX *)lock->rwlock); }
+
+NvU64 portThreadGetCurrentThreadId(void)
+{
+    return (NvU64)(NvUPtr)PsGetCurrentProcessId();
+}
+NvU64 portSyncExDisablePreemption(void)
+{
+    _NvxVmmBeginCriticalSection();
+    return 1;
+}
+void portSyncExRestorePreemption(NvU64 state)
+{
+    if (state)
+        _NvxVmmEndCriticalSection();
+}
+#endif
 
 void nvx_rm_port_bind(void *deviceExtension)
 {
@@ -503,7 +799,7 @@ void portSyncSemaphoreRelease(PORT_SEMAPHORE *semaphore)
 }
 #endif
 
-#if defined(__VXDKERNEL__)
+#if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_USE_UPSTREAM_MEMTRACK)
 /* The experimental VxD path does not link NvPort memory_tracking.c. These
  * legacy container entrypoints retain its prior direct-pool behavior. */
 void *portMemAllocNonPaged(NvLength bytes)
@@ -634,7 +930,7 @@ NV_STATUS portSyncSpinlockInitialize(PORT_SPINLOCK *spinlock)
 {
     if (!spinlock)
         return NV_ERR_INVALID_POINTER;
-#if defined(__VXDKERNEL__)
+#if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
     return NV_ERR_NOT_SUPPORTED;
 #else
@@ -673,7 +969,7 @@ void portSyncSpinlockDestroy(PORT_SPINLOCK *spinlock)
     if (!spinlock)
         return;
     allocator = spinlock->Created ? spinlock->Allocator : NULL;
-#if !defined(__VXDKERNEL__)
+#if !defined(__VXDKERNEL__) || defined(NVX_OPENRM_OS_WIN98)
     if (spinlock->Lock && spinlock->Owner)
         VideoPortDeleteSpinLock(spinlock->Owner, spinlock->Lock);
 #endif
@@ -688,7 +984,7 @@ void portSyncSpinlockAcquire(PORT_SPINLOCK *spinlock)
         nvx_rm_assert(__FILE__, __LINE__);
         return;
     }
-#if defined(__VXDKERNEL__)
+#if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
     VideoPortAcquireSpinLock(spinlock->Owner, spinlock->Lock,
@@ -702,7 +998,7 @@ void portSyncSpinlockRelease(PORT_SPINLOCK *spinlock)
         nvx_rm_assert(__FILE__, __LINE__);
         return;
     }
-#if defined(__VXDKERNEL__)
+#if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
     VideoPortReleaseSpinLock(spinlock->Owner, spinlock->Lock,
@@ -800,6 +1096,16 @@ NV_STATUS NV_API_CALL os_get_current_thread(NvU64 *thread)
     return NV_OK;
 }
 NvBool NV_API_CALL os_semaphore_may_sleep(void) { return portSyncExSafeToSleep(); }
+#endif
+
+#if defined(NVX_OPENRM_OS_WIN98)
+NV_STATUS NV_API_CALL os_get_current_thread(NvU64 *thread)
+{
+    if (!thread)
+        return NV_ERR_INVALID_ARGUMENT;
+    *thread = portThreadGetCurrentThreadId();
+    return NV_OK;
+}
 #endif
 
 #if defined(NVX_OPENRM_FULL_RM)

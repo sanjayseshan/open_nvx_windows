@@ -15,6 +15,17 @@
 #include "nvx_exception_trace.h"
 #include "../src_driver/nvx_3d_abi.h"
 #if defined(NVX_WIN98_TEST_BUILD)
+#define NVX_WIN98_IOCTL_GET_HEAD0_INFO 0x0001UL
+#define NVX_WIN98_IOCTL_SCANOUT_READBACK \
+    ((0x23UL << 16) | (0x21CUL << 2))
+typedef struct NVX_WIN98_HEAD_INFO {
+    DWORD PhysLfb;
+    DWORD Width;
+    DWORD Height;
+    DWORD Pitch;
+    DWORD Bpp;
+} NVX_WIN98_HEAD_INFO;
+
 /* These controls are diagnostic-only. Keep the Win98 test executable free of
    static imports for optional environment APIs on newer Windows releases. */
 static DWORD WINAPI NvxGetEnvironmentVariableA(LPCSTR name, LPSTR value,
@@ -845,6 +856,117 @@ static double GetTimeSeconds(void)
 }
 
 /* ---------------- 2D GDI Acceleration Tests ---------------- */
+/* GetPixel can be serviced from a display driver's private surface. Capture
+ * the same client pixels through a top-down DIB as an independent GDI
+ * readback path; this also makes failures easy to compare with the physical
+ * scanout image. */
+static BOOL ReadbackDibPixel(HDC source, int width, int height, int x, int y,
+                             COLORREF *color, DWORD *rawPixel)
+{
+    BITMAPINFO bmi;
+    HDC memory = NULL;
+    HBITMAP bitmap = NULL, previous = NULL;
+    BYTE *bits = NULL;
+    BOOL ok = FALSE;
+
+    if (!source || !color || !rawPixel || width <= x || height <= y ||
+        x < 0 || y < 0)
+        return FALSE;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    memory = CreateCompatibleDC(source);
+    if (!memory)
+        goto done;
+    bitmap = CreateDIBSection(source, &bmi, DIB_RGB_COLORS,
+                              (void **)&bits, NULL, 0);
+    if (!bitmap || !bits)
+        goto done;
+    previous = (HBITMAP)SelectObject(memory, bitmap);
+    if (!previous || previous == (HBITMAP)HGDI_ERROR)
+        goto done;
+    if (!BitBlt(memory, 0, 0, width, height, source, 0, 0, SRCCOPY))
+        goto done;
+    GdiFlush();
+    *rawPixel = ((DWORD *)bits)[(DWORD)y * (DWORD)width + (DWORD)x];
+    *color = RGB((*rawPixel >> 16) & 0xffU,
+                 (*rawPixel >> 8) & 0xffU, *rawPixel & 0xffU);
+    ok = TRUE;
+
+done:
+    if (previous && previous != (HBITMAP)HGDI_ERROR)
+        SelectObject(memory, previous);
+    if (bitmap)
+        DeleteObject(bitmap);
+    if (memory)
+        DeleteDC(memory);
+    return ok;
+}
+
+#if defined(NVX_WIN98_TEST_BUILD)
+static DWORD NvxHashPixel(DWORD pixel)
+{
+    DWORD hash = 2166136261UL;
+    unsigned i;
+    for (i = 0; i < 4; ++i) {
+        hash ^= (BYTE)(pixel >> (i * 8));
+        hash *= 16777619UL;
+    }
+    return hash;
+}
+
+static BOOL ReadbackScanoutPixel(HWND hwnd, int x, int y, DWORD pixel,
+                                 DWORD *actualHash)
+{
+    HANDLE vxd;
+    NVX_WIN98_HEAD_INFO head;
+    NVX_SCANOUT_READBACK request;
+    NVX_SCANOUT_READBACK result;
+    POINT screen = { x, y };
+    DWORD bytesReturned = 0;
+    BOOL ok = FALSE;
+
+    if (!ClientToScreen(hwnd, &screen))
+        return FALSE;
+    vxd = CreateFileA("\\\\.\\NVX", 0, 0, NULL, 0,
+                      FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (vxd == INVALID_HANDLE_VALUE)
+        return FALSE;
+    ZeroMemory(&head, sizeof(head));
+    if (!DeviceIoControl(vxd, NVX_WIN98_IOCTL_GET_HEAD0_INFO,
+                         NULL, 0, &head, sizeof(head), &bytesReturned, NULL) ||
+        bytesReturned != sizeof(head) || head.Bpp != 32 ||
+        (DWORD)screen.x >= head.Width || (DWORD)screen.y >= head.Height ||
+        head.Pitch < head.Width * 4U)
+        goto done;
+
+    ZeroMemory(&request, sizeof(request));
+    request.Offset = (uint64_t)(DWORD)screen.y * head.Pitch +
+                     (uint64_t)(DWORD)screen.x * 4U;
+    request.Bytes = 4;
+    request.ExpectedHash = NvxHashPixel(pixel);
+    ZeroMemory(&result, sizeof(result));
+    if (DeviceIoControl(vxd, NVX_WIN98_IOCTL_SCANOUT_READBACK,
+                        &request, sizeof(request), &result, sizeof(result),
+                        &bytesReturned, NULL) &&
+        bytesReturned == sizeof(result) &&
+        result.ActualHash == request.ExpectedHash) {
+        if (actualHash) *actualHash = result.ActualHash;
+        ok = TRUE;
+    } else if (actualHash && bytesReturned == sizeof(result)) {
+        *actualHash = result.ActualHash;
+    }
+
+done:
+    CloseHandle(vxd);
+    return ok;
+}
+#endif
+
 static void Test2D(HWND hwnd, HDC hdc)
 {
     LogMsg("\n==================================================\n");
@@ -891,10 +1013,43 @@ static void Test2D(HWND hwnd, HDC hdc)
     /* Verify fill pixel */
     COLORREF cWhite = GetPixel(hdc, 15, 15);
     COLORREF cBlack = GetPixel(hdc, 125, 15);
-    LogMsg("-> Fill Verification: Black=0x%06X (expected 0x000000), White=0x%06X (expected 0xFFFFFF)\n",
-           (unsigned int)cBlack, (unsigned int)cWhite);
+    COLORREF dibWhite = 0, dibBlack = 0;
+    DWORD dibWhiteRaw = 0, dibBlackRaw = 0;
+    BOOL dibReadback = ReadbackDibPixel(hdc, width, height, 15, 15,
+                                        &dibWhite, &dibWhiteRaw) &&
+                       ReadbackDibPixel(hdc, width, height, 125, 15,
+                                        &dibBlack, &dibBlackRaw);
+    LogMsg("-> Fill Verification: GetPixel black=0x%06X white=0x%06X; DIB=%s black=0x%06X/raw=%08lX white=0x%06X/raw=%08lX\n",
+           (unsigned int)cBlack, (unsigned int)cWhite,
+           dibReadback ? "ok" : "failed", (unsigned int)dibBlack,
+           (unsigned long)dibBlackRaw, (unsigned int)dibWhite,
+           (unsigned long)dibWhiteRaw);
+    LogMsg("-> Expected fill pixels: black=0x000000 white=0xFFFFFF\n");
 
-    if (cBlack != RGB(0,0,0) || cWhite != RGB(255,255,255)) {
+#if defined(NVX_WIN98_TEST_BUILD)
+    {
+        DWORD scanoutWhite = 0, scanoutBlack = 0;
+        BOOL whiteOk = ReadbackScanoutPixel(hwnd, 15, 15, 0xFFFFFFFFUL,
+                                            &scanoutWhite);
+        BOOL blackOk = ReadbackScanoutPixel(hwnd, 125, 15, 0xFF000000UL,
+                                            &scanoutBlack);
+        LogMsg("-> Scanout readback white=%s hash=%08lX black=%s hash=%08lX\n",
+               whiteOk ? "match" : "mismatch/unavailable",
+               (unsigned long)scanoutWhite,
+               blackOk ? "match" : "mismatch/unavailable",
+               (unsigned long)scanoutBlack);
+        if (!whiteOk || !blackOk) {
+            LogMsg("-> [FAIL] GDI pixels did not verify on the active scanout.\n");
+            failures++;
+        } else {
+            LogMsg("-> [PASS] GDI pixels verified on the active scanout.\n");
+        }
+    }
+#endif
+
+    if (cBlack != RGB(0,0,0) || cWhite != RGB(255,255,255) ||
+        !dibReadback || dibBlack != RGB(0,0,0) ||
+        dibWhite != RGB(255,255,255)) {
         LogMsg("-> [FAIL] Fill pixel readback mismatch\n");
         failures++;
     }

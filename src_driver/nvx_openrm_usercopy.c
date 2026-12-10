@@ -4,7 +4,11 @@
 #include <excpt.h>
 #include <nvport/nvport.h>
 
+#if defined(NVX_OPENRM_OS_WIN98)
+extern PVOID MmHighestUserAddress;
+#else
 extern PVOID __declspec(dllimport) MmHighestUserAddress;
+#endif
 extern UCHAR NTAPI KeGetCurrentIrql(VOID);
 
 #ifndef APC_LEVEL

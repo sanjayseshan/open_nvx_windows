@@ -669,7 +669,7 @@ VOID VideoPortWriteRegisterUlong(PULONG p,ULONG value)
 }
 static void test_reusable_queue(void) {
     /* Test one-line copy, pitched 2D copy, and solid fill submissions. */
-    NVX_DEVICE_EXTENSION dev_q;
+    static NVX_DEVICE_EXTENSION dev_q;
     UCHAR *dma = malloc(0x3000000);
     memset(&dev_q, 0, sizeof(dev_q));
     memset(dma, 0, 0x3000000);
@@ -984,11 +984,19 @@ int main(void)
     }
     {
         static NVX_DEVICE_EXTENSION fenceDev;
+        static ULONG fenceMemory[0x5000/sizeof(ULONG)+
+                                 NVX_3D_FENCE_TRACK_SLOTS];
         ULONG64 before=stallMicroseconds;
         fenceDev.Nvx3dLastFence=1;
         assert(!NvxGspWaitUserFence(&fenceDev,1,0));
         assert(stallMicroseconds==before);
+        fenceDev.Nvx3dClientSessions[0].ClientToken=1;
+        fenceDev.Nvx3dClientSessions[0].Graphics.ClientToken=1;
+        fenceDev.Nvx3dClientSessions[0].Graphics.Virtual=fenceMemory;
+        fenceDev.Nvx3dFenceOwner[1]=1;
+        fenceDev.Nvx3dFenceSequence[1]=1;
         fenceDev.Nvx3dCompletedFence=1;
+        fenceMemory[0x5000/sizeof(ULONG)+1]=1;
         assert(NvxGspWaitUserFence(&fenceDev,1,0));
         assert(stallMicroseconds==before);
     }

@@ -1,6 +1,8 @@
 /* XP OS object policy for the OpenRM 535 NVOC core. */
 #include "miniport.h"
 #include "nvx_gsp.h"
+
+extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
 #include "nvx_mdl.h"
 #include "openrm_xp/os/os.h"
 #include <core/system.h>
@@ -37,7 +39,6 @@ extern LONG NTAPI VideoPortSetEvent(PVOID, PVOID);
 extern VOID NTAPI VideoPortClearEvent(PVOID, PVOID);
 extern VP_STATUS NTAPI VideoPortWaitForSingleObject(PVOID, PVOID,
                                                      PLARGE_INTEGER);
-
 typedef struct _NVX_XP_WORK_QUEUE_ITEM {
     LIST_ENTRY List;
     VOID (NTAPI *WorkerRoutine)(PVOID);
@@ -135,8 +136,35 @@ static NvBool nvx_openrm_work_queue_flush(NVX_OPENRM_WORK_QUEUE *queue)
     if (!queue || queue->Magic != NVX_OPENRM_WORK_QUEUE_MAGIC ||
         VideoPortGetCurrentIrql() != 0)
         return NV_FALSE;
-    return VideoPortWaitForSingleObject(queue->Owner, queue->Drained, NULL)
-           == NO_ERROR;
+    for (;;) {
+        UCHAR oldIrql;
+        NvBool drained;
+        VP_STATUS status;
+
+        /* Drained is a synchronization event, so a successful wait consumes
+         * its signal. In particular, don't wait on it again when Pending is
+         * already zero: shutdown calls flush after control-state teardown has
+         * commonly consumed the worker's one transition-to-zero signal. */
+        VideoPortAcquireSpinLock(queue->Owner, queue->Lock, &oldIrql);
+        drained = queue->Pending == 0;
+        VideoPortReleaseSpinLock(queue->Owner, queue->Lock, oldIrql);
+        if (drained) {
+            LogStr("NVX [OPENRM-WORK]: flush complete pending=0\n");
+            return NV_TRUE;
+        }
+
+        LogStr("NVX [OPENRM-WORK]: flush waiting pending=");
+        LogHex((NvU32)queue->Pending);
+        LogStr(" event=");LogHex((NvU32)(NvUPtr)queue->Drained);
+        LogStr("\n");
+        status = VideoPortWaitForSingleObject(
+            queue->Owner, queue->Drained, NULL);
+        LogStr("NVX [OPENRM-WORK]: flush wait returned status=");
+        LogHex((NvU32)status);LogStr(" pending=");
+        LogHex((NvU32)queue->Pending);LogStr("\n");
+        if (status != NO_ERROR)
+            return NV_FALSE;
+    }
 }
 
 static void nvx_openrm_work_queue_shutdown(NVX_OPENRM_WORK_QUEUE *queue)
@@ -303,8 +331,21 @@ void nvx_openrm_control_state_destroy(void)
 {
     void *eventLock = g_nvxOpenRmControlState.event_spinlock;
 
+    LogStr("NVX [OPENRM-CONTROL]: destroy begin ready=");
+    LogHex((NvU32)g_nvxOpenRmSystemWorkQueueReady);
+    LogStr(" pending=");
+    LogHex((NvU32)g_nvxOpenRmSystemWorkQueue.Pending);
+    LogStr(" eventLock=");
+    LogHex((NvU32)(NvUPtr)eventLock);
+    LogStr(" eventList=");
+    LogHex((NvU32)(NvUPtr)g_nvxOpenRmControlState.event_list);
+    LogStr("\n");
+    LogStr("NVX [OPENRM-CONTROL]: system work queue flush begin.\n");
     (void)nvx_openrm_work_queue_flush(&g_nvxOpenRmSystemWorkQueue);
+    LogStr("NVX [OPENRM-CONTROL]: system work queue flush complete.\n");
+    LogStr("NVX [OPENRM-CONTROL]: system work queue shutdown begin.\n");
     nvx_openrm_system_work_queue_shutdown();
+    LogStr("NVX [OPENRM-CONTROL]: system work queue shutdown complete.\n");
     if (!eventLock)
         return;
     /* The RM global shutdown must have retired every client event first. */
@@ -314,9 +355,12 @@ void nvx_openrm_control_state_destroy(void)
         return;
     }
     g_nvxOpenRmControlState.event_spinlock = NULL;
+    LogStr("NVX [OPENRM-CONTROL]: event spinlock destroy begin.\n");
     portSyncSpinlockDestroy(eventLock);
+    LogStr("NVX [OPENRM-CONTROL]: event spinlock destroy complete.\n");
     VideoPortZeroMemory(&g_nvxOpenRmControlState,
                         sizeof(g_nvxOpenRmControlState));
+    LogStr("NVX [OPENRM-CONTROL]: destroy complete.\n");
 }
 
 nv_state_t *NV_API_CALL nv_get_ctl_state(void)
@@ -1280,8 +1324,13 @@ extern LONG NTAPI VideoPortSetEvent(PVOID, PVOID);
 extern VP_STATUS NTAPI VideoPortWaitForSingleObject(PVOID, PVOID,
                                                      PLARGE_INTEGER);
 extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
+#if defined(NVX_OPENRM_OS_WIN98)
+extern CHAR KeNumberProcessors;
+extern BOOLEAN KdDebuggerEnabled;
+#else
 __declspec(dllimport) extern CHAR KeNumberProcessors;
 __declspec(dllimport) extern BOOLEAN KdDebuggerEnabled;
+#endif
 extern VOID NTAPI KeBugCheckEx(ULONG, ULONG_PTR, ULONG_PTR, ULONG_PTR,
                                ULONG_PTR);
 extern VP_STATUS NTAPI VideoPortMapMemory(PVOID, PHYSICAL_ADDRESS, PULONG,
@@ -1536,28 +1585,44 @@ NV_STATUS osDelayNs(NvU32 nanoseconds)
 static NV_STATUS nvx_rm_query_monotonic_ns(NvU64 *nanoseconds,
                                             NvU64 *frequencyOut)
 {
+    static volatile LONG qpcFallbackLogged;
     PVOID owner = nvx_rm_port_get_owner();
     LONGLONG frequency = 0;
     LONGLONG counter;
+    LARGE_INTEGER systemTime;
     NvU64 ticks, hz, whole, remainder;
 
+    if (nanoseconds)
+        *nanoseconds = 0;
+    if (frequencyOut)
+        *frequencyOut = 0;
     if (!owner || !nanoseconds)
         return NV_ERR_OPERATING_SYSTEM;
     counter = VideoPortQueryPerformanceCounter(owner, &frequency);
-    if (counter < 0 || frequency <= 0)
-        return NV_ERR_OPERATING_SYSTEM;
+    if (counter >= 0 && frequency > 0) {
+        ticks = (NvU64)counter;
+        hz = (NvU64)frequency;
+        whole = ticks / hz;
+        remainder = ticks % hz;
+        if (whole <= (~(NvU64)0) / 1000000000ULL &&
+            remainder <= (~(NvU64)0) / 1000000000ULL) {
+            *nanoseconds = whole * 1000000000ULL +
+                           (remainder * 1000000000ULL) / hz;
+            if (frequencyOut)
+                *frequencyOut = hz;
+            return NV_OK;
+        }
+    }
 
-    ticks = (NvU64)counter;
-    hz = (NvU64)frequency;
-    whole = ticks / hz;
-    remainder = ticks % hz;
-    if (whole > (~(NvU64)0) / 1000000000ULL ||
-        remainder > (~(NvU64)0) / 1000000000ULL)
-        return NV_ERR_INVALID_LIMIT;
-    *nanoseconds = whole * 1000000000ULL +
-                   (remainder * 1000000000ULL) / hz;
+    if (__sync_lock_test_and_set(&qpcFallbackLogged, 1) == 0) {
+        LogStr("NVX [OPENRM-TIME]: QPC unavailable or overflow; using system-time fallback.\n");
+    }
+    VideoPortQuerySystemTime(&systemTime);
+    if (systemTime.QuadPart < 0)
+        return NV_ERR_OPERATING_SYSTEM;
+    *nanoseconds = (NvU64)systemTime.QuadPart * 100ULL;
     if (frequencyOut)
-        *frequencyOut = hz;
+        *frequencyOut = 10000000ULL;
     return NV_OK;
 }
 
@@ -1618,10 +1683,18 @@ NvU8 osGetPageShift(void)
 NvU32 osGetCurrentProcessorNumber(void)
 {
     NvU32 processor = 0;
-#if defined(__x86_64__) || defined(_M_AMD64)
-    __asm__ __volatile__("movw %%gs:0x184, %w0" : "=r"(processor));
+#if defined(NVX_OPENRM_OS_WIN98)
+    /* The XP KPCR offsets below are not valid in a Win9x VxD. Win98's
+     * VxD execution model is uniprocessor; the OpenRM TLS ISR counter and
+     * per-CPU state therefore use slot zero. */
+    return 0;
+#elif defined(__x86_64__) || defined(_M_AMD64)
+    /* Define the entire NvU32 output. A partial AX/AL write with an '=r'
+     * operand lets GCC discard the initializer and return stale upper bits,
+     * which RM then uses to index its per-CPU interrupt-state tables. */
+    __asm__ __volatile__("movzwl %%gs:0x184, %0" : "=r"(processor));
 #elif defined(__i386__) || defined(_M_IX86)
-    __asm__ __volatile__("movb %%fs:0x51, %b0" : "=q"(processor));
+    __asm__ __volatile__("movzbl %%fs:0x51, %0" : "=r"(processor));
 #endif
     return processor;
 }
@@ -2332,16 +2405,80 @@ NV_STATUS osGetMemoryPages(MEMORY_DESCRIPTOR *memDesc, void *pages,
     return NV_OK;
 }
 
+#if defined(NVX_OPENRM_OS_WIN98)
+/* A miniport IOCTL can be executing in a user RM client's process while it
+ * calls Nv04MapMemoryKernel on that client's system-memory object. RM then
+ * classifies the OS mapping as user-space from the client privilege, even
+ * though the VxD itself needs the already-existing global VMM mapping. Scope
+ * this exception to the synchronous miniport call; ordinary user mappings
+ * must still use the unimplemented per-process mapper and fail closed. */
+#define NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL ((NvP64)0x4b4d584eUL)
+static volatile LONG g_nvx_openrm_kernel_map_override_state;
+static volatile ULONG g_nvx_openrm_kernel_map_override_pid;
+static volatile NvU64 g_nvx_openrm_kernel_map_override_length;
+
+BOOLEAN NvxOpenRmBeginKernelMapOverride(ULONG64 length)
+{
+    ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    if (!pid || !length ||
+        !__sync_bool_compare_and_swap(
+            &g_nvx_openrm_kernel_map_override_state, 0, -1))
+        return FALSE;
+    g_nvx_openrm_kernel_map_override_pid = pid;
+    g_nvx_openrm_kernel_map_override_length = length;
+    __sync_synchronize();
+    __sync_lock_test_and_set(&g_nvx_openrm_kernel_map_override_state, 1);
+    return TRUE;
+}
+
+VOID NvxOpenRmEndKernelMapOverride(VOID)
+{
+    ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    if (g_nvx_openrm_kernel_map_override_state == 1 &&
+        g_nvx_openrm_kernel_map_override_pid == pid) {
+        __sync_lock_test_and_set(&g_nvx_openrm_kernel_map_override_state, 0);
+        g_nvx_openrm_kernel_map_override_pid = 0;
+        g_nvx_openrm_kernel_map_override_length = 0;
+    }
+}
+
+static NvBool nvx_openrm_kernel_map_override_matches(
+    const NVX_RM_PAGE_BACKING *backing, NvU64 offset, NvU64 length)
+{
+    ULONG pid = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    __sync_synchronize();
+    return backing && g_nvx_openrm_kernel_map_override_state == 1 &&
+        pid && pid == g_nvx_openrm_kernel_map_override_pid &&
+        length == g_nvx_openrm_kernel_map_override_length &&
+        offset <= backing->Bytes && length <= backing->Bytes - offset;
+}
+#endif
+
 NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
                             NvU64 length, NvBool kernel, NvU32 protect,
                             NvP64 *address, NvP64 *priv)
 {
+    static volatile LONG mapTraceCount;
     NVX_RM_PAGE_BACKING *backing = nvx_rm_page_backing(memDesc);
     PVOID mapped;
     if (address)
         *address = NvP64_NULL;
     if (priv)
         *priv = NvP64_NULL;
+    if (__sync_fetch_and_add(&mapTraceCount, 1) < 32) {
+        LogStr("NVX [OPENRM-MAP-SYS]: request desc=");LogHex((ULONG64)(ULONG_PTR)memDesc);
+        LogStr(" backing=");LogHex((ULONG64)(ULONG_PTR)backing);
+        LogStr(" offset=");LogHex(offset);LogStr(" length=");LogHex(length);
+        LogStr(" kernel=");LogHex(kernel);LogStr(" protect=");LogHex(protect);
+        if (backing) {
+            LogStr(" bytes=");LogHex(backing->Bytes);
+            LogStr(" mdl=");LogHex((ULONG64)(ULONG_PTR)backing->Mdl);
+            LogStr(" cpuVa=");LogHex((ULONG64)(ULONG_PTR)backing->ContiguousVirtual);
+            LogStr(" contiguous=");LogHex(backing->Contiguous);
+            LogStr(" common=");LogHex(backing->DmaCommonBuffer);
+        }
+        LogStr("\n");
+    }
     if (!backing || !address || !priv || !length ||
         (protect & ~NV_PROTECT_READ_WRITE) ||
         !(protect & NV_PROTECT_READ_WRITE) ||
@@ -2362,6 +2499,24 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
         }
         return NV_OK;
     }
+#if defined(NVX_OPENRM_OS_WIN98)
+    if (!kernel && nvx_openrm_kernel_map_override_matches(backing,
+                                                          offset, length)) {
+        mapped = NvxMdlMapRmBacking(backing->Mdl, 0,
+                                    backing->WdmCacheType);
+        if (!mapped) {
+            LogStr("NVX [OPENRM-MAP-SYS]: scoped VxD kernel alias unavailable\n");
+            return NV_ERR_NO_MEMORY;
+        }
+        *address = NV_PTR_TO_NvP64((PUCHAR)mapped + (SIZE_T)offset);
+        *priv = NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL;
+        LogStr("NVX [OPENRM-MAP-SYS]: scoped kernel alias pid=");
+        LogHex((ULONG64)(ULONG_PTR)PsGetCurrentProcessId());
+        LogStr(" bytes=");LogHex(length);
+        LogStr(" va=");LogHex((ULONG64)(ULONG_PTR)mapped);LogStr("\n");
+        return NV_OK;
+    }
+#endif
     if (!kernel) {
         NVX_RM_USER_MDL_MAP *record;
         PVOID process = IoGetCurrentProcess();
@@ -2392,8 +2547,14 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
     }
     mapped = NvxMdlMapRmBacking(backing->Mdl, 0,
                                 backing->WdmCacheType);
-    if (!mapped)
+    if (!mapped) {
+        LogStr("NVX [OPENRM-MAP-SYS]: kernel backing map failed\n");
         return NV_ERR_NO_MEMORY;
+    }
+    if (mapTraceCount <= 32) {
+        LogStr("NVX [OPENRM-MAP-SYS]: mapped kernel VA=");
+        LogHex((ULONG64)(ULONG_PTR)mapped);LogStr("\n");
+    }
     *address = NV_PTR_TO_NvP64((PUCHAR)mapped + (SIZE_T)offset);
     *priv = NV_PTR_TO_NvP64(mapped);
     if (memdescGetFlag(memDesc,
@@ -2415,6 +2576,10 @@ void osUnmapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvBool kernel,
     PVOID mapped = NvP64_VALUE(priv);
     (void)processId;
     (void)address;
+#if defined(NVX_OPENRM_OS_WIN98)
+    if (!kernel && priv == NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL)
+        return;
+#endif
     if (backing && mapped && kernel) {
         NvxMdlUnmapRmBacking(backing->Mdl, mapped, 0,
                              backing->Contiguous);
@@ -3059,12 +3224,15 @@ void NV_API_CALL nvx_xp_os_bug_check(NvU32 bugCode)
     osBugCheck(bugCode);
 }
 
-extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
 extern BOOLEAN NTAPI PsGetVersion(PULONG majorVersion,
                                   PULONG minorVersion,
                                   PULONG buildNumber,
                                   PVOID servicePackVersion);
+#if defined(NVX_OPENRM_OS_WIN98)
+extern PVOID MmHighestUserAddress;
+#else
 extern PVOID __declspec(dllimport) MmHighestUserAddress;
+#endif
 NvU32 NV_API_CALL os_get_current_process(void)
 {
     return (NvU32)(ULONG_PTR)PsGetCurrentProcessId();

@@ -2,6 +2,7 @@
 #include "nvx_mdl.h"
 
 extern void LogStr(const char *text);
+extern void LogHex(unsigned long long value);
 extern PHYSICAL_ADDRESS NTAPI MmGetPhysicalAddress(PVOID address);
 
 extern PVOID NTAPI VideoPortAllocateCommonBuffer(PVOID, PVOID, ULONG,
@@ -241,6 +242,29 @@ int NvxMdlAllocateRmDmaBacking(void *owner, void *dmaAdapter,
     *mdlOut = mdl;
     *commonVirtualOut = commonVirtual;
     *logicalAddressOut = (unsigned long long)logicalAddress.QuadPart;
+    if (bytes >= 0x80000UL) {
+        ULONG pageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(commonVirtual, bytes);
+        ULONG_PTR *pfn = (ULONG_PTR *)*pfnArrayOut;
+        LogStr("NVX [OPENRM-DMA-MAP]: common buffer VA=");
+        LogHex((unsigned long long)(ULONG_PTR)commonVirtual);
+        LogStr(" logicalDMA=");
+        LogHex((unsigned long long)logicalAddress.QuadPart);
+        LogStr(" bytes=");
+        LogHex(bytes);
+        LogStr(" owner=");
+        LogHex((unsigned long long)(ULONG_PTR)owner);
+        LogStr(" adapter=");
+        LogHex((unsigned long long)(ULONG_PTR)dmaAdapter);
+        LogStr(" cpuPA.first=");
+        LogHex(((unsigned long long)pfn[0]) << PAGE_SHIFT);
+        LogStr(" cpuPA.second=");
+        LogHex(((unsigned long long)pfn[pageCount > 1 ? 1 : 0]) << PAGE_SHIFT);
+        LogStr(" cpuPA.last=");
+        LogHex(((unsigned long long)pfn[pageCount - 1]) << PAGE_SHIFT);
+        LogStr(" pages=");
+        LogHex(pageCount);
+        LogStr("\n");
+    }
     return 1;
 }
 

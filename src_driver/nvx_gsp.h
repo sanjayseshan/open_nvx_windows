@@ -554,6 +554,8 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG OpenRmDmaAddressBits;
     /* Guarded OpenRM lifecycle state; owns nv_state_t/nv_priv_t allocations. */
     PVOID OpenRmLifecycleState;
+    /* True only while upstream GPU engine state is loaded and safe to submit. */
+    BOOLEAN OpenRmGpuStateReady;
     /* Per-adapter upstream DisplayPort connector state. */
     PVOID OpenRmDplibState;
     /* Upstream NVKMS kernel client and allocated device/display handles. */
@@ -809,6 +811,8 @@ BOOLEAN nvx_openrm_core_unmap_cpu(PNVX_DEVICE_EXTENSION owner, ULONG target,
     ULONG memory, PVOID address);
 BOOLEAN nvx_openrm_hash_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
     NvU64 offset, NvU32 bytes, NvU32 *hash);
+BOOLEAN nvx_openrm_get_scanout_cpu_mapping(PNVX_DEVICE_EXTENSION owner,
+    NvU32 slot, PVOID *address);
 BOOLEAN nvx_openrm_copy_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
                                 NvU64 offset, const void *source,
                                 NvU32 bytes);
@@ -821,6 +825,10 @@ BOOLEAN nvx_openrm_share_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
 BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
     NvU32 slot, NvU32 width, NvU32 height, NvU32 pitch,
     const NVX_DISPLAY_TIMING *timing);
+int NvxOpenRmSetPrimaryMode(PVOID HwDeviceExtension, NvU32 width,
+    NvU32 height, NvU32 bpp, NvU32 *framebufferPhysical);
+int NvxOpenRmGetPrimaryScanoutCpuMapping(PVOID HwDeviceExtension,
+    NvU32 *mappingAddress);
 BOOLEAN nvx_openrm_create_evo_channels(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_openrm_release_evo_channels(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_openrm_submit_evo(PNVX_DEVICE_EXTENSION owner, NvU32 channelIndex,
@@ -862,6 +870,10 @@ BOOLEAN NvxGspTrainDpLink(PVOID HwDeviceExtension, ULONG displayId,
                           BOOLEAN enhancedFraming);
 BOOLEAN NvxGspDiscoverScanout(PVOID HwDeviceExtension,ULONG modeIndex);
 VOID NvxOpenRmDiscoverDisplays(PVOID HwDeviceExtension);
+#if defined(NVX_OPENRM_OS_WIN98)
+BOOLEAN NvxOpenRmBeginKernelMapOverride(ULONG64 length);
+VOID NvxOpenRmEndKernelMapOverride(VOID);
+#endif
 BOOLEAN NvxGspSubmitCopy(PVOID HwDeviceExtension,ULONG64 dstVa,ULONG64 srcVa,ULONG bytes);
 typedef struct NVX_GPU_COPY_RECT {
     ULONG64 DstVa, SrcVa;

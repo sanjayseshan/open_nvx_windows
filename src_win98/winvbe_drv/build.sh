@@ -11,10 +11,16 @@ python3 ../tools/mkres.py ../res >/dev/null
 echo "==> Building Primary Driver (nvx.drv)..."
 mkdir -p obj
 CFLAGS="$XCF -q -ml -zc -zu -s -3 -ox -zl -zls -wx -we -wcd=303 -wcd=202 -bt=windows -fpi -zq -i=."
+ASMFLAGS=""
+if [ "${WINVBE_MARK:-0}" = "1" ]; then
+  CFLAGS="$CFLAGS -dMARK"
+  ASMFLAGS="-D MARK=1"
+  echo "==> WINVBE entry markers enabled on QEMU COM1"
+fi
 for f in util vbe color rop surf blt cursor enable robj output text dib dibeng ddhal; do
   wcc $CFLAGS -fo=obj/$f.obj $f.c
 done
-nasm -f obj -o obj/entry.obj entry.asm
+nasm -f obj $ASMFLAGS -o obj/entry.obj entry.asm
 cd obj
 wlink @../display.lnk file entry.obj,util.obj,vbe.obj,color.obj,rop.obj,surf.obj,blt.obj,cursor.obj,enable.obj,robj.obj,output.obj,text.obj,dib.obj,dibeng.obj,ddhal.obj
 cd ..
@@ -70,7 +76,7 @@ CFLAGS_SEC="$CFLAGS -DSECONDARY_HEAD=1"
 for f in util vbe color rop surf blt cursor enable robj output text dib dibeng ddhal; do
   wcc $CFLAGS_SEC -fo=obj_sec/$f.obj $f.c
 done
-nasm -f obj -o obj_sec/entry.obj entry.asm
+nasm -f obj $ASMFLAGS -o obj_sec/entry.obj entry.asm
 cd obj_sec
 wlink @../display_sec.lnk file entry.obj,util.obj,vbe.obj,color.obj,rop.obj,surf.obj,blt.obj,cursor.obj,enable.obj,robj.obj,output.obj,text.obj,dib.obj,dibeng.obj,ddhal.obj
 cd ..

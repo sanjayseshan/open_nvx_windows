@@ -25,7 +25,8 @@ static VOID NvxOpenRmCeUnlock(VOID)
 
 static BOOLEAN NvxOpenRmCeReady(PNVX_DEVICE_EXTENSION dev)
 {
-    return dev && dev->GspCeChannelHandle && dev->GspCeGpfifoVirtual &&
+    return dev && dev->OpenRmGpuStateReady &&
+           dev->GspCeChannelHandle && dev->GspCeGpfifoVirtual &&
            dev->GspCeGpfifoGpuVa && dev->GspCeUserdVirtual &&
            dev->GspUserdVirtual && dev->GspCeSubmitToken &&
            dev->GspCeCopyClassId && !dev->GspChannelFaulted;

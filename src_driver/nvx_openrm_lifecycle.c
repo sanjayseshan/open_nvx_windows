@@ -23,7 +23,10 @@ extern void nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner,
 #include <nv-firmware.h>
 #include <kernel/rmapi/rmapi.h>
 #include <kernel/rmapi/exports.h>
+#include <kernel/core/locks.h>
 #include <core/thread_state.h>
+#include <g_eng_desc_nvoc.h>
+#include <g_eng_state_nvoc.h>
 #include <rs_access.h>
 #include <class/cl0000.h>
 #include <class/cl0080.h>
@@ -64,14 +67,21 @@ extern NvBool NV_API_CALL rm_isr(nvidia_stack_t *stack, nv_state_t *nv,
 extern void NV_API_CALL rm_isr_bh(nvidia_stack_t *stack, nv_state_t *nv);
 extern NvBool rmGpuLocksAreHeld(void);
 extern NV_STATUS NV_API_CALL osSanityTestIsr(OBJGPU *pGpu);
+extern void NV_API_CALL osDisableInterrupts(OBJGPU *pGpu, NvBool bIsr);
 extern void NvxOpenRmGpuLockReleased(void);
 
-/* Firmware is embedded from the matching upstream 535 package artifacts.
- * OpenRM owns ELF section parsing; this OS callback only supplies the bytes. */
+/* Firmware is embedded from the matching upstream 535 package artifacts on
+ * XP. The Win98 VxD loads its packaged GA10X image during Init_Complete and
+ * publishes that buffer through the existing VxD firmware shim instead. */
+#if defined(__VXDKERNEL__)
+extern const unsigned char *g_pNvxFirmwareStart;
+extern const unsigned char *g_pNvxFirmwareEnd;
+#else
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_start[];
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_end[];
 extern const unsigned char _binary_dist_full_gsp_tu10x_bin_start[];
 extern const unsigned char _binary_dist_full_gsp_tu10x_bin_end[];
+#endif
 
 const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
                                         nv_firmware_type_t type,
@@ -88,28 +98,56 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
     *firmware = NULL;
     *firmware_size = 0;
 
+#if defined(__VXDKERNEL__)
+    LogStr("NVX [FIRMWARE-CB]: type=");LogHex(type);
+    LogStr(" family=");LogHex(family);
+    LogStr(" start=");LogHex((NvU64)(NvUPtr)g_pNvxFirmwareStart);
+    LogStr(" end=");LogHex((NvU64)(NvUPtr)g_pNvxFirmwareEnd);
+    LogStr("\n");
+#endif
+
     /* No log ELF is shipped. Firmware logging is optional in OpenRM. */
     if (type != NV_FIRMWARE_TYPE_GSP)
         return NULL;
 
     switch (family) {
+#if !defined(__VXDKERNEL__)
     case NV_FIRMWARE_CHIP_FAMILY_TU10X:
     case NV_FIRMWARE_CHIP_FAMILY_TU11X:
     case NV_FIRMWARE_CHIP_FAMILY_GA100:
         start = _binary_dist_full_gsp_tu10x_bin_start;
         end = _binary_dist_full_gsp_tu10x_bin_end;
         break;
+#endif
     case NV_FIRMWARE_CHIP_FAMILY_GA10X:
     case NV_FIRMWARE_CHIP_FAMILY_AD10X:
+#if defined(__VXDKERNEL__)
+        start = g_pNvxFirmwareStart;
+        end = g_pNvxFirmwareEnd;
+#else
         start = _binary_dist_full_gsp_ga10x_bin_start;
         end = _binary_dist_full_gsp_ga10x_bin_end;
+#endif
         break;
     default:
+#if defined(__VXDKERNEL__)
+        LogStr("NVX [FIRMWARE-CB]: unsupported chip family.\n");
+#endif
         return NULL;
     }
 
-    if (end <= start || (NvU64)(end - start) > 0xffffffffULL)
+    if (end <= start || (NvU64)(end - start) > 0xffffffffULL) {
+#if defined(__VXDKERNEL__)
+        LogStr("NVX [FIRMWARE-CB]: invalid payload bounds.\n");
+#endif
         return NULL;
+#if defined(__VXDKERNEL__)
+    }
+    LogStr("NVX [FIRMWARE-CB]: selected bytes=");
+    LogHex((NvU64)(end - start));LogStr("\n");
+#else
+    }
+#endif
     *firmware = start;
     *firmware_size = (NvU32)(end - start);
     /* The stable embedded image address is its own release handle. */
@@ -417,11 +455,21 @@ static NvBool nvx_openrm_create_rmapi_objects(
         NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS schedParams;
         NV_STATUS rmSt;
         NvU32 idx;
+        const char *accelStage = "VASPACE allocation";
 
         VideoPortZeroMemory(&vaParams, sizeof(vaParams));
+#if defined(NVX_OPENRM_OS_WIN98)
+        /* Win98's BAR-backed RM page-table pool is tight during boot. Let
+           upstream OpenRM fall back to system-memory page tables instead
+           of failing VASpace creation when only the local pool is full. */
+        vaParams.flags |= NV_VASPACE_ALLOCATION_FLAGS_RETRY_PTE_ALLOC_IN_SYS;
+        LogStr("NVX [OPENRM-ACCEL]: Win98 VASpace enables system-memory PTE retry.\n");
+#endif
         rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
             state->RmDevice, vaspace, FERMI_VASPACE_A, &vaParams, sizeof(vaParams));
+        LogStr("NVX [OPENRM-ACCEL]: vaspace status="); LogHex(rmSt); LogStr("\n");
         if (rmSt == NV_OK) {
+            accelStage = "GPFIFO memory allocation";
             VideoPortZeroMemory(&memParams, sizeof(memParams));
             memParams.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
             memParams.type = NVOS32_TYPE_IMAGE;
@@ -432,8 +480,10 @@ static NvBool nvx_openrm_create_rmapi_objects(
             rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 state->RmDevice, gpfifoMem, NV01_MEMORY_LOCAL_USER,
                 &memParams, sizeof(memParams));
+            LogStr("NVX [OPENRM-ACCEL]: GPFIFO memory status="); LogHex(rmSt); LogStr("\n");
         }
         if (rmSt == NV_OK) {
+            accelStage = "USERD memory allocation";
             VideoPortZeroMemory(&memParams, sizeof(memParams));
             memParams.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
             memParams.type = NVOS32_TYPE_IMAGE;
@@ -444,8 +494,10 @@ static NvBool nvx_openrm_create_rmapi_objects(
             rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 state->RmDevice, userdMem, NV01_MEMORY_LOCAL_USER,
                 &memParams, sizeof(memParams));
+            LogStr("NVX [OPENRM-ACCEL]: USERD memory status="); LogHex(rmSt); LogStr("\n");
         }
         if (rmSt == NV_OK) {
+            accelStage = "GPFIFO virtual allocation/map";
             NvU64 gpFifoGpuVa = 0;
             NvHandle vaMem = nvx_openrm_next_display_handle(state);
             NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS virtParams = {0};
@@ -454,6 +506,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
             rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
                 &virtParams, sizeof(virtParams));
+            LogStr("NVX [OPENRM-ACCEL]: GPFIFO VA status="); LogHex(rmSt); LogStr("\n");
             if (rmSt == NV_OK) {
                 rmSt = state->RmApi->Map(state->RmApi, state->RmClient,
                     state->RmDevice, vaMem, gpfifoMem, 0, 0x10000U, 0,
@@ -468,6 +521,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 }
             }
             rmSt = NV_ERR_NOT_SUPPORTED;
+            accelStage = "graphics channel allocation";
             for (idx = 0; idx < sizeof(gpfifoClasses)/sizeof(gpfifoClasses[0]); ++idx) {
                 VideoPortZeroMemory(&chParams, sizeof(chParams));
                 chParams.hVASpace = vaspace;
@@ -479,10 +533,13 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 chParams.engineType = NV2080_ENGINE_TYPE_GRAPHICS;
                 rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     state->RmDevice, channel, gpfifoClasses[idx], &chParams, sizeof(chParams));
+                LogStr("NVX [OPENRM-ACCEL]: channel class="); LogHex(gpfifoClasses[idx]);
+                LogStr(" status="); LogHex(rmSt); LogStr("\n");
                 if (rmSt == NV_OK) break;
             }
         }
         if (rmSt == NV_OK) {
+            accelStage = "copy object allocation";
             rmSt = NV_ERR_NOT_SUPPORTED;
             for (idx = 0; idx < sizeof(copyClasses)/sizeof(copyClasses[0]); ++idx) {
                 rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
@@ -500,6 +557,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
             }
         }
         if (rmSt == NV_OK) {
+            accelStage = "2D object allocation";
             rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 channel, twodObj, FERMI_TWOD_A, NULL, 0);
             if (rmSt == NV_OK) {
@@ -513,6 +571,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
             LogStr(" ceId="); LogHex(owner->GspGraphics2dClassEngineId); LogStr("\n");
         }
         if (rmSt == NV_OK) {
+            accelStage = "M2MF object allocation";
             NV_STATUS m2mfSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 channel, m2mfObj, 0xA140U, NULL, 0);
             if (m2mfSt == NV_OK) {
@@ -527,6 +586,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
             LogStr(" ceId="); LogHex(owner->GspGraphicsM2mfClassEngineId); LogStr("\n");
         }
         if (rmSt == NV_OK) {
+            accelStage = "GR object allocation";
             for (idx = 0; idx < sizeof(grClasses)/sizeof(grClasses[0]); ++idx) {
                 if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     channel, grObj, grClasses[idx], NULL, 0) == NV_OK) {
@@ -556,6 +616,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
             }
         }
         if (rmSt == NV_OK) {
+            accelStage = "bind/schedule";
             NVA06F_CTRL_BIND_PARAMS bindParams = {0};
             NV_STATUS bindSt;
             bindParams.engineType = NV2080_ENGINE_TYPE_GRAPHICS;
@@ -568,6 +629,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 channel, NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, &schedParams, sizeof(schedParams));
         }
         if (rmSt == NV_OK) {
+            accelStage = "CPU mapping / USERMODE object";
             PVOID gpFifoCpu = NULL, userdCpu = NULL, usermodeCpu = NULL;
             NvHandle usermodeObj = nvx_openrm_next_display_handle(state);
             owner->GspGpfifoGpuVa = chParams.gpFifoOffset;
@@ -756,6 +818,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
         } else {
             LogStr("NVX [OPENRM-ACCEL]: init failed rmStatus=");
             LogHex(rmSt);
+            LogStr(" stage="); LogStr(accelStage);
             LogStr("\n");
         }
     }
@@ -982,6 +1045,31 @@ BOOLEAN nvx_openrm_core_unmap_cpu(PNVX_DEVICE_EXTENSION owner, ULONG target,
                                    memory, address, 0, 0) == NV_OK;
 }
 
+BOOLEAN nvx_openrm_get_scanout_cpu_mapping(PNVX_DEVICE_EXTENSION owner,
+                                           NvU32 slot, PVOID *address)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    NVX_OPENRM_SCANOUT *scanout;
+
+    if (address) *address = NULL;
+    if (!owner || !owner->OpenRmLifecycleState || !address ||
+        slot >= NVX_OPENRM_SCANOUT_SLOTS)
+        return FALSE;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    scanout = &state->Scanout[slot];
+    if (!scanout->Memory || !scanout->Size)
+        return FALSE;
+    if (!scanout->CpuMapped &&
+        /* NVKMS maps display surfaces against each GPU subdevice handle
+         * (nvkms-surface.c), even when the RM memory object is device-owned. */
+        !nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle,
+                                 scanout->Memory, 0, scanout->Size,
+                                 &scanout->CpuMapped))
+        return FALSE;
+    *address = scanout->CpuMapped;
+    return TRUE;
+}
+
 /* Hash the same RM allocation through OpenRM's CPU mapping contract. This is
  * a diagnostic bridge between upstream NVKMS/RM ownership and VideoPort's
  * BAR1 mapping; it deliberately maps only the requested span. */
@@ -1002,16 +1090,10 @@ BOOLEAN nvx_openrm_hash_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
     if (!scanout->Memory || offset > scanout->Size ||
         bytes > scanout->Size - offset)
         return FALSE;
-    if (!scanout->CpuMapped &&
-        /* NVKMS maps display surfaces against each GPU subdevice handle
-         * (nvkms-surface.c), even when the RM memory object is device-owned.
-         * Match that contract instead of mapping through hDevice. */
-        !nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle,
-                                 scanout->Memory,
-                                 0, scanout->Size, &scanout->CpuMapped))
+    if (!nvx_openrm_get_scanout_cpu_mapping(owner, slot, &mapped))
         return FALSE;
 
-    data = (volatile const NvU8 *)((const NvU8 *)scanout->CpuMapped + offset);
+    data = (volatile const NvU8 *)((const NvU8 *)mapped + offset);
     for (i = 0; i < bytes; ++i) {
         value ^= data[i];
         value *= 16777619U;
@@ -1207,13 +1289,35 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
         return FALSE;
 
     VideoPortZeroMemory(&memoryParams, sizeof(memoryParams));
-    memoryParams.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
-    memoryParams.type = NVOS32_TYPE_IMAGE;
+    /* NVKMS uses its own heap owner ID for display surfaces. RM internal
+     * scratch owners are reserved for RM-managed allocations and are not a
+     * substitute here. */
+    memoryParams.owner = 0xDCBAU; /* NVKMS_RM_HEAP_ID */
+    /* Match NVKMS's nvkms-kapi.c scanout allocation contract. Scanout memory
+     * is a PRIMARY pitch surface with EVO alignment and GPU caching disabled;
+     * a generic IMAGE/uncached allocation can be rejected by RM or yield a
+     * surface the display engine cannot scan out. */
+    memoryParams.hVASpace = 0;
+    memoryParams.offset = 0;
+    memoryParams.type = NVOS32_TYPE_PRIMARY;
     memoryParams.size = bytes;
     memoryParams.attr =
+        DRF_DEF(OS32, _ATTR, _FORMAT, _PITCH) |
         DRF_DEF(OS32, _ATTR, _LOCATION, _VIDMEM) |
-        DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS) |
-        DRF_DEF(OS32, _ATTR, _COHERENCY, _UNCACHED);
+        DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+    memoryParams.attr2 =
+        DRF_DEF(OS32, _ATTR2, _GPU_CACHEABLE, _NO);
+    memoryParams.alignment = 0x1000U; /* NV_EVO_SURFACE_ALIGNMENT */
+    memoryParams.flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE |
+                         NVOS32_ALLOC_FLAGS_FORCE_MEM_GROWS_UP;
+#if defined(NVX_OPENRM_OS_WIN98) && defined(NVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB)
+    /* Diagnostic only: the Win98 FIFO pre-unload probe leaves PMA's scrubber
+     * invalid. Scanout is fully overwritten by GDI before it is presented,
+     * so bypass just this allocation's zeroing requirement to distinguish a
+     * PMA-state failure from a display mapping/modeset failure. */
+    memoryParams.internalflags |= NVOS32_ALLOC_INTERNAL_FLAGS_SKIP_SCRUB;
+    LogStr("NVX [OPENRM-DIAG]: scanout allocation skips PMA scrub.\n");
+#endif
     {
         NV_STATUS rmStatus = state->RmApi->AllocWithHandle(state->RmApi,
             /* NVKMS duplicates imported scanout surfaces under its RM
@@ -1226,6 +1330,14 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
             LogStr("NVX [OPENRM]: local scanout memory allocation status=");
             LogHex(rmStatus);LogStr(" bytes=");LogHex(bytes);
             LogStr(" BAR1 bytes=");LogHex(owner->Bar1Length);LogStr("\n");
+            LogStr("NVX [OPENRM]: scanout alloc client=");LogHex(state->RmClient);
+            LogStr(" parent=");LogHex(state->RmDevice);
+            LogStr(" subdevice=");LogHex(owner->GspSubdeviceHandle);
+            LogStr(" class=");LogHex(NV01_MEMORY_LOCAL_USER);
+            LogStr(" size=");LogHex(memoryParams.size);
+            LogStr(" attr=");LogHex(memoryParams.attr);
+            LogStr(" attr2=");LogHex(memoryParams.attr2);
+            LogStr(" flags=");LogHex(memoryParams.flags);LogStr("\n");
             return FALSE;
         }
     }
@@ -2127,6 +2239,109 @@ BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
     return FALSE;
 }
 
+/* WINVBE owns the visible GDI framebuffer on Win98. Commit its selected
+ * detailed timing through RM-owned EVO channels, and return the RM-selected
+ * BAR1 address so WINVBE maps and draws into the same allocation that EVO
+ * scans out. */
+int NvxOpenRmSetPrimaryMode(PVOID HwDeviceExtension, NvU32 width,
+                               NvU32 height, NvU32 bpp,
+                               NvU32 *framebufferPhysical)
+{
+    PNVX_DEVICE_EXTENSION owner = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
+    NvU32 i, selected = 0xffffffffU, memory = 0, context = 0;
+    NvU64 bytes = 0, offset = 0, maxBytes = 0, physical;
+    NVX_DISPLAY_TIMING *timing;
+
+    if (framebufferPhysical)
+        *framebufferPhysical = 0;
+    if (!owner || !owner->OpenRmLifecycleState || !owner->MonitorCount ||
+        !owner->PhysicalBar1.QuadPart || bpp != 32 ||
+        width < 640 || height < 480 || width > 0x7fffU || height > 0x7fffU)
+        return FALSE;
+    for (i = 0; i < owner->NumModes && i < MAX_NVX_MODES; ++i) {
+        NvU64 modeBytes;
+        if (owner->Modes[i].VisScreenWidth == width &&
+            owner->Modes[i].VisScreenHeight == height &&
+            owner->Modes[i].BitsPerPlane == bpp &&
+            owner->ModeTimings[i].hActive == width &&
+            owner->ModeTimings[i].vActive == height)
+            selected = i;
+        modeBytes = (NvU64)owner->Modes[i].ScreenStride *
+                    owner->Modes[i].VisScreenHeight;
+        if (modeBytes > maxBytes)
+            maxBytes = modeBytes;
+    }
+    if (selected == 0xffffffffU || !maxBytes || !owner->MonitorIds[0] ||
+        owner->MonitorSor[0] >= 4 ||
+        !NvxIsDigitalSorProtocol(owner->MonitorProtocol[0])) {
+        LogStr("NVX [OPENRM-MODE]: no matching mode/primary route width=");
+        LogHex(width); LogStr(" height="); LogHex(height);
+        LogStr(" modes="); LogHex(owner->NumModes); LogStr("\n");
+        return FALSE;
+    }
+    timing = &owner->ModeTimings[selected];
+    bytes = (NvU64)owner->Modes[selected].ScreenStride * height;
+    LogStr("NVX [OPENRM-MODE]: request index="); LogHex(selected);
+    LogStr(" mode="); LogHex(width); LogStr("x"); LogHex(height);
+    LogStr(" pitch="); LogHex(owner->Modes[selected].ScreenStride);
+    LogStr(" refresh-mHz="); LogHex(timing->refreshMilliHz);
+    LogStr(" pixel-clock-Hz="); LogHex(timing->pixelClockHz);
+    LogStr(" allocation-bytes="); LogHex(maxBytes); LogStr("\n");
+    if (!nvx_openrm_create_evo_channels(owner)) {
+        LogStr("NVX [OPENRM-MODE]: EVO channel initialization failed.\n");
+        return FALSE;
+    }
+    if (!nvx_openrm_alloc_scanout(owner, 0, maxBytes, &memory, &context,
+                                  &offset)) {
+        LogStr("NVX [OPENRM-MODE]: scanout allocation failed.\n");
+        return FALSE;
+    }
+    if (offset > owner->Bar1Length || bytes > owner->Bar1Length - offset ||
+        owner->PhysicalBar1.QuadPart > 0xffffffffULL - offset) {
+        LogStr("NVX [OPENRM-MODE]: scanout BAR1 range is not addressable offset=");
+        LogHex(offset); LogStr(" bytes="); LogHex(bytes); LogStr("\n");
+        return FALSE;
+    }
+    if (!nvx_openrm_program_scanout(owner, 0, 0, width, height,
+                                    owner->Modes[selected].ScreenStride,
+                                    timing)) {
+        LogStr("NVX [OPENRM-MODE]: EVO modeset transaction failed.\n");
+        return FALSE;
+    }
+    physical = owner->PhysicalBar1.QuadPart + offset;
+    owner->ModeFramebuffer[selected].QuadPart = physical;
+    owner->CurrentModeIndex = selected;
+    owner->ActiveWidth = width;
+    owner->ActiveHeight = height;
+    owner->ActiveBpp = bpp;
+    owner->ActiveFreq = owner->Modes[selected].Frequency;
+    if (framebufferPhysical)
+        *framebufferPhysical = (NvU32)physical;
+    LogStr("NVX [OPENRM-MODE]: committed physical framebuffer=");
+    LogHex(physical); LogStr(" BAR1 offset="); LogHex(offset);
+    LogStr(" memory="); LogHex(memory); LogStr(" context="); LogHex(context);
+    LogStr("\n");
+    return TRUE;
+}
+
+/* GDI must draw through the same subdevice CPU mapping OpenRM uses for its
+ * device-owned scanout surface. A linear mapping of the BAR1 physical address
+ * can read successfully while stores remain stale to the RM allocation. */
+int NvxOpenRmGetPrimaryScanoutCpuMapping(PVOID HwDeviceExtension,
+                                         NvU32 *mappingAddress)
+{
+    PNVX_DEVICE_EXTENSION owner = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
+    PVOID mapping = NULL;
+    if (mappingAddress) *mappingAddress = 0;
+    if (!owner || !mappingAddress ||
+        !nvx_openrm_get_scanout_cpu_mapping(owner, 0, &mapping) || !mapping)
+        return FALSE;
+    *mappingAddress = (NvU32)(NvUPtr)mapping;
+    LogStr("NVX [OPENRM-MODE]: GDI scanout CPU mapping=");
+    LogHex(*mappingAddress);LogStr("\n");
+    return TRUE;
+}
+
 /* Emit the first core methods used by upstream EvoInitChannelC3/C5. */
 static NvBool nvx_openrm_initialize_evo_core(
     PNVX_DEVICE_EXTENSION owner, NVX_OPENRM_LIFECYCLE_STATE *state)
@@ -2475,20 +2690,46 @@ static NvBool nvx_openrm_global_acquire(void)
 static void nvx_openrm_global_release(void)
 {
     LONG previous;
+    LONG adapterCount;
+    NvBool waitLogged = NV_FALSE;
+
+    LogStr("NVX [OPENRM-RELEASE]: global RM teardown enter.\n");
+    LogStr("NVX [OPENRM-RELEASE]: initial global state=");
+    LogHex((NvU32)g_NvxOpenRmGlobalState);
+    LogStr(" adapter count=");
+    LogHex((NvU32)g_NvxOpenRmAdapterCount);
+    LogStr("\n");
 
     for (;;) {
         previous = InterlockedCompareExchange(&g_NvxOpenRmGlobalState, 1, 2);
         if (previous == 2)
             break;
+        if (!waitLogged) {
+            LogStr("NVX [OPENRM-RELEASE]: waiting for global state 2; observed state=");
+            LogHex((NvU32)previous);
+            LogStr(" adapter count=");
+            LogHex((NvU32)g_NvxOpenRmAdapterCount);
+            LogStr("\n");
+            waitLogged = NV_TRUE;
+        }
         VideoPortStallExecution(1);
     }
 
-    if (InterlockedDecrement(&g_NvxOpenRmAdapterCount) == 0) {
+    adapterCount = InterlockedDecrement(&g_NvxOpenRmAdapterCount);
+    LogStr("NVX [OPENRM-RELEASE]: remaining adapter count=");
+    LogHex((NvU32)adapterCount);LogStr("\n");
+    if (adapterCount == 0) {
+        LogStr("NVX [OPENRM-RELEASE]: control state destroy begin.\n");
         nvx_openrm_control_state_destroy();
+        LogStr("NVX [OPENRM-RELEASE]: control state destroy complete.\n");
+        LogStr("NVX [OPENRM-RELEASE]: RmShutdownRm begin.\n");
         RmShutdownRm();
+        LogStr("NVX [OPENRM-RELEASE]: RmShutdownRm complete.\n");
         InterlockedExchange(&g_NvxOpenRmGlobalState, 0);
+        LogStr("NVX [OPENRM-RELEASE]: global RM state reset.\n");
     } else {
         InterlockedExchange(&g_NvxOpenRmGlobalState, 2);
+        LogStr("NVX [OPENRM-RELEASE]: shared global RM retained.\n");
     }
 }
 
@@ -2500,22 +2741,34 @@ static void nvx_openrm_release_state(PNVX_DEVICE_EXTENSION owner,
     if (!owner || !state)
         return;
 
+    owner->OpenRmGpuStateReady = NV_FALSE;
+    LogStr("NVX [OPENRM-RELEASE]: begin.\n");
+
     /* NVKMS owns its own RM client/device children; tear those down before
      * releasing the OpenRM root client and adapter lifecycle. */
-    if (owner->NvkmsModuleLoaded)
+    if (owner->NvkmsModuleLoaded) {
+        LogStr("NVX [OPENRM-RELEASE]: NVKMS detach begin.\n");
         nvx_nvkms_detach(owner);
+        LogStr("NVX [OPENRM-RELEASE]: NVKMS detach complete.\n");
+    }
 
     if (owner->OpenRmLifecycleState == state) {
+        LogStr("NVX [OPENRM-RELEASE]: DPLib shutdown begin.\n");
         nvx_dplib_shutdown(owner);
+        LogStr("NVX [OPENRM-RELEASE]: DPLib shutdown complete.\n");
+        LogStr("NVX [OPENRM-RELEASE]: EVO release begin.\n");
         (void)nvx_openrm_release_evo_channels(owner);
+        LogStr("NVX [OPENRM-RELEASE]: EVO release complete.\n");
         owner->OpenRmDisplayChannelsReady = NV_FALSE;
     }
 
     if (state->RmClientAllocated && state->RmApi && state->RmApi->Free) {
         /* Freeing the root releases its device, subdevice, and display
          * descendants before the upstream adapter is shut down. */
+        LogStr("NVX [OPENRM-RELEASE]: RM client free begin.\n");
         (void)state->RmApi->Free(state->RmApi, state->RmClient,
                                  state->RmClient);
+        LogStr("NVX [OPENRM-RELEASE]: RM client free complete.\n");
         state->RmClientAllocated = NV_FALSE;
     }
     owner->GspClientHandle = 0;
@@ -2527,26 +2780,47 @@ static void nvx_openrm_release_state(PNVX_DEVICE_EXTENSION owner,
     owner->OpenRmDisplayWindowClass = 0;
     owner->OpenRmDisplayWindowImmClass = 0;
     owner->OpenRmPerfBoostAccepted = NV_FALSE;
-    if (state->Nv && state->AdapterInitialized)
+    if (state->Nv && state->AdapterInitialized) {
+        LogStr("NVX [OPENRM-RELEASE]: RmShutdownAdapter begin.\n");
         nvx_openrm_shutdown_adapter(state->Nv);
+        LogStr("NVX [OPENRM-RELEASE]: RmShutdownAdapter complete.\n");
+    }
     if (state->Nv)
         state->Nv->queue = NULL;
-    if (state->WorkQueue)
+    if (state->WorkQueue) {
+        LogStr("NVX [OPENRM-RELEASE]: work queue destroy begin.\n");
         nvx_openrm_work_queue_destroy(owner, state->WorkQueue);
-    if (state->Nv && state->PrivateStateInitialized)
+        LogStr("NVX [OPENRM-RELEASE]: work queue destroy complete.\n");
+    }
+    if (state->Nv && state->PrivateStateInitialized) {
+        LogStr("NVX [OPENRM-RELEASE]: RmFreePrivateState begin.\n");
         RmFreePrivateState(state->Nv);
-    if (state->Nv)
+        LogStr("NVX [OPENRM-RELEASE]: RmFreePrivateState complete.\n");
+    }
+    LogStr("NVX [OPENRM-RELEASE]: nv_state free begin.\n");
+    if (state->Nv) {
         VideoPortFreePool(owner, state->Nv);
+        LogStr("NVX [OPENRM-RELEASE]: nv_state free complete.\n");
+    }
+    LogStr("NVX [OPENRM-RELEASE]: GSP image reservation release begin.\n");
     nvx_openrm_release_gsp_image_reserve(owner);
+    LogStr("NVX [OPENRM-RELEASE]: GSP image reservation release complete.\n");
     if (owner->DmaAdapter) {
+        LogStr("NVX [OPENRM-RELEASE]: DMA adapter release begin.\n");
         VideoPortPutDmaAdapter(owner, owner->DmaAdapter);
         owner->DmaAdapter = NULL;
+        LogStr("NVX [OPENRM-RELEASE]: DMA adapter release complete.\n");
     }
-    if (state->GlobalRmAcquired)
+    if (state->GlobalRmAcquired) {
+        LogStr("NVX [OPENRM-RELEASE]: global RM release begin.\n");
         nvx_openrm_global_release();
+        LogStr("NVX [OPENRM-RELEASE]: global RM release complete.\n");
+    }
     if (owner->OpenRmLifecycleState == state)
         owner->OpenRmLifecycleState = NULL;
+    LogStr("NVX [OPENRM-RELEASE]: lifecycle state free begin.\n");
     VideoPortFreePool(owner, state);
+    LogStr("NVX [OPENRM-RELEASE]: complete.\n");
     owner->OpenRmDmaAddressBits = 0;
 }
 
@@ -2595,6 +2869,31 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
     NV_STATUS status = NV_ERR_INVALID_STATE;
 
     LogStr("NVX [OPENRM-INIT]: adapter attach entered.\n");
+    LogStr("NVX [OPENRM-DIAG-CONFIG]: preunload_min=");
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN)
+    LogHex(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN);
+#else
+    LogHex(0xffffffffUL);
+#endif
+    LogStr(" preunload_max=");
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX)
+    LogHex(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX);
+#else
+    LogHex(0xffffffffUL);
+#endif
+    LogStr(" unload_gpu_state=");
+#if defined(NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT)
+    LogHex(1);
+#else
+    LogHex(0);
+#endif
+    LogStr(" preunload_only=");
+#if defined(NVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY)
+    LogHex(1);
+#else
+    LogHex(0);
+#endif
+    LogStr("\n");
     if (!owner || owner != nvx_rm_port_get_owner() ||
         owner->OpenRmLifecycleState || !owner->Bar0MmioVirtual ||
         !owner->Bar0Length || !owner->PhysicalBar0.QuadPart ||
@@ -2609,6 +2908,7 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
     /* RmInitAdapter checks the OS interrupt path before returning, so the
      * ISR must be able to resolve this state during the initialization call. */
     owner->OpenRmLifecycleState = state;
+    owner->OpenRmGpuStateReady = NV_FALSE;
 
     /* Match the DMA adapter contract used by the established XP path before
      * OpenRM allocates any GSP boot arguments or DMA-visible control memory. */
@@ -2733,11 +3033,370 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
         goto fail;
     }
     state->AdapterInitialized = NV_TRUE;
+    owner->OpenRmGpuStateReady = NV_TRUE;
     /* RM's environment probe handled its synthetic interrupt synchronously.
      * Drain any real interrupt deferred during adapter construction only
      * after the upstream init lock and thread state have been released. */
     NvxOpenRmGpuLockReleased();
     LogStr("NVX [OPENRM-INIT]: RmInitAdapter returned success.\n");
+
+#if defined(NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER)
+    /* Leave the core adapter initialized while skipping the project RMAPI
+     * object/channel layer. This distinguishes core RM attach from later
+     * Win98 RMAPI setup without tearing down the live adapter. */
+    LogStr("NVX [OPENRM-DIAG]: keeping live adapter after RmInitAdapter.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER)
+    /* Diagnostic only: preserve the global RM/OS shim but stop the adapter
+     * before returning to Win98. This isolates failures caused by a live GPU
+     * adapter from failures caused by global RM state surviving Init_Complete. */
+    LogStr("NVX [OPENRM-DIAG]: shutting down adapter before Init_Complete returns.\n");
+    nvx_openrm_shutdown_adapter(nv);
+    state->AdapterInitialized = NV_FALSE;
+    LogStr("NVX [OPENRM-DIAG]: adapter shutdown returned; keeping global RM state.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS)
+    /* VideoPortInitialize on Win98 does not register HwVidInterrupt. Explicitly
+     * mask device interrupts under RM's locks, then retain the initialized
+     * adapter to test whether an IRQ path is causing the boot reset. */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE maskThreadState;
+        NV_STATUS maskStatus;
+        threadStateInit(&maskThreadState, THREAD_STATE_FLAGS_NONE);
+        maskStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                      RM_LOCK_MODULES_INIT);
+        if (maskStatus == NV_OK) {
+            maskStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                           RM_LOCK_MODULES_INIT);
+            if (maskStatus == NV_OK) {
+                osDisableInterrupts(gpu, NV_FALSE);
+                LogStr("NVX [OPENRM-DIAG]: hardware interrupts explicitly masked.\n");
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        threadStateFree(&maskThreadState, THREAD_STATE_FLAGS_NONE);
+        if (maskStatus != NV_OK) {
+            LogStr("NVX [OPENRM-DIAG]: interrupt mask failed status=");
+            LogHex(maskStatus);
+            LogStr("\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: keeping live adapter after explicit IRQ mask.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN) || \
+    defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX)
+    /* Run only selected OpenRM engine pre-unload callbacks, leaving their
+     * loaded state intact. This isolates the global gpuStatePreUnload stage
+     * without performing engine unload or the subsequent state reload. */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE preUnloadThreadState;
+        NV_STATUS preUnloadStatus;
+        NvBool preUnloadFound = NV_FALSE;
+        NvU32 preUnloadIndex;
+        NvU32 preUnloadCount;
+        ENGDESCRIPTOR *preUnloadDescriptors;
+
+        threadStateInit(&preUnloadThreadState, THREAD_STATE_FLAGS_NONE);
+        preUnloadStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                          RM_LOCK_MODULES_DESTROY);
+        if (preUnloadStatus == NV_OK) {
+            preUnloadStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                                RM_LOCK_MODULES_DESTROY);
+            if (preUnloadStatus == NV_OK) {
+                preUnloadDescriptors = gpuGetUnloadEngineDescriptors(gpu);
+                preUnloadCount = gpuGetNumEngDescriptors(gpu);
+                for (preUnloadIndex = 0; preUnloadIndex < preUnloadCount;
+                     ++preUnloadIndex) {
+                    ENGDESCRIPTOR descriptor =
+                        preUnloadDescriptors[preUnloadIndex];
+                    NvU32 engineClass = ENGDESC_FIELD(descriptor, _CLASS);
+                    OBJENGSTATE *engineState;
+                    NV_STATUS engineStatus;
+                    NvBool selectedEngine = NV_TRUE;
+
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN)
+                    if (preUnloadIndex <
+                        (NvU32) NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN)
+                        selectedEngine = NV_FALSE;
+#endif
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX)
+                    if (preUnloadIndex >
+                        (NvU32) NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX)
+                        selectedEngine = NV_FALSE;
+#endif
+                    if (!selectedEngine)
+                        continue;
+
+                    preUnloadFound = NV_TRUE;
+                    engineState = gpuGetEngstate(gpu, descriptor);
+                    if (!engineState)
+                        continue;
+                    engineStatus = engstateStatePreUnload(
+                        gpu, engineState, GPU_STATE_DEFAULT);
+                    LogStr("NVX [OPENRM-DIAG]: engine pre-unload index=");
+                    LogHex(preUnloadIndex);
+                    LogStr(" class=");
+                    LogHex(engineClass);
+                    LogStr(" status=");
+                    LogHex(engineStatus);
+                    LogStr("\n");
+                    gpuServiceInterruptsAllGpus(gpu);
+                }
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        threadStateFree(&preUnloadThreadState, THREAD_STATE_FLAGS_NONE);
+        if (preUnloadStatus != NV_OK || !preUnloadFound) {
+            LogStr("NVX [OPENRM-DIAG]: selected engine pre-unload failed or range empty.\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: retaining engine state after selected pre-unload callbacks.\n");
+#if defined(NVX_WIN98_DIAG_PREUNLOAD_CONTINUE)
+    LogStr("NVX [OPENRM-DIAG]: continuing RMAPI setup after selected pre-unload callbacks.\n");
+#else
+    return NV_OK;
+#endif
+#endif
+
+#if defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS) || \
+    defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX) || \
+    defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN)
+    /* Unload exactly one engine state after the initial successful state
+     * load. This lets Win98 boot isolation bisect active engine state without
+     * invoking gpuStateLoad a second time (which is not idempotent for every
+     * engine, notably KernelGmmu). */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE engineThreadState;
+        NV_STATUS engineStatus;
+        NvBool engineFound = NV_FALSE;
+        NvU32 engineIndex;
+        NvU32 engineCount;
+        ENGDESCRIPTOR *engineDescriptors;
+
+        threadStateInit(&engineThreadState, THREAD_STATE_FLAGS_NONE);
+        engineStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                        RM_LOCK_MODULES_DESTROY);
+        if (engineStatus == NV_OK) {
+            engineStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                             RM_LOCK_MODULES_DESTROY);
+            if (engineStatus == NV_OK) {
+                engineDescriptors = gpuGetUnloadEngineDescriptors(gpu);
+                engineCount = gpuGetNumEngDescriptors(gpu);
+                for (engineIndex = 0; engineIndex < engineCount;
+                     ++engineIndex) {
+                    ENGDESCRIPTOR descriptor = engineDescriptors[engineIndex];
+                    NvU32 engineClass = ENGDESC_FIELD(descriptor, _CLASS);
+                    OBJENGSTATE *engineState;
+                    NvBool selectedEngine;
+
+#if defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS)
+                    selectedEngine = engineClass ==
+                        (NvU32) NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS;
+#else
+                    selectedEngine = NV_TRUE;
+#if defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN)
+                    if (engineIndex <
+                        (NvU32) NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN)
+                        selectedEngine = NV_FALSE;
+#endif
+#if defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX)
+                    if (engineIndex >
+                        (NvU32) NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX)
+                        selectedEngine = NV_FALSE;
+#endif
+#endif
+                    if (!selectedEngine)
+                        continue;
+
+                    engineFound = NV_TRUE;
+                    LogStr("NVX [OPENRM-DIAG]: selected engine unload index=");
+                    LogHex(engineIndex);
+                    LogStr(" class=");
+                    LogHex(engineClass);
+                    LogStr("\n");
+                    engineState = gpuGetEngstate(gpu, descriptor);
+                    if (!engineState) {
+                        engineStatus = NV_ERR_OBJECT_NOT_FOUND;
+                    } else {
+                        engineStatus = engstateStateUnload(
+                            gpu, engineState, GPU_STATE_DEFAULT);
+                    }
+                    LogStr("NVX [OPENRM-DIAG]: selected engine unload status=");
+                    LogHex(engineStatus);
+                    LogStr("\n");
+#if defined(NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS)
+                    break;
+#else
+                    if (engineStatus != NV_OK)
+                        break;
+#endif
+                }
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        threadStateFree(&engineThreadState, THREAD_STATE_FLAGS_NONE);
+        if (engineStatus != NV_OK || !engineFound) {
+            LogStr("NVX [OPENRM-DIAG]: selected engine unload failed or class not found.\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: retaining active GPU state except selected engine.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT)
+    /* Keep the RM adapter and API attached but unload the GPU engine state.
+     * This isolates GPU state load from later adapter/client teardown. */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE unloadThreadState;
+        NV_STATUS unloadStatus;
+        threadStateInit(&unloadThreadState, THREAD_STATE_FLAGS_NONE);
+        unloadStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                        RM_LOCK_MODULES_DESTROY);
+        if (unloadStatus == NV_OK) {
+            unloadStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                             RM_LOCK_MODULES_DESTROY);
+            if (unloadStatus == NV_OK) {
+                unloadStatus = gpuStateUnload(gpu, GPU_STATE_DEFAULT);
+                LogStr("NVX [OPENRM-DIAG]: gpuStateUnload status=");
+                LogHex(unloadStatus);
+                LogStr("\n");
+                if (unloadStatus == NV_OK)
+                    owner->OpenRmGpuStateReady = NV_FALSE;
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        threadStateFree(&unloadThreadState, THREAD_STATE_FLAGS_NONE);
+        if (unloadStatus != NV_OK) {
+            LogStr("NVX [OPENRM-DIAG]: gpu state unload failed.\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: keeping RM adapter attached with GPU state unloaded.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT)
+    /* Isolate the timer engine from the rest of the active GPU state. Keep
+     * FIFO, GR, CE, display and memory engines initialized for the boot and
+     * acceleration probes. This is a diagnostic-only partial transition. */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE timerThreadState;
+        NV_STATUS timerStatus;
+        PENGDESCRIPTOR unloadDescriptors;
+        NvU32 unloadCount;
+        NvU32 unloadIndex;
+        NvBool timerFound = NV_FALSE;
+
+        threadStateInit(&timerThreadState, THREAD_STATE_FLAGS_NONE);
+        timerStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                       RM_LOCK_MODULES_DESTROY);
+        if (timerStatus == NV_OK) {
+            timerStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                            RM_LOCK_MODULES_DESTROY);
+            if (timerStatus == NV_OK) {
+                unloadDescriptors = gpuGetUnloadEngineDescriptors(gpu);
+                unloadCount = gpuGetNumEngDescriptors(gpu);
+                for (unloadIndex = 0; unloadIndex < unloadCount; ++unloadIndex) {
+                    ENGDESCRIPTOR descriptor = unloadDescriptors[unloadIndex];
+                    OBJENGSTATE *engineState;
+                    if (ENGDESC_FIELD(descriptor, _CLASS) != classId(OBJTMR))
+                        continue;
+                    engineState = gpuGetEngstate(gpu, descriptor);
+                    if (!engineState)
+                        continue;
+                    timerFound = NV_TRUE;
+                    timerStatus = engstateStateUnload(gpu, engineState,
+                                                      GPU_STATE_DEFAULT);
+                    LogStr("NVX [OPENRM-DIAG]: timer engine unload status=");
+                    LogHex(timerStatus);
+                    LogStr("\n");
+                    break;
+                }
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        threadStateFree(&timerThreadState, THREAD_STATE_FLAGS_NONE);
+        if (timerStatus != NV_OK || !timerFound) {
+            LogStr("NVX [OPENRM-DIAG]: timer engine unload failed or not found.\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: retaining active GPU state except timer engine.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT)
+    /* Re-run the complete OpenRM state transition once. Unlike the unload
+     * diagnostic, this returns with the complete engine set active. */
+    gpu = NV_GET_NV_PRIV_PGPU(nv);
+    if (gpu) {
+        THREAD_STATE_NODE reloadThreadState;
+        NV_STATUS reloadStatus;
+        threadStateInit(&reloadThreadState, THREAD_STATE_FLAGS_NONE);
+        reloadStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                        RM_LOCK_MODULES_DESTROY);
+        if (reloadStatus == NV_OK) {
+            reloadStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                             RM_LOCK_MODULES_DESTROY);
+            if (reloadStatus == NV_OK) {
+                reloadStatus = gpuStateUnload(gpu, GPU_STATE_DEFAULT);
+                LogStr("NVX [OPENRM-DIAG]: reload-cycle unload status=");
+                LogHex(reloadStatus);
+                LogStr("\n");
+                rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+            }
+            rmapiLockRelease();
+        }
+        if (reloadStatus == NV_OK) {
+            reloadStatus = rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE,
+                                            RM_LOCK_MODULES_INIT);
+            if (reloadStatus == NV_OK) {
+                reloadStatus = rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE,
+                                                 RM_LOCK_MODULES_INIT);
+                if (reloadStatus == NV_OK) {
+                    reloadStatus = gpuStateLoad(gpu, GPU_STATE_DEFAULT);
+                    LogStr("NVX [OPENRM-DIAG]: reload-cycle load status=");
+                    LogHex(reloadStatus);
+                    LogStr("\n");
+                    rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+                }
+                rmapiLockRelease();
+            }
+        }
+        threadStateFree(&reloadThreadState, THREAD_STATE_FLAGS_NONE);
+        if (reloadStatus != NV_OK) {
+            LogStr("NVX [OPENRM-DIAG]: GPU state reload cycle failed.\n");
+            goto fail;
+        }
+    }
+    LogStr("NVX [OPENRM-DIAG]: full GPU state unloaded and reloaded.\n");
+    return NV_OK;
+#endif
+
+#if defined(NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER)
+    LogStr("NVX [OPENRM-DIAG]: stopping after RmInitAdapter and unwinding adapter state.\n");
+    status = NV_ERR_OPERATING_SYSTEM;
+    goto fail;
+#endif
 
     gpu = NV_GET_NV_PRIV_PGPU(nv);
     if (!gpu) {
@@ -2748,6 +3407,11 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
         status = NV_ERR_OPERATING_SYSTEM;
         goto fail;
     }
+#if defined(NVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS)
+    LogStr("NVX [OPENRM-DIAG]: stopping after RMAPI objects and graphics channels; unwinding adapter state.\n");
+    status = NV_ERR_OPERATING_SYSTEM;
+    goto fail;
+#endif
     owner->OpenRmDmaAddressBits =
         gpuGetPhysAddrWidth_HAL(gpu, ADDR_SYSMEM);
     if (owner->OpenRmDmaAddressBits < 32 ||
@@ -2755,9 +3419,18 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
         status = NV_ERR_INVALID_STATE;
         goto fail;
     }
+#if defined(NVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH)
+    LogStr("NVX [OPENRM-DIAG]: stopping after DMA address-width query; unwinding adapter state.\n");
+    status = NV_ERR_OPERATING_SYSTEM;
+    goto fail;
+#endif
 
     {
         NV2080_CTRL_PERF_BOOST_PARAMS boost;
+#if defined(NVX_WIN98_DIAG_SKIP_PERF_BOOST)
+        owner->OpenRmPerfBoostAccepted = NV_FALSE;
+        LogStr("NVX [OPENRM-DIAG]: leaving performance-boost control disabled.\n");
+#else
         VideoPortZeroMemory(&boost, sizeof(boost));
         boost.flags = NV2080_CTRL_PERF_BOOST_FLAGS_CMD_BOOST_TO_MAX;
         boost.duration = NV2080_CTRL_PERF_BOOST_DURATION_INFINITE;
@@ -2767,7 +3440,13 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
         LogStr("NVX [OPENRM-PERF]: max performance boost RM acceptance=");
         LogHex(owner->OpenRmPerfBoostAccepted);
         LogStr(" (actual clocks remain policy/thermal controlled).\n");
+#endif
     }
+#if defined(NVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST)
+    LogStr("NVX [OPENRM-DIAG]: stopping after performance-boost control; unwinding adapter state.\n");
+    status = NV_ERR_OPERATING_SYSTEM;
+    goto fail;
+#endif
     return NV_OK;
 
 fail:

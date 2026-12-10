@@ -1549,12 +1549,17 @@ VOID NvxOpenRmDiscoverDisplays(PVOID extension)
     if(!dev || !dev->OpenRmLifecycleState) return;
     NvxGspDiscoverDisplays(dev);
 #if defined(NVX_OPENRM_FULL_RM)
+#if defined(NVX_WIN98_DIAG_SKIP_DPLIB)
+    if (dev->OpenRmDisplayCoreClass && !dev->NvkmsDeviceAllocated)
+        LogStr("NVX [DPLIB-DIAG]: connector initialization skipped by diagnostic.\n");
+#else
     /* NVKMS owns the RM channels and DPLib connectors after successful
        attachment. Keep the project DPLib connector only as fallback when
        NVKMS could not attach. */
     if (dev->OpenRmDisplayCoreClass && !dev->NvkmsDeviceAllocated &&
         !nvx_dplib_initialize(dev))
         LogStr("NVX [DPLIB]: upstream DP connector initialization failed.\n");
+#endif
 #endif
 }
 

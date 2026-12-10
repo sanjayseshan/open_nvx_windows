@@ -123,6 +123,9 @@ COMMON_FLAGS=(
     -DNV_VERSION_STRING='"535.113.01"'
     -D__NV_UNIX_VERSION_H__
 )
+if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
+    COMMON_FLAGS+=(-DNVX_TRACE_FUNCTIONS=1 -finstrument-functions)
+fi
 
 # NVKMS includes nvUnixVersion.h solely to obtain the RM version string. XP
 # uses the same upstream NVKMS sources, but is not a UNIX target, so define

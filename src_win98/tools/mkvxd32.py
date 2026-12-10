@@ -45,7 +45,7 @@ def build(name, a0, a1):
     fixpage += struct.pack('<I', acc)
 
     name8 = name.upper().encode()
-    objtab = struct.pack('<IIIII', len(data), 0, 0x2000 | 0x40 | 0x04 | 0x02 | 0x01, 1, npages) + b'LCOD'
+    objtab = struct.pack('<IIIII', len(data), 0, 0x2000 | 0x04 | 0x02 | 0x01, 1, npages) + b'LCOD'
     pagetab = b''.join(bytes([0, (i + 1) >> 8 & 0xFF, (i + 1) & 0xFF, 0]) for i in range(npages))
     resnames = bytes([len(name8)]) + name8 + b'\0\0' + b'\0'
     ddbn = name8 + b'_DDB'

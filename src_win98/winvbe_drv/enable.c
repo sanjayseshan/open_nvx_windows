@@ -80,6 +80,9 @@ extern DWORD __far __cdecl nvx_pm_fill_call(WORD, WORD, WORD, WORD, DWORD);
 extern DWORD __far __cdecl nvx_pm_copy_call(WORD, WORD, WORD, WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_mode_call(WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_query_mode_call(void);
+extern DWORD __far __cdecl nvx_pm_query_framebuffer_call(void);
+extern DWORD __far __cdecl nvx_pm_query_framebuffer_mapping_call(void);
+extern DWORD __far __cdecl nvx_pm_readback_call(WORD, WORD, DWORD);
 
 static BOOL nvx_ensure_vxd_api(void)
 {
@@ -110,6 +113,18 @@ BOOL nvx_set_native_display_mode(WORD width, WORD height, WORD bpp)
     return nvx_pm_mode_call(width, height, bpp) == 0;
 }
 
+DWORD nvx_query_native_framebuffer(void)
+{
+    if (!nvx_ensure_vxd_api()) return 0;
+    return nvx_pm_query_framebuffer_call();
+}
+
+DWORD nvx_query_native_framebuffer_mapping(void)
+{
+    if (!nvx_ensure_vxd_api()) return 0;
+    return nvx_pm_query_framebuffer_mapping_call();
+}
+
 BOOL nvx_accel_fill_rect(SHORT x, SHORT y, SHORT w, SHORT h, DWORD color)
 {
     if (x < 0 || y < 0 || w <= 0 || h <= 0) return FALSE;
@@ -123,6 +138,12 @@ BOOL nvx_accel_copy_rect(SHORT sx, SHORT sy, SHORT dx, SHORT dy, SHORT w, SHORT 
     if (!nvx_ensure_vxd_api()) return FALSE;
     return nvx_pm_copy_call((WORD)sx, (WORD)sy, (WORD)dx, (WORD)dy,
                             (WORD)w, (WORD)h) == 0;
+}
+
+BOOL nvx_readback_scanout_pixel(SHORT x, SHORT y, DWORD color)
+{
+    if (x < 0 || y < 0 || !nvx_ensure_vxd_api()) return FALSE;
+    return nvx_pm_readback_call((WORD)x, (WORD)y, color) == 0;
 }
 
 
@@ -373,7 +394,7 @@ static void driver_init(void)
 {
     char buf[16];
 #ifdef MARK
-    outp(0xE9, 'I');
+    outp(0x3F8, 'I');
     g.debug = 2;
 #else
     /* Keep normal desktop use quiet: per-band GDI callbacks can run many
@@ -734,7 +755,7 @@ WORD EXPORT Enable(LPVOID lpDevice, WORD style, LPSTR lpDevType, LPSTR lpOutFile
 {
     TRACE("Enable\n");
 #ifdef MARK
-    outp(0xE9, 'E');
+    outp(0x3F8, 'E');
 #endif
     ensure_init();
     DBG("Enable(%p, %x)\n", lpDevice, style);

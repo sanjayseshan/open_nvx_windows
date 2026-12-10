@@ -7,6 +7,27 @@ global __PageAllocate@32
 global __PageFree@8
 global __CopyPageTable@16
 global _Out_Debug_String@4
+global __NvxVmmCreateSemaphore@4
+global __NvxVmmDestroySemaphore@4
+global __NvxVmmWaitSemaphore@8
+global __NvxVmmSignalSemaphore@4
+global __NvxVmmScheduleGlobalEvent@8
+global __NvxVmmBeginCriticalSection@0
+global __NvxVmmEndCriticalSection@0
+global __NvxVmmGetSystemTime@0
+global __NvxVmmGetLastUpdatedSystemTime@0
+global __NvxVmmSetGlobalTimeout@12
+global __NvxVmmCancelGlobalTimeout@4
+global _NvxVmmGlobalDpcCallback
+global _NvxVmmGlobalTimeoutCallback
+global _NvxVmmDplibTimeoutCallback
+extern _NvxVxDRunQueuedDpc@4
+extern _NvxVxDRunDplibTimeout@4
+extern _NvxOpenRmTimeoutCallback@4
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+extern _NvxVmmTracePageAllocation
+extern _NvxVmmTracePageFree
+%endif
 
 ; void * __attribute__((stdcall)) _MapPhysToLinear(uint32_t physAddr, uint32_t nBytes, uint32_t flags);
 __MapPhysToLinear@12:
@@ -45,6 +66,14 @@ __PageAllocate@32:
     int 0x20
     dd 0x00010053          ; VMM Service 0x53 (_PageAllocate)
     add esp, 32
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+    push eax                ; Preserve the VMM return value across the trace.
+    push dword [ebp + 8]    ; nPages
+    push dword [esp + 4]    ; returned base (saved EAX)
+    call _NvxVmmTracePageAllocation
+    add esp, 8
+    pop eax
+%endif
     pop edi
     pop esi
     pop ebx
@@ -63,6 +92,13 @@ __PageFree@8:
     int 0x20
     dd 0x00010055          ; VMM Service 0x55 (_PageFree)
     add esp, 8
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+    push eax                ; Preserve the VMM status across the trace.
+    push dword [ebp + 8]    ; hMem
+    call _NvxVmmTracePageFree
+    add esp, 4
+    pop eax
+%endif
     pop edi
     pop esi
     pop ebx
@@ -102,6 +138,213 @@ _Out_Debug_String@4:
     pop esi
     pop ebp
     ret 4
+
+; VMM semaphore primitives used by the Win98 VideoPort event shim.
+; Create_Semaphore: ECX initial count, EAX handle, carry indicates failure.
+__NvxVmmCreateSemaphore@4:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov ecx, [ebp + 8]
+    int 0x20
+    dd 0x00010025          ; VMM Service 0x25 (Create_Semaphore)
+    jnc .create_done
+    xor eax, eax
+.create_done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+
+; Destroy_Semaphore: EAX handle.
+__NvxVmmDestroySemaphore@4:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov eax, [ebp + 8]
+    int 0x20
+    dd 0x00010026          ; VMM Service 0x26 (Destroy_Semaphore)
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+
+; Wait_Semaphore: EAX handle, ECX flags. Return 1 when CF is clear.
+__NvxVmmWaitSemaphore@8:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov eax, [ebp + 8]
+    mov ecx, [ebp + 12]
+    int 0x20
+    dd 0x00010027          ; VMM Service 0x27 (Wait_Semaphore)
+    setnc al
+    movzx eax, al
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+
+; Signal_Semaphore: EAX handle. Return 1 when CF is clear.
+__NvxVmmSignalSemaphore@4:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov eax, [ebp + 8]
+    int 0x20
+    dd 0x00010028          ; VMM Service 0x28 (Signal_Semaphore)
+    setnc al
+    movzx eax, al
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+
+; Schedule_Global_Event: ESI callback, EDX reference data.  This is the VMM
+; deferred callback primitive used to bridge VideoPortQueueDpc safely out of
+; interrupt context.
+__NvxVmmScheduleGlobalEvent@8:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov esi, [ebp + 8]
+    mov edx, [ebp + 12]
+    int 0x20
+    dd 0x0001000E          ; VMM Service 0x0E (Schedule_Global_Event)
+    setnc al
+    movzx eax, al
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 8
+
+; VMM Begin_Critical_Section / End_Critical_Section services. OpenRM uses
+; these around its VxD preemption-disable contract, not as a GPU lock.
+__NvxVmmBeginCriticalSection@0:
+    push ebx
+    push esi
+    push edi
+    int 0x20
+    dd 0x0001001F
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+__NvxVmmEndCriticalSection@0:
+    push ebx
+    push esi
+    push edi
+    int 0x20
+    dd 0x00010020
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+; VMM Get_System_Time returns uptime in milliseconds in EAX.
+__NvxVmmGetSystemTime@0:
+    push ebx
+    push esi
+    push edi
+    int 0x20
+    dd 0x0001003F
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+; Get_Last_Updated_System_Time is callable from interrupt context and returns
+; monotonically increasing uptime milliseconds in EAX.
+__NvxVmmGetLastUpdatedSystemTime@0:
+    push ebx
+    push esi
+    push edi
+    int 0x20
+    dd 0x000100CF
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+; VMM Set_Global_Time_Out: EAX delay-ms, EDX reference data, ESI callback;
+; returns the timeout handle in EAX (the VMM returns it in ESI).
+__NvxVmmSetGlobalTimeout@12:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push ecx
+    push esi
+    push edi
+    mov eax, [ebp + 8]
+    mov esi, [ebp + 12]
+    mov edx, [ebp + 16]
+    int 0x20
+    dd 0x0001003C
+    mov eax, esi
+    pop edi
+    pop esi
+    pop ecx
+    pop ebx
+    pop ebp
+    ret 12
+
+; VMM Cancel_Time_Out takes the handle in ESI.
+__NvxVmmCancelGlobalTimeout@4:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov esi, [ebp + 8]
+    int 0x20
+    dd 0x0001003E
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 4
+
+; VMM calls the scheduled callback with EDX holding the reference data.
+_NvxVmmGlobalDpcCallback:
+    pushad
+    push edx
+    call _NvxVxDRunQueuedDpc@4
+    popad
+    ret
+
+; The VMM timeout callback supplies its reference data in EDX.
+_NvxVmmGlobalTimeoutCallback:
+    pushad
+    push edx
+    call _NvxOpenRmTimeoutCallback@4
+    popad
+    ret
+
+; DPLib timeout callbacks also arrive with reference data in EDX. Route them
+; through the RM DLL export table, then defer the DisplayPort callback to the
+; existing VideoPort DPC bridge.
+_NvxVmmDplibTimeoutCallback:
+    pushad
+    push edx
+    call _NvxVxDRunDplibTimeout@4
+    popad
+    ret
 
 global __R0_OpenFile@8
 global __R0_ReadFile@16

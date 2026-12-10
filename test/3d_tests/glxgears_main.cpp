@@ -773,10 +773,14 @@ static void event_loop() {
 	int t_start = t0;
 	int frames = 0;
 	int total_frames = 0;
+	int stopped_by_quit = 0;
 
 	while(1) {
 		if (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
-			if (msg.message == WM_QUIT) break;
+			if (msg.message == WM_QUIT) {
+				stopped_by_quit = 1;
+				break;
+			}
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
 		}
@@ -816,6 +820,19 @@ static void event_loop() {
 			NvxClose3dClientSession(hDC);
 			ExitProcess(0);
 		}
+	}
+
+	/* A WM_QUIT (for example, a window close or Escape) used to leave the
+	 * loop and return success without ever reporting whether the timed run
+	 * completed. Emit a final rate and an explicit reason on every such exit. */
+	if (stopped_by_quit) {
+		int elapsed = current_time() - t_start;
+		log_out("[WGLGEARS] Stopped by WM_QUIT: %d total frames in %d seconds = %6.3f FPS\n",
+		        total_frames, elapsed,
+		        elapsed > 0 ? (GLfloat)total_frames / elapsed : 0.0f);
+		if (g_autoExitSeconds > 0 && elapsed < g_autoExitSeconds)
+			log_out("[WGLGEARS] INCOMPLETE: requested %d seconds, stopped after %d seconds\n",
+			        g_autoExitSeconds, elapsed);
 	}
 }
 

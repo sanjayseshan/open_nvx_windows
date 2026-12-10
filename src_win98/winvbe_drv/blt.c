@@ -3,6 +3,19 @@
  */
 #include "drv.h"
 
+static void gdi_scanout_readback(SHORT x, SHORT y, SHORT w, SHORT h,
+                                 DWORD pixel)
+{
+    static WORD checks;
+    SHORT px, py;
+    if (checks >= 16 || w <= 0 || h <= 0 || g.in_background) return;
+    ++checks;
+    px = (SHORT)(x + w / 2);
+    py = (SHORT)(y + h / 2);
+    if (g.Bpp == 4 && g.pf == PF_32) pixel |= 0xFF000000UL;
+    (void)nvx_readback_scanout_pixel(px, py, pixel);
+}
+
 /* Shared scratch used by StretchBlt and source format conversion. */
 BYTE bufT[ROWBUF];
 
@@ -171,6 +184,7 @@ void solid_rect(SURF *d, SHORT x, SHORT y, SHORT w, SHORT h, DWORD phys, BYTE ro
             if (g.shadow)
                 for (r = 0; r < (WORD)h; ++r)
                     scr_fill_shadow((WORD)(y + r), (WORD)x, (WORD)w, pix);
+            gdi_scanout_readback(x, y, w, h, gpu_pix);
             return;
         }
         if (g.ini_gpufill && Bpp == 4 && (DWORD)w * (DWORD)h >= 256UL &&
@@ -181,6 +195,7 @@ void solid_rect(SURF *d, SHORT x, SHORT y, SHORT w, SHORT h, DWORD phys, BYTE ro
         }
         for (r = 0; r < (WORD)h; r++)
             scr_fill(y + r, x, w, pix);
+        gdi_scanout_readback(x, y, w, h, pix);
         return;
     }
     if (rop3 == 0xF0 && !d->mono) {

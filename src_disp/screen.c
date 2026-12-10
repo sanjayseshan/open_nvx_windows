@@ -152,7 +152,7 @@ DrvGetModes(
     OutputSize = 0;
     ModeInfoPtr = ModeInfo;
 
-    while (ModeCount-- > 0)
+    while (ModeCount-- > 0 && cjSize >= sizeof(DEVMODEW))
     {
         if (ModeInfoPtr->Length == 0)
         {
@@ -177,6 +177,7 @@ DrvGetModes(
         ModeInfoPtr = (PVIDEO_MODE_INFORMATION)(((ULONG_PTR)ModeInfoPtr) + ModeInfoSize);
         pdm = (LPDEVMODEW)(((ULONG_PTR)pdm) + sizeof(DEVMODEW));
         OutputSize += sizeof(DEVMODEW);
+        cjSize -= sizeof(DEVMODEW);
     }
 
     EngFreeMem(ModeInfo);

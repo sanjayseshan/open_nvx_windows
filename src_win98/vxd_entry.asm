@@ -9,6 +9,7 @@ extern _NvxVxDDeviceInit
 extern _NvxVxDInitComplete
 extern _NvxVxDDeviceIoControl
 extern _NvxVxDPMDispatch
+extern _NvxVxDLogControlMsg
 
 ; DDB Structure (offset 0 in flat binary)
 _DDB:
@@ -41,7 +42,22 @@ _Control_Dispatcher:
     je .on_init_complete
     cmp eax, 0x00000023     ; W32_DeviceIOControl
     je .on_device_io_control
+    cmp eax, 0x00000005     ; System_Exit
+    je .on_log_ctrl
+    cmp eax, 0x00000006     ; Sys_Critical_Exit
+    je .on_log_ctrl
+    cmp eax, 0x00000013     ; Reboot_Processor
+    je .on_log_ctrl
     clc                     ; Success
+    ret
+
+.on_log_ctrl:
+    pushad
+    push eax
+    call _NvxVxDLogControlMsg
+    add esp, 4
+    popad
+    clc
     ret
 
 .on_device_init:

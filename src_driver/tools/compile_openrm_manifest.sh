@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT=${NVX_OPENRM_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 OPEN_GPU="$ROOT/submodules/open-gpu-kernel-modules"
 OUT=${NVX_OPENRM_OUTPUT_DIR:-$(mktemp -d /tmp/nvx-openrm-manifest.XXXXXX)}
+read -r -a ARCHES <<< "${NVX_OPENRM_ARCHES:-x64 x86}"
 mkdir -p "$OUT"
 if [[ "${NVX_OPENRM_KEEP_OUTPUT:-0}" == 1 ]]; then
     trap 'echo "[diagnostic] retained manifest objects: $OUT"' EXIT
@@ -68,6 +69,12 @@ for include in include include/hal os_stub/include os_stub; do
 done
 FLAGS+=("-I$OPEN_GPU/src/nvidia/src/libraries/libspdm/nvidia")
 COMMON+=('-DLIBSPDM_CONFIG="nvspdm_rmconfig.h"')
+if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
+    # Record every upstream RM C function entry/return in the driver's
+    # bounded binary trace ring. Function hooks themselves remain untraced.
+    COMMON+=(-DNVX_TRACE_FUNCTIONS=1 -finstrument-functions
+             -finstrument-functions-exclude-function-list=isTB3DeviceID)
+fi
 cat >"$OUT/openrm-xp-feature-config.h" <<'EOF'
 #include <rmconfig.h>
 #undef RMCFG_MODULE_CONF_COMPUTE
@@ -181,6 +188,17 @@ compile_arch() {
             < "$ROOT/patches/openrm/0034-xp-trace-adapter-init-failure.patch" >/dev/null
         patch -p1 -d "$OUT/openrm-patched" \
             < "$ROOT/patches/openrm/0063-xp-trace-post-device-init-locks.patch" >/dev/null
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0075-win98-skip-unimplemented-interrupt-sanity.patch" >/dev/null
+            if [[ "${NVX_WIN98_DIAG_VASPACE:-0}" == 1 ]]; then
+                local vaspace_rel=src/nvidia/src/kernel/mem_mgr/gpu_vaspace.c
+                mkdir -p "$(dirname "$OUT/openrm-patched/$vaspace_rel")"
+                cp "$OPEN_GPU/$vaspace_rel" "$OUT/openrm-patched/$vaspace_rel"
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0077-win98-trace-vaspace-construction.patch" >/dev/null
+            fi
+        fi
         patch -p1 -d "$OUT/openrm-patched" \
             < "$ROOT/patches/openrm/0064-xp-trace-followup-adapter-init.patch" >/dev/null
         patch -p1 -d "$OUT/openrm-patched" \
@@ -190,11 +208,19 @@ compile_arch() {
         local unix_intr_rel=src/nvidia/arch/nvalloc/unix/src/unix_intr.c
         mkdir -p "$(dirname "$OUT/openrm-patched/$unix_intr_rel")"
         cp "$OPEN_GPU/$unix_intr_rel" "$OUT/openrm-patched/$unix_intr_rel"
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0076-win98-do-not-enable-unrouted-gpu-interrupts.patch" >/dev/null
+        fi
         patch -p1 -d "$OUT/openrm-patched" \
             < "$ROOT/patches/openrm/0023-xp-disable-tegra-soc-interrupt-branch.patch" >/dev/null
     fi
 
     local -a source_flags=("${FLAGS[@]}")
+    if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+          "${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" == 1 ]]; then
+        source_flags+=(-DNVX_WIN98_DIAG_SERIAL_RM_DEBUG=1)
+    fi
     if [[ "${NVX_OPENRM_INCLUDE_UNIX_OS:-0}" == 1 ||
           "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
         local version_rel=src/common/inc/nvUnixVersion.h
@@ -210,8 +236,46 @@ compile_arch() {
         patch -p1 -d "$OUT/openrm-patched" \
             < "$ROOT/patches/openrm/0074-xp-x86-gsp-init-args-abi.patch" >/dev/null
         source_flags=("-I$OUT/openrm-patched/src/common/inc" "-I$OUT/openrm-patched/src/nvidia/inc/kernel" "${FLAGS[@]}")
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_SERIAL_RM_DEBUG=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_VASPACE:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_VASPACE=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_FIFO_SKIP_PRESCHEDULE_DISABLE:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_FIFO_SKIP_PRESCHEDULE_DISABLE=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_FIFO_SKIP_PREALLOC_USERD_FREE:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_FIFO_SKIP_PREALLOC_USERD_FREE=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_FIFO_SKIP_BAR1_SNOOP_STOP:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_FIFO_SKIP_BAR1_SNOOP_STOP=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_FIFO_SKIP_SLI_BOOKKEEPING:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_FIFO_SKIP_SLI_BOOKKEEPING=1)
+        fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_FIFO_SKIP_DUMMY_PAGE_FREE:-0}" == 1 ]]; then
+            source_flags+=(-DNVX_WIN98_DIAG_FIFO_SKIP_DUMMY_PAGE_FREE=1)
+        fi
+    fi
+    if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
+        # The OpenRM manifest needs the target OS marker too; adapter-only
+        # flags below do not reach upstream units such as osinit.c.
+        source_flags+=(-DNVX_OPENRM_OS_WIN98=1)
     fi
     local rm_trace_patch_applied=0
+    if [[ "${NVX_OPENRM_ADAPTERS_ONLY:-0}" != 1 ]]; then
     for source in "${SOURCES[@]}"; do
         printf '%s\t%s\n' "$index" "$source" >>"$OUT/$arch.sources"
         if [[ -n "${NVX_OPENRM_ONE:-}" &&
@@ -300,6 +364,11 @@ compile_arch() {
                 < "$ROOT/patches/openrm/0050-xp-trace-gpu-state-load-failure.patch" >/dev/null
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0062-xp-ignore-unsupported-optional-fabric-probe.patch" >/dev/null
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0077-win98-diagnostic-preunload-only.patch" >/dev/null
+            fi
             source_path="$gpu_postconstruct_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
@@ -309,6 +378,31 @@ compile_arch() {
             cp "$source_path" "$fifo_postload_copy"
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0052-xp-trace-kernel-fifo-post-load.patch" >/dev/null
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_FIFO_SKIP_PRESCHEDULE_DISABLE:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0078-win98-diagnostic-skip-fifo-preschedule-disable.patch" >/dev/null
+            fi
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_FIFO_SKIP_PREALLOC_USERD_FREE:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0079-win98-diagnostic-skip-fifo-userd-free.patch" >/dev/null
+            fi
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_FIFO_SKIP_BAR1_SNOOP_STOP:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0080-win98-diagnostic-skip-fifo-bar1-snoop-stop.patch" >/dev/null
+            fi
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_FIFO_SKIP_SLI_BOOKKEEPING:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0081-win98-diagnostic-skip-fifo-sli-bookkeeping.patch" >/dev/null
+            fi
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+                  "${NVX_WIN98_DIAG_FIFO_SKIP_DUMMY_PAGE_FREE:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0082-win98-diagnostic-skip-fifo-dummy-page-free.patch" >/dev/null
+            fi
             source_path="$fifo_postload_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
@@ -318,6 +412,10 @@ compile_arch() {
             cp "$source_path" "$fifo_callbacks_copy"
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0053-xp-trace-fifo-scheduling-callbacks.patch" >/dev/null
+            if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0083-win98-trace-fifo-prescheduling-callbacks.patch" >/dev/null
+            fi
             source_path="$fifo_callbacks_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
@@ -353,7 +451,47 @@ compile_arch() {
                 < "$ROOT/patches/openrm/0047-xp-trace-gsp-bootstrap-memory.patch" >/dev/null
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0048-xp-trace-gsp-queue-init-arguments.patch" >/dev/null
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0084-xp-trace-ga102-gsp-bootstrap-stages.patch" >/dev/null
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0085-xp-trace-ga102-fwsec-frts-stage.patch" >/dev/null
             source_path="$gsp_ampere_copy"
+        fi
+        if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
+              "$source" == "src/kernel/gpu/gsp/arch/turing/kernel_gsp_frts_tu102.c" ]]; then
+            local gsp_frts_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$gsp_frts_copy")"
+            cp "$source_path" "$gsp_frts_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0086-xp-trace-fwsec-execution.patch" >/dev/null
+            source_path="$gsp_frts_copy"
+        fi
+        if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
+              "$source" == "src/kernel/gpu/gsp/arch/ampere/kernel_gsp_falcon_ga102.c" ]]; then
+            local gsp_falcon_ga102_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$gsp_falcon_ga102_copy")"
+            cp "$source_path" "$gsp_falcon_ga102_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0087-xp-trace-ga102-hs-falcon.patch" >/dev/null
+            source_path="$gsp_falcon_ga102_copy"
+        fi
+        if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
+              "$source" == "src/kernel/gpu/gsp/kernel_gsp_fwsec.c" ]]; then
+            local gsp_fwsec_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$gsp_fwsec_copy")"
+            cp "$source_path" "$gsp_fwsec_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0091-xp-fwsec-contiguous-sysmem.patch" >/dev/null
+            source_path="$gsp_fwsec_copy"
+        fi
+        if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
+              "$source" == "src/kernel/gpu/falcon/arch/ampere/kernel_falcon_ga102.c" ]]; then
+            local falcon_ga102_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$falcon_ga102_copy")"
+            cp "$source_path" "$falcon_ga102_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0088-xp-trace-ga102-falcon-reset.patch" >/dev/null
+            source_path="$falcon_ga102_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
               "$source" == "src/kernel/gpu/gsp/arch/turing/kernel_gsp_tu102.c" ]]; then
@@ -368,6 +506,15 @@ compile_arch() {
                 < "$ROOT/patches/openrm/0045-xp-trace-crashcat-report.patch" >/dev/null
             source_path="$gsp_turing_copy"
         fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "$source" == "src/kernel/mem_mgr/video_mem.c" ]]; then
+            local video_mem_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$video_mem_copy")"
+            cp "$source_path" "$video_mem_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0089-win98-trace-video-memory-allocation.patch" >/dev/null
+            source_path="$video_mem_copy"
+        fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
               "$source" == "src/kernel/gpu/gsp/message_queue_cpu.c" ]]; then
             local message_queue_copy="$OUT/openrm-patched/src/nvidia/$source"
@@ -375,6 +522,8 @@ compile_arch() {
             cp "$source_path" "$message_queue_copy"
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0039-xp-trace-gsp-message-queue-init.patch" >/dev/null
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0046-xp-trace-gsp-queue-physical-layout.patch" >/dev/null
             source_path="$message_queue_copy"
         fi
         if [[ "$source" == "src/kernel/core/system.c" ||
@@ -630,6 +779,16 @@ compile_arch() {
             cp "$OPEN_GPU/$rm_client_rel" "$rm_client_copy"
             source_path="$rm_client_copy"
         fi
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 &&
+              "${NVX_WIN98_DIAG_VASPACE:-0}" == 1 &&
+              "$source" == "src/kernel/mem_mgr/gpu_vaspace.c" ]]; then
+            local vaspace_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$vaspace_copy")"
+            cp "$source_path" "$vaspace_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0077-win98-trace-vaspace-construction.patch" >/dev/null
+            source_path="$vaspace_copy"
+        fi
         if [[ "$source" == "src/libraries/resserv/src/rs_client.c" ]]; then
             local rs_client_rel="src/nvidia/$source"
             local rs_client_copy="$OUT/openrm-patched/$rs_client_rel"
@@ -674,6 +833,7 @@ compile_arch() {
         sed -n '1,160p' "$OUT/$arch-errors.log"
         return 1
     fi
+    fi
 
     for source in nvx_openrm_os.c nvx_openrm_port.c nvx_openrm_memory.c \
                   nvx_openrm_usercopy.c \
@@ -681,7 +841,94 @@ compile_arch() {
                   nvx_openrm_disabled.c \
                   nvx_openrm_hal.c nvx_openrm_lifecycle.c \
                   nvx_openrm_rmapi.c nvx_mdl.c; do
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 && "$source" == nvx_mdl.c ]]; then
+            # Win98 supplies the same opaque MDL contract over VMM-backed
+            # page/common-buffer allocations in src_win98/shim/nvx_mdl_win98.c.
+            continue
+        fi
         adapter_flags=()
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
+            # Compile the shared OpenRM adapters against the Win98 VxD ABI.
+            # The upstream RM manifest remains the same; only the adapter
+            # sources see the VxD target defines and its existing shims.
+            adapter_flags+=(-D__VXDKERNEL__ -DNVX_WIN98=1
+                            -DNVX_OPENRM_OS_WIN98=1
+                            -DNVX_OPENRM_USE_UPSTREAM_MEMTRACK=1)
+            if [[ "${NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_SKIP_PERF_BOOST:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_SKIP_PERF_BOOST=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_DISABLE_NANO_TIMERS:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_DISABLE_NANO_TIMERS=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT=1)
+            fi
+            if [[ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS:-}" ]]; then
+                if [[ ! "${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS}" =~ ^(0[xX])?[0-9a-fA-F]+$ ]]; then
+                    echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS}" >&2
+                    return 1
+                fi
+                adapter_flags+=(-DNVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS=${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS})
+            fi
+            if [[ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX:-}" ]]; then
+                if [[ ! "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX}" =~ ^[0-9]+$ ]]; then
+                    echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX}" >&2
+                    return 1
+                fi
+                adapter_flags+=(-DNVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX=${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX})
+            fi
+            if [[ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN:-}" ]]; then
+                if [[ ! "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN}" =~ ^[0-9]+$ ]]; then
+                    echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN}" >&2
+                    return 1
+                fi
+                adapter_flags+=(-DNVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN=${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN})
+            fi
+            for diag_index_var in NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN \
+                                  NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX; do
+                diag_index_value="${!diag_index_var:-}"
+                if [[ -n "$diag_index_value" ]]; then
+                    if [[ ! "$diag_index_value" =~ ^[0-9]+$ ]]; then
+                        echo "Invalid $diag_index_var: $diag_index_value" >&2
+                        return 1
+                    fi
+                    adapter_flags+=(-D${diag_index_var}=${diag_index_value})
+                fi
+            done
+            if [[ "${NVX_WIN98_DIAG_PREUNLOAD_CONTINUE:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_PREUNLOAD_CONTINUE=1)
+            fi
+            if [[ "${NVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB:-0}" == 1 ]]; then
+                adapter_flags+=(-DNVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB=1)
+            fi
+        fi
         if [[ "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
             # These upstream units are present only in the init-support
             # profile. Keep fail-closed copies for the adapter-only profile.
@@ -736,8 +983,13 @@ EOF
         -c "$OUT/rm-init-root-$arch.c" -o "$OUT/rm-init-root-$arch.o"
 }
 
-compile_arch x86_64-w64-mingw32-gcc x64
-compile_arch i686-w64-mingw32-gcc x86
+for arch in "${ARCHES[@]}"; do
+    case "$arch" in
+        x64) compile_arch x86_64-w64-mingw32-gcc x64 ;;
+        x86) compile_arch i686-w64-mingw32-gcc x86 ;;
+        *) echo "unsupported NVX_OPENRM_ARCHES entry: $arch" >&2; exit 2 ;;
+    esac
+done
 
 # The XP display miniport calls the upstream NVKMS kernel API directly.
 # Compile the same upstream source manifest used by the diagnostic target and
@@ -754,7 +1006,7 @@ if [[ "${NVX_OPENRM_ADAPTER_ONLY:-0}" == 1 ]]; then
 fi
 
 link_failures=0
-for arch in x64 x86; do
+for arch in "${ARCHES[@]}"; do
     if [[ "$arch" == x64 ]]; then
         linker=x86_64-w64-mingw32-ld
         nm=x86_64-w64-mingw32-nm
@@ -787,6 +1039,9 @@ for arch in x64 x86; do
                   nvx_openrm_disabled.c \
                   nvx_openrm_hal.c nvx_openrm_lifecycle.c \
                   nvx_openrm_rmapi.c nvx_mdl.c; do
+        if [[ "${NVX_OPENRM_WIN98:-0}" == 1 && "$source" == nvx_mdl.c ]]; then
+            continue
+        fi
         adapter_objects+=("$OUT/$arch-adapter-$source.o")
     done
     if [[ "$arch" == x64 ]]; then
@@ -816,20 +1071,22 @@ for arch in x64 x86; do
             blob_machine=i386
         fi
         firmware_objects=()
-        for family in ga10x tu10x; do
-            blob="$ROOT/dist_full/gsp_${family}.bin"
-            blob_object="$OUT/$arch-gsp-${family}.o"
-            [[ -f "$blob" ]] || { echo "missing firmware blob: $blob" >&2; exit 1; }
-            (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" -B "$blob_machine" \
-                "dist_full/gsp_${family}.bin" "$blob_object")
-            if [[ "$arch" == x86 ]]; then
-                "$objcopy" \
-                    --redefine-sym "_binary_dist_full_gsp_${family}_bin_start=__binary_dist_full_gsp_${family}_bin_start" \
-                    --redefine-sym "_binary_dist_full_gsp_${family}_bin_end=__binary_dist_full_gsp_${family}_bin_end" \
-                    "$blob_object"
-            fi
-            firmware_objects+=("$blob_object")
-        done
+        if [[ "${NVX_OPENRM_WIN98:-0}" != 1 ]]; then
+            for family in ga10x tu10x; do
+                blob="$ROOT/dist_full/gsp_${family}.bin"
+                blob_object="$OUT/$arch-gsp-${family}.o"
+                [[ -f "$blob" ]] || { echo "missing firmware blob: $blob" >&2; exit 1; }
+                (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" -B "$blob_machine" \
+                    "dist_full/gsp_${family}.bin" "$blob_object")
+                if [[ "$arch" == x86 ]]; then
+                    "$objcopy" \
+                        --redefine-sym "_binary_dist_full_gsp_${family}_bin_start=__binary_dist_full_gsp_${family}_bin_start" \
+                        --redefine-sym "_binary_dist_full_gsp_${family}_bin_end=__binary_dist_full_gsp_${family}_bin_end" \
+                        "$blob_object"
+                fi
+                firmware_objects+=("$blob_object")
+            done
+        fi
         "$linker" "${direct_args[@]}" \
             "$OUT/rm-init-root-$arch.o" \
             "${manifest_objects[@]}" "${adapter_objects[@]}" \
@@ -910,7 +1167,7 @@ for arch in x64 x86; do
 done
 
 if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
-    for arch in x64 x86; do
+    for arch in "${ARCHES[@]}"; do
         if [[ "$arch" == x64 ]]; then
             cc=x86_64-w64-mingw32-gcc
             extra_flags=(-m64)
@@ -971,7 +1228,10 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -DNVX_ENABLE_GR_PROMOTE_PROBE=0
             -DNVX_ENABLE_GR_SUBMISSION_PROBE=0
             -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=0
-            -DNVX_TRACE_HOTPATH=0 -DNVX_CAPTURE_NVC0_BATCHES=0
+            -DNVX_TRACE_HOTPATH=${NVX_TRACE_HOTPATH:-0}
+            -DNVX_TRACE_ALLOCATIONS=${NVX_TRACE_ALLOCATIONS:-0}
+            -DNVX_TRACE_FUNCTIONS=${NVX_TRACE_FUNCTIONS:-0}
+            -DNVX_CAPTURE_NVC0_BATCHES=${NVX_CAPTURE_NVC0_BATCHES:-0}
             -DNVX_NVC0_PERF_SAMPLE_INTERVAL=16384
             -DNVX_OPENRM_USE_UPSTREAM_MEMTRACK=1
             -I"$ROOT/src_driver/include"
@@ -981,6 +1241,9 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -I"$OPEN_GPU/src/nvidia-modeset/kapi/interface"
             -I"$OPEN_GPU/src/common/modeset"
             -I"$OPEN_GPU/src/common/unix/common/inc")
+        if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
+            driver_flags+=(-finstrument-functions)
+        fi
         if [[ "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
             driver_flags+=(-DNVX_OPENRM_HAS_UPSTREAM_OSAPI=1)
         fi
@@ -1047,6 +1310,9 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
                 -fno-exceptions -fno-operator-names -fcheck-new
                 -ffreestanding -fno-builtin -DNDEBUG -D_LANGUAGE_C
                 -DNV_CPU_INTRINSICS_KERNEL -DNVX_OPENRM_FULL_RM=1)
+            if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
+                dplib_flags+=(-finstrument-functions)
+            fi
             if [[ "$arch" == x64 ]]; then
                 dplib_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
             fi
@@ -1063,7 +1329,8 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
         link_args=(-shared -Wl,--gc-sections -Wl,--entry="$entry"
             -Wl,--exclude-all-symbols
             -Wl,--subsystem=native:5.2 -Wl,--image-base,0x10000
-            -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000)
+            -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000
+            -Wl,-Map="$OUT/$arch-nvxmp-openrm.map")
         runtime_libraries=(-lvideoprt -lntoskrnl -lhal)
         if [[ "$arch" == x86 ]]; then
             # The PE32 driver exports no user-mode API; avoid auto-exporting

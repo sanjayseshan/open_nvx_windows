@@ -1,0 +1,8 @@
+diff --git a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp_fwsec.c b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp_fwsec.c
+--- a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp_fwsec.c
++++ b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp_fwsec.c
+@@ -968,4 +968,4 @@
+     NV_ASSERT_OK_OR_RETURN(
+         memdescCreate(&pUcode->pUcodeMemDesc, pGpu, pUcode->size,
+-                      256, NV_TRUE, ADDR_SYSMEM, NV_MEMORY_UNCACHED, MEMDESC_FLAGS_NONE));
++                      256, NV_TRUE, ADDR_SYSMEM, NV_MEMORY_UNCACHED, MEMDESC_FLAGS_PHYSICALLY_CONTIGUOUS));

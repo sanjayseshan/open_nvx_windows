@@ -9,25 +9,181 @@ mkdir -p "$OBJ_DIR"
 mkdir -p "$ROOT_DIR/dist_win98"
 
 CC="${CC:-i686-w64-mingw32-gcc}"
+CXX="${CXX:-i686-w64-mingw32-g++}"
 LD="${LD:-i686-w64-mingw32-ld}"
 OBJCOPY="${OBJCOPY:-i686-w64-mingw32-objcopy}"
 LIBGCC="${LIBGCC:-$($CC -print-libgcc-file-name)}"
 
 OPEN_GPU_DIR="$ROOT_DIR/submodules/open-gpu-kernel-modules"
 WIN98_SINGLE_MONITOR="${WIN98_SINGLE_MONITOR:-1}"
-# Win98's Mesa ICD and per-client channel path require the shared OpenRM GR
-# context to be initialized during GSP startup. Keep this enabled by default;
-# the bounded triangle/submission diagnostics remain separately opt-in.
+WIN98_OPENRM="${WIN98_OPENRM:-0}"
+# Preserve the legacy VxD's historical GSP default when callers do not
+# explicitly select the OpenRM profile.
+NVX_ENABLE_EXPERIMENTAL_GSP="${NVX_ENABLE_EXPERIMENTAL_GSP:-1}"
+# Legacy diagnostics remain available while the upstream OpenRM VxD path is
+# being brought up. The OpenRM profile disables these custom GR probes.
 NVX_ENABLE_GR_CHANNEL_PROBE="${NVX_ENABLE_GR_CHANNEL_PROBE:-1}"
 NVX_ENABLE_GR_PROMOTE_PROBE="${NVX_ENABLE_GR_PROMOTE_PROBE:-1}"
 NVX_ENABLE_GR_SUBMISSION_PROBE="${NVX_ENABLE_GR_SUBMISSION_PROBE:-0}"
 NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE="${NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE:-0}"
 CONTAINER_DIR="$OPEN_GPU_DIR/src/nvidia/src/libraries/containers"
-CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -DNVX_ENABLE_EXPERIMENTAL_GSP=1 -DNVX_ENABLE_GR_CHANNEL_PROBE=$NVX_ENABLE_GR_CHANNEL_PROBE -DNVX_ENABLE_GR_PROMOTE_PROBE=$NVX_ENABLE_GR_PROMOTE_PROBE -DNVX_ENABLE_GR_SUBMISSION_PROBE=$NVX_ENABLE_GR_SUBMISSION_PROBE -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=$NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/common/shared/msgq/inc -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/common/shared/msgq/inc -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+
+OPENRM_OBJECTS=()
+if [ "$WIN98_OPENRM" = "1" ]; then
+    CFLAGS="$CFLAGS -DNVX_OPENRM_FULL_RM=1 -DNVX_OPENRM_OS_WIN98=1 -DNVX_OPENRM_USE_UPSTREAM_MEMTRACK=1 -DNVX_ENABLE_EXPERIMENTAL_GSP=0 -DNVX_ENABLE_GR_CHANNEL_PROBE=0 -DNVX_ENABLE_GR_PROMOTE_PROBE=0 -DNVX_ENABLE_GR_SUBMISSION_PROBE=0 -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=0"
+    if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SERIAL_RM_DEBUG=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_R0_CLOSEFILE:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_R0_CLOSEFILE=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_KEEP_FW_STAGING:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_KEEP_FW_STAGING=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_R0_DLL_CLOSEFILE:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_R0_DLL_CLOSEFILE=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_VASPACE:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_VASPACE=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_DPLIB:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_DPLIB=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_PERF_BOOST:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_PERF_BOOST=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_DISABLE_NANO_TIMERS:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_DISABLE_NANO_TIMERS=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT=1"
+    fi
+    if [ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS:-}" ]; then
+        case "${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS}" in
+            0x[0-9a-fA-F]*|[0-9]*) ;;
+            *) echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS}" >&2; exit 1 ;;
+        esac
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS=${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS}"
+    fi
+    if [ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX:-}" ]; then
+        case "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX}" in
+            *[!0-9]*) echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX}" >&2; exit 1 ;;
+            *) CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX=${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX}" ;;
+        esac
+    fi
+    if [ -n "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN:-}" ]; then
+        case "${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN}" in
+            *[!0-9]*) echo "Invalid NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN: ${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN}" >&2; exit 1 ;;
+            *) CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN=${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN}" ;;
+        esac
+    fi
+    for diag_index_var in NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN \
+                          NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX; do
+        diag_index_value="${!diag_index_var:-}"
+        if [ -n "$diag_index_value" ]; then
+            case "$diag_index_value" in
+                *[!0-9]*) echo "Invalid $diag_index_var: $diag_index_value" >&2; exit 1 ;;
+                *) CFLAGS="$CFLAGS -D$diag_index_var=$diag_index_value" ;;
+            esac
+        fi
+    done
+    OPENRM_OBJ_DIR="$OBJ_DIR/openrm-init"
+    mkdir -p "$OPENRM_OBJ_DIR"
+    if [ "${NVX_OPENRM_REUSE_OUTPUT:-0}" = "1" ]; then
+        if [ ! -s "$OPENRM_OBJ_DIR/x86-openrm-manifest.a" ]; then
+            echo "NVX_OPENRM_REUSE_OUTPUT=1 requested, but the Win98 OpenRM archive is missing." >&2
+            exit 1
+        fi
+        echo "==> Reusing existing Win98 OpenRM 535 manifest archive."
+    else
+    echo "==> Building the upstream OpenRM 535 x86 manifest for Win98..."
+    NVX_OPENRM_ARCHES=x86 NVX_OPENRM_WIN98=1 NVX_OPENRM_KEEP_OUTPUT=1 \
+        NVX_OPENRM_DIRECT_LINK=1 \
+        NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INCLUDE_UNIX_OS=1 \
+        NVX_OPENRM_INIT_SUPPORT=1 \
+        NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER="${NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER:-0}" \
+        NVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS="${NVX_WIN98_DIAG_STOP_AFTER_RMAPI_OBJECTS:-0}" \
+        NVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH="${NVX_WIN98_DIAG_STOP_AFTER_DMA_WIDTH:-0}" \
+        NVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST="${NVX_WIN98_DIAG_STOP_AFTER_PERF_BOOST:-0}" \
+        NVX_WIN98_DIAG_SKIP_PERF_BOOST="${NVX_WIN98_DIAG_SKIP_PERF_BOOST:-0}" \
+        NVX_WIN98_DIAG_SERIAL_RM_DEBUG="${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" \
+        NVX_WIN98_DIAG_VASPACE="${NVX_WIN98_DIAG_VASPACE:-0}" \
+        NVX_WIN98_DIAG_DISABLE_NANO_TIMERS="${NVX_WIN98_DIAG_DISABLE_NANO_TIMERS:-0}" \
+        NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER="${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_ADAPTER:-0}" \
+        NVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER="${NVX_WIN98_DIAG_SHUTDOWN_AFTER_RM_INIT_ADAPTER:-0}" \
+        NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS="${NVX_WIN98_DIAG_KEEP_AFTER_RM_INIT_MASK_INTERRUPTS:-0}" \
+        NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT="${NVX_WIN98_DIAG_UNLOAD_GPU_STATE_AFTER_RM_INIT:-0}" \
+        NVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT="${NVX_WIN98_DIAG_UNLOAD_TIMER_STATE_AFTER_RM_INIT:-0}" \
+        NVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT="${NVX_WIN98_DIAG_RELOAD_GPU_STATE_AFTER_RM_INIT:-0}" \
+        NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS="${NVX_WIN98_DIAG_UNLOAD_ENGINE_CLASS:-}" \
+        NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX="${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MAX:-}" \
+        NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN="${NVX_WIN98_DIAG_UNLOAD_ENGINE_INDEX_MIN:-}" \
+        NVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY="${NVX_WIN98_DIAG_GPU_PREUNLOAD_ONLY:-0}" \
+        NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN="${NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MIN:-}" \
+        NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX="${NVX_WIN98_DIAG_PREUNLOAD_ENGINE_INDEX_MAX:-}" \
+        NVX_WIN98_DIAG_PREUNLOAD_CONTINUE="${NVX_WIN98_DIAG_PREUNLOAD_CONTINUE:-0}" \
+        NVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB="${NVX_WIN98_DIAG_SKIP_SCANOUT_SCRUB:-0}" \
+        NVX_WIN98_DIAG_FIFO_SKIP_PRESCHEDULE_DISABLE="${NVX_WIN98_DIAG_FIFO_SKIP_PRESCHEDULE_DISABLE:-0}" \
+        NVX_WIN98_DIAG_FIFO_SKIP_PREALLOC_USERD_FREE="${NVX_WIN98_DIAG_FIFO_SKIP_PREALLOC_USERD_FREE:-0}" \
+        NVX_WIN98_DIAG_FIFO_SKIP_BAR1_SNOOP_STOP="${NVX_WIN98_DIAG_FIFO_SKIP_BAR1_SNOOP_STOP:-0}" \
+        NVX_WIN98_DIAG_FIFO_SKIP_SLI_BOOKKEEPING="${NVX_WIN98_DIAG_FIFO_SKIP_SLI_BOOKKEEPING:-0}" \
+        NVX_WIN98_DIAG_FIFO_SKIP_DUMMY_PAGE_FREE="${NVX_WIN98_DIAG_FIFO_SKIP_DUMMY_PAGE_FREE:-0}" \
+        NVX_OPENRM_OUTPUT_DIR="$OPENRM_OBJ_DIR" \
+        NVX_OPENRM_RELINK="${NVX_OPENRM_RELINK:-0}" \
+        "$ROOT_DIR/src_driver/tools/compile_openrm_manifest.sh"
+    fi
+    # Keep upstream functions in their individual sections until the final
+    # VxD link. The diagnostic relocatable closure coalesces reachable code
+    # into one section and retains Linux OS entry points and compatibility
+    # helpers that Win98 must never call. Linking the per-source archive lets
+    # the VxD's --gc-sections discard those unused entry points and avoids
+    # duplicate definitions already provided by the shared driver adapters.
+    OPENRM_OBJECTS=("$OPENRM_OBJ_DIR/x86-openrm-manifest.a")
+else
+    CFLAGS="$CFLAGS -DNVX_ENABLE_EXPERIMENTAL_GSP=$NVX_ENABLE_EXPERIMENTAL_GSP -DNVX_ENABLE_GR_CHANNEL_PROBE=$NVX_ENABLE_GR_CHANNEL_PROBE -DNVX_ENABLE_GR_PROMOTE_PROBE=$NVX_ENABLE_GR_PROMOTE_PROBE -DNVX_ENABLE_GR_SUBMISSION_PROBE=$NVX_ENABLE_GR_SUBMISSION_PROBE -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=$NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE"
+fi
 
 echo "==> 1. Assembling VxD entry and VMM wrappers..."
 nasm -f win32 "$SCRIPT_DIR/vxd_entry.asm" -o "$OBJ_DIR/vxd_entry.o"
-nasm -f win32 "$SCRIPT_DIR/shim/vmm_wrappers.asm" -o "$OBJ_DIR/vmm_wrappers.o"
+VMM_WRAPPER_DEFS=()
+if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET:-0}" = "1" ]; then
+    VMM_WRAPPER_DEFS=(-D NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET=1)
+fi
+nasm -f win32 "${VMM_WRAPPER_DEFS[@]}" "$SCRIPT_DIR/shim/vmm_wrappers.asm" -o "$OBJ_DIR/vmm_wrappers.o"
 
 echo "==> Generating OpenRM policy adapters from the pinned submodule..."
 python3 "$ROOT_DIR/src_driver/tools/import_openrm_policy.py" \
@@ -44,16 +200,82 @@ $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_mmu.c" -o "$OBJ_DIR/nvx_mmu.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_vbios.c" -o "$OBJ_DIR/nvx_vbios.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_gr_context.c" -o "$OBJ_DIR/nvx_gr_context.o"
 $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_mdl_win98.c" -o "$OBJ_DIR/nvx_mdl_win98.o"
+$CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_nvkms_win98.c" -o "$OBJ_DIR/nvx_nvkms_win98.o"
+if [ "$WIN98_OPENRM" != "1" ]; then
+    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_openrm_disabled_win98.c" -o "$OBJ_DIR/nvx_openrm_disabled_win98.o"
+fi
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_shim.c" -o "$OBJ_DIR/nvx_openrm_shim.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_policy.c" -o "$OBJ_DIR/nvx_openrm_policy.o"
-$CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_policy_generated.c" -o "$OBJ_DIR/nvx_openrm_policy_generated.o"
+if [ "$WIN98_OPENRM" != "1" ]; then
+    $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_policy_generated.c" -o "$OBJ_DIR/nvx_openrm_policy_generated.o"
+fi
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_containers.c" -o "$OBJ_DIR/nvx_openrm_containers.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_port.c" -o "$OBJ_DIR/nvx_openrm_port.o"
+$CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_rmapi.c" -o "$OBJ_DIR/nvx_openrm_rmapi.o"
 $CC $CFLAGS -c "$CONTAINER_DIR/eheap/eheap_old.c" -o "$OBJ_DIR/eheap_old.o"
 $CC $CFLAGS -c "$CONTAINER_DIR/btree/btree.c" -o "$OBJ_DIR/btree.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_gsp.c" -o "$OBJ_DIR/nvx_gsp.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvxmp.c" -o "$OBJ_DIR/nvxmp.o"
 $CC $CFLAGS -c "$OPEN_GPU_DIR/src/common/shared/msgq/msgq.c" -o "$OBJ_DIR/msgq.o"
+
+if [ "$WIN98_OPENRM" = "1" ]; then
+    echo "==> Compiling upstream DisplayPort adapter and Win98 timer bridge..."
+    DPLIB_PATCHED_DIR="$OBJ_DIR/dplib-patched"
+    DPLIB_PATCHED_TIMER="$DPLIB_PATCHED_DIR/src/common/displayport/src/dp_timer.cpp"
+    mkdir -p "$(dirname "$DPLIB_PATCHED_TIMER")"
+    cp "$OPEN_GPU_DIR/src/common/displayport/src/dp_timer.cpp" \
+       "$DPLIB_PATCHED_TIMER"
+    patch --silent -p1 -d "$DPLIB_PATCHED_DIR" \
+        < "$ROOT_DIR/patches/openrm/0090-win98-trace-dplib-expired-targets.patch"
+    DPLIB_INCLUDES=(
+        -I"$ROOT_DIR/src_driver" -I"$ROOT_DIR/src_driver/include"
+        -I"$SCRIPT_DIR/shim"
+        -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc"
+        -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc/gsp"
+        -I"$OPEN_GPU_DIR/src/common/shared/msgq/inc"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/hw"
+        -I"$OPEN_GPU_DIR/src/common/shared/inc"
+        -I"$OPEN_GPU_DIR/src/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/inc/displayport"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/nvidia"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/source/include"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/utils/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/modeset"
+        -I"$OPEN_GPU_DIR/src/common/modeset/timing"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/os-interface/include"
+        -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/unix/include"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc/dptestutil"
+    )
+    DPLIB_CXXFLAGS=(-m32 -O2 -ffunction-sections -fdata-sections
+        -ffreestanding -fno-builtin -fno-stack-protector -fno-rtti
+        -fno-exceptions -fno-operator-names -fcheck-new
+        -DNDEBUG -D_LANGUAGE_C -DNV_CPU_INTRINSICS_KERNEL
+        -DNVX_OPENRM_FULL_RM=1 -DNVX_OPENRM_OS_WIN98=1)
+    DPLIB_OBJECTS=()
+    for source in "$ROOT_DIR/src_driver/nvx_dplib.cpp" \
+                  "$ROOT_DIR/src_driver/nvx_dplib_host.cpp" \
+                  "$SCRIPT_DIR/shim/nvx_dplib_host_win98.cpp" \
+                  "$OPEN_GPU_DIR/src/common/displayport/src/dptestutil/dp_testmessage.cpp" \
+                  "$OPEN_GPU_DIR"/src/common/displayport/src/*.cpp; do
+        compile_source="$source"
+        if [ "$source" = "$OPEN_GPU_DIR/src/common/displayport/src/dp_timer.cpp" ]; then
+            compile_source="$DPLIB_PATCHED_TIMER"
+        fi
+        object="$OBJ_DIR/dplib-$(basename "${source%.cpp}").o"
+        "$CXX" "${DPLIB_CXXFLAGS[@]}" "${DPLIB_INCLUDES[@]}" \
+            -c "$compile_source" -o "$object"
+        DPLIB_OBJECTS+=("$object")
+    done
+    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_dplib_timer_win98.c" \
+        -o "$OBJ_DIR/nvx_dplib_timer_win98.o"
+    $CC $CFLAGS -c \
+        "$OPEN_GPU_DIR/src/common/modeset/timing/nvt_dsc_pps.c" \
+        -o "$OBJ_DIR/nvt_dsc_pps.o"
+    DPLIB_OBJECTS+=("$OBJ_DIR/nvx_dplib_timer_win98.o" "$OBJ_DIR/nvt_dsc_pps.o")
+fi
 
 cat << 'EOF' > "$OBJ_DIR/vxd0.ld"
 SECTIONS
@@ -71,10 +293,13 @@ SECTIONS
         *nvx_openrm_policy_generated.o(.text*)
         *nvx_openrm_containers.o(.text*)
         *nvx_openrm_port.o(.text*)
+        *nvx_openrm_rmapi.o(.text*)
         . = ALIGN(64);
         *nvx_gsp.o(.text*)
         *nvx_gr_context.o(.text*)
         *nvx_mdl_win98.o(.text*)
+        *nvx_nvkms_win98.o(.text*)
+        *nvx_openrm_disabled_win98.o(.text*)
         . = ALIGN(64);
         *nvx_fw.o(.text*)
         . = ALIGN(64);
@@ -119,6 +344,7 @@ SECTIONS
         *nvx_openrm_policy_generated.o(.text*)
         *nvx_openrm_containers.o(.text*)
         *nvx_openrm_port.o(.text*)
+        *nvx_openrm_rmapi.o(.text*)
         . = ALIGN(64);
         *nvx_gsp.o(.text*)
         *nvx_gr_context.o(.text*)
@@ -151,11 +377,41 @@ SECTIONS
 }
 EOF
 
-OBJECTS="$OBJ_DIR/vxd_entry.o $OBJ_DIR/vmm_wrappers.o $OBJ_DIR/videoprt_shim.o $OBJ_DIR/nvxmp.o $OBJ_DIR/nvx_gsp.o $OBJ_DIR/nvx_gr_context.o $OBJ_DIR/nvx_mdl_win98.o $OBJ_DIR/nvx_fw.o $OBJ_DIR/nvx_rpc.o $OBJ_DIR/nvx_seq.o $OBJ_DIR/nvx_mmu.o $OBJ_DIR/nvx_vbios.o $OBJ_DIR/nvx_openrm_shim.o $OBJ_DIR/nvx_openrm_policy.o $OBJ_DIR/nvx_openrm_policy_generated.o $OBJ_DIR/nvx_openrm_containers.o $OBJ_DIR/nvx_openrm_port.o $OBJ_DIR/eheap_old.o $OBJ_DIR/btree.o $OBJ_DIR/msgq.o $LIBGCC"
+OBJECTS=("$OBJ_DIR/vxd_entry.o" "$OBJ_DIR/vmm_wrappers.o" \
+    "$OBJ_DIR/videoprt_shim.o" "$OBJ_DIR/nvx_mdl_win98.o" "$LIBGCC")
+if [ "$WIN98_OPENRM" = "1" ]; then
+    echo "==> 4. Building OpenRM 535 PE module (nvxrm.dll)..."
+    $CC $CFLAGS -c "$SCRIPT_DIR/shim/win98_rm_imports.c" -o "$OBJ_DIR/win98_rm_imports.o"
+    $LD -m i386pe -shared --gc-sections -e _NvxRmDllEntry@8 \
+        -Map="$OBJ_DIR/nvxrm.map" \
+        "$OBJ_DIR/win98_rm_imports.o" \
+        "$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \
+        "$OBJ_DIR/nvx_gr_context.o" "$OBJ_DIR/nvx_nvkms_win98.o" \
+        "$OBJ_DIR/nvx_fw.o" "$OBJ_DIR/nvx_rpc.o" "$OBJ_DIR/nvx_seq.o" \
+        "$OBJ_DIR/nvx_mmu.o" "$OBJ_DIR/nvx_vbios.o" \
+        "$OBJ_DIR/nvx_openrm_shim.o" "$OBJ_DIR/nvx_openrm_policy.o" \
+        "$OBJ_DIR/nvx_openrm_containers.o" "$OBJ_DIR/nvx_openrm_port.o" \
+        "$OBJ_DIR/nvx_openrm_rmapi.o" \
+        "${DPLIB_OBJECTS[@]}" \
+        "$OBJ_DIR/eheap_old.o" "$OBJ_DIR/btree.o" "$OBJ_DIR/msgq.o" \
+        "${OPENRM_OBJECTS[@]}" "$LIBGCC" \
+        -o "$ROOT_DIR/dist_win98/nvxrm.dll"
+else
+    OBJECTS+=("$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \
+        "$OBJ_DIR/nvx_gr_context.o" "$OBJ_DIR/nvx_nvkms_win98.o" \
+        "$OBJ_DIR/nvx_fw.o" "$OBJ_DIR/nvx_rpc.o" "$OBJ_DIR/nvx_seq.o" \
+        "$OBJ_DIR/nvx_mmu.o" "$OBJ_DIR/nvx_vbios.o" \
+        "$OBJ_DIR/nvx_openrm_shim.o" "$OBJ_DIR/nvx_openrm_policy.o" \
+        "$OBJ_DIR/nvx_openrm_containers.o" "$OBJ_DIR/nvx_openrm_port.o" \
+        "$OBJ_DIR/nvx_openrm_rmapi.o" \
+        "$OBJ_DIR/eheap_old.o" "$OBJ_DIR/btree.o" "$OBJ_DIR/msgq.o" \
+        "$OBJ_DIR/nvx_openrm_policy_generated.o" \
+        "$OBJ_DIR/nvx_openrm_disabled_win98.o")
+fi
 
 echo "==> 5. Linking base 0 and base 0x10000 images..."
-$LD -m i386pe --gc-sections --image-base 0x00000000 -T "$OBJ_DIR/vxd0.ld" $OBJECTS -o "$OBJ_DIR/a0.pe"
-$LD -m i386pe --gc-sections --image-base 0x00010000 -T "$OBJ_DIR/vxd1.ld" $OBJECTS -o "$OBJ_DIR/a1.pe"
+$LD -m i386pe --gc-sections --image-base 0x00000000 -T "$OBJ_DIR/vxd0.ld" "${OBJECTS[@]}" -o "$OBJ_DIR/a0.pe"
+$LD -m i386pe --gc-sections --image-base 0x00010000 -T "$OBJ_DIR/vxd1.ld" "${OBJECTS[@]}" -o "$OBJ_DIR/a1.pe"
 
 $OBJCOPY -O binary "$OBJ_DIR/a0.pe" "$OBJ_DIR/a0.bin"
 $OBJCOPY -O binary "$OBJ_DIR/a1.pe" "$OBJ_DIR/a1.bin"

@@ -1,0 +1,118 @@
+--- a/src/nvidia/src/kernel/gpu/gsp/arch/ampere/kernel_gsp_falcon_ga102.c
++++ b/src/nvidia/src/kernel/gpu/gsp/arch/ampere/kernel_gsp_falcon_ga102.c
+@@ -35,6 +35,9 @@
+ #include "published/ampere/ga102/dev_falcon_second_pri.h"
+ #include "published/ampere/ga102/dev_fbif_v4.h"
+ 
++extern void LogStr(const char *);
++extern void LogHex(unsigned long long);
++
+ static NV_STATUS
+ s_dmaTransfer_GA102
+ (
+@@ -76,6 +79,13 @@
+             if (status == NV_ERR_TIMEOUT)
+             {
+                 NV_PRINTF(LEVEL_ERROR, "Timeout waiting for Falcon DMA to finish\n");
++                LogStr("NVX [OPENRM-FLCN-DMA]: timeout srcPA=");
++                LogHex(srcPhysAddr);
++                LogStr(" bytesXfered=");
++                LogHex(bytesXfered);
++                LogStr(" dmaCmd=");
++                LogHex(data);
++                LogStr("\n");
+                 DBG_BREAKPOINT();
+                 return status;
+             }
+@@ -160,13 +170,29 @@
+         RmPhysAddr srcPhysAddr = memdescGetPhysAddr(pUcode->pUcodeMemDesc, AT_GPU, 0);
+         srcPhysAddr = srcPhysAddr + pUcode->codeOffset - pUcode->imemVa;
+ 
+-        NV_ASSERT_OK_OR_RETURN(
+-            s_dmaTransfer_GA102(pGpu, pKernelFlcn,
+-                                pUcode->imemPa,    // dest
+-                                pUcode->imemVa,    // memOff
+-                                srcPhysAddr,       // srcPhysAddr
+-                                pUcode->imemSize,  // sizeInBytes
+-                                dmaCmd));
++        LogStr("NVX [OPENRM-HSFLCN]: IMEM dma basePA=");
++        LogHex(memdescGetPhysAddr(pUcode->pUcodeMemDesc, AT_GPU, 0));
++        LogStr(" codeOff=");
++        LogHex(pUcode->codeOffset);
++        LogStr(" imemVa=");
++        LogHex(pUcode->imemVa);
++        LogStr(" imemSize=");
++        LogHex(pUcode->imemSize);
++        LogStr("\n");
++
++        status = s_dmaTransfer_GA102(pGpu, pKernelFlcn,
++                                     pUcode->imemPa,    // dest
++                                     pUcode->imemVa,    // memOff
++                                     srcPhysAddr,       // srcPhysAddr
++                                     pUcode->imemSize,  // sizeInBytes
++                                     dmaCmd);
++        if (status != NV_OK)
++        {
++            LogStr("NVX [OPENRM-HSFLCN]: IMEM dma failed status=");
++            LogHex(status);
++            LogStr("\n");
++            return status;
++        }
+     }
+ 
+     // Prepare DMA command for DMEM
+@@ -189,13 +215,29 @@
+             memOff = pUcode->dmemVa;
+         }
+ 
+-        NV_ASSERT_OK_OR_RETURN(
+-            s_dmaTransfer_GA102(pGpu, pKernelFlcn,
+-                                pUcode->dmemPa,    // dest
+-                                memOff,            // memOff
+-                                srcPhysAddr,       // srcPhysAddr
+-                                pUcode->dmemSize,  // sizeInBytes
+-                                dmaCmd));
++        LogStr("NVX [OPENRM-HSFLCN]: DMEM dma srcPA=");
++        LogHex(srcPhysAddr);
++        LogStr(" dataOff=");
++        LogHex(pUcode->dataOffset);
++        LogStr(" dmemVa=");
++        LogHex(pUcode->dmemVa);
++        LogStr(" dmemSize=");
++        LogHex(pUcode->dmemSize);
++        LogStr("\n");
++
++        status = s_dmaTransfer_GA102(pGpu, pKernelFlcn,
++                                     pUcode->dmemPa,    // dest
++                                     memOff,            // memOff
++                                     srcPhysAddr,       // srcPhysAddr
++                                     pUcode->dmemSize,  // sizeInBytes
++                                     dmaCmd);
++        if (status != NV_OK)
++        {
++            LogStr("NVX [OPENRM-HSFLCN]: DMEM dma failed status=");
++            LogHex(status);
++            LogStr("\n");
++            return status;
++        }
+     }
+ 
+     // Program BROM registers for PKC signature validation.
+@@ -225,5 +267,17 @@
+ 
+     // Wait for completion.
+     status = kflcnWaitForHalt_HAL(pGpu, pKernelFlcn, GPU_TIMEOUT_DEFAULT, 0);
++    if (status != NV_OK)
++    {
++        LogStr("NVX [OPENRM-HSFLCN]: WaitForHalt status=");
++        LogHex(status);
++        LogStr(" cpuctl=");
++        LogHex(kflcnRegRead_HAL(pGpu, pKernelFlcn, NV_PFALCON_FALCON_CPUCTL));
++        LogStr(" mb0=");
++        LogHex(kflcnRegRead_HAL(pGpu, pKernelFlcn, NV_PFALCON_FALCON_MAILBOX0));
++        LogStr(" mb1=");
++        LogHex(kflcnRegRead_HAL(pGpu, pKernelFlcn, NV_PFALCON_FALCON_MAILBOX1));
++        LogStr("\n");
++    }
+ 
+     // Read mailboxes if requested.

@@ -5,6 +5,10 @@
  * 386 enhanced mode (DPMI 0300h "simulate real mode interrupt").
  */
 #include "drv.h"
+
+/* OpenRM-owned scanout allocations must be accessed through RM MapToCpu,
+   not through the BAR1 physical alias returned by the mode query. */
+static DWORD openrm_scanout_mapping;
 #include <conio.h>
 
 extern WORD  __far __pascal GetModuleHandle(LPSTR);
@@ -1574,7 +1578,8 @@ static int setup_lfb(void)
     /* Keep the last working mapping until a larger replacement is complete.
        ReEnable can fail after preparing a new mode; releasing the old
        selectors first left GDI with no usable framebuffer on that path. */
-    if (g.lfbsel && g.lfblin && ((DWORD)g.lfbtiles << 16) >= size) return 1;
+    if (g.lfbsel && g.lfblin && ((DWORD)g.lfbtiles << 16) >= size &&
+        (!openrm_scanout_mapping || g.lfblin == openrm_scanout_mapping)) return 1;
     oldsel = g.lfbsel; oldtiles = g.lfbtiles;
     if (g.lfb_state == 2) return 0;
     if (v86_monitor() && !get_ini_int("LfbVcpi", 0)) {
@@ -1610,8 +1615,14 @@ static int setup_lfb(void)
         g.lfb_state = 2;
         return 0;
     }
-    lin = map_phys(g.mi.physbase, size);
-    DBG("LFB: phys=%lx size=%lx lin=%lx\n", g.mi.physbase, size, lin);
+    if ((g.mi.mode & 0xF000) == 0x6000 && openrm_scanout_mapping) {
+        lin = openrm_scanout_mapping;
+        DBG("LFB: OpenRM CPU mapping phys=%lx size=%lx lin=%lx\n",
+            g.mi.physbase, size, lin);
+    } else {
+        lin = map_phys(g.mi.physbase, size);
+        DBG("LFB: phys=%lx size=%lx lin=%lx\n", g.mi.physbase, size, lin);
+    }
     if (!lin) return 0;
     tiles = (WORD)(size >> 16);
     newsel = sel_alloc(tiles);
@@ -1631,7 +1642,7 @@ static int setup_lfb(void)
     if (oldsel) sel_free(oldsel, oldtiles);
     /* write combining: the CPU merges frame buffer writes into bursts
        (PCI/AGP/PCIe writes become several times faster) */
-    if (g.ini_wc && g.cpu386 && (g.enhanced || g.win9x)) {
+    if (!openrm_scanout_mapping && g.ini_wc && g.cpu386 && (g.enhanced || g.win9x)) {
         g.wc = (BYTE)vxd_wc(lin, size, g.mi.physbase);
         DBG("LFB write combining: %u\n", g.wc);
     }
@@ -1689,6 +1700,8 @@ int vbe_set_mode(void)
     WORD m = g.mi.mode;
     BYTE want_lfb;
 
+    openrm_scanout_mapping = 0;
+
     g.xres = g.mi.xres; g.yres = g.mi.yres;
     g.bpp = g.mi.bpp; g.Bpp = g.mi.Bpp; g.pf = g.mi.pf;
     g.palettized = (g.Bpp == 1);
@@ -1705,7 +1718,9 @@ int vbe_set_mode(void)
     if (!mode_banked_ok(&g.mi) && !want_lfb) return 0;
     g.fbsize = (DWORD)g.mi.lpitch * g.yres;
     if ((DWORD)g.mi.pitch * g.yres > g.fbsize) g.fbsize = (DWORD)g.mi.pitch * g.yres;
-    if (want_lfb && !setup_lfb()) want_lfb = 0;
+    /* OpenRM chooses the scanout allocation from RM's BAR1 layout. Defer the
+       LFB map until after its native modeset returns that physical address. */
+    if (want_lfb && (m & 0xF000) != 0x6000 && !setup_lfb()) want_lfb = 0;
     if (!want_lfb && !mode_banked_ok(&g.mi)) return 0;
     g.access = want_lfb ? ACC_LFB : ACC_BANKED;
 
@@ -1722,7 +1737,36 @@ int vbe_set_mode(void)
             else if (g.xres == 800 && g.yres == 600 && g.bpp == 16) vbe_cand = 0x115;
             else if (g.xres == 1280 && g.yres == 1024 && g.bpp == 16) vbe_cand = 0x11B;
             else if (g.xres == 640 && g.yres == 480 && g.bpp == 16) vbe_cand = 0x111;
-            if (vbe_cand) {
+            {
+                WORD native_w = 0, native_h = 0;
+                if (g.bpp == 32 &&
+                    nvx_get_native_display_mode(&native_w, &native_h) &&
+                    native_w == g.xres && native_h == g.yres) {
+                    DWORD native_fb;
+                    if (!nvx_set_native_display_mode(g.xres, g.yres, g.bpp)) {
+                        DBG("NVX: OpenRM native primary modeset rejected: %ux%ux%u\n",
+                            g.xres, g.yres, g.bpp);
+                        return 0;
+                    }
+                    native_fb = nvx_query_native_framebuffer();
+                    if (!native_fb) {
+                        DBG("NVX: OpenRM returned no active scanout framebuffer\n");
+                        return 0;
+                    }
+                    openrm_scanout_mapping = nvx_query_native_framebuffer_mapping();
+                    if (!openrm_scanout_mapping) {
+                        DBG("NVX: OpenRM returned no CPU scanout mapping\n");
+                        return 0;
+                    }
+                    g.mi.physbase = native_fb;
+                    if (want_lfb && !setup_lfb()) {
+                        DBG("NVX: OpenRM scanout LFB mapping failed at %lx\n",
+                            g.mi.physbase);
+                        return 0;
+                    }
+                    DBG("NVX: OpenRM native primary modeset committed %ux%ux%u fb=%lx\n",
+                        g.xres, g.yres, g.bpp, g.mi.physbase);
+                } else if (vbe_cand) {
                 rclear();
                 rmr.eax = 0x4F02;
                 rmr.ebx = vbe_cand | 0x4000;
@@ -1732,21 +1776,19 @@ int vbe_set_mode(void)
                     return 0;
                 }
                 DBG("NVX: hardware modeset 0x%04x ax=%x\n", (WORD)(vbe_cand | 0x4000), (WORD)rmr.eax);
-            } else {
-                WORD native_w = 0, native_h = 0;
-                if (g.bpp != 32 ||
-                    !nvx_get_native_display_mode(&native_w, &native_h) ||
-                    native_w != g.xres || native_h != g.yres ||
-                    !nvx_set_native_display_mode(g.xres, g.yres, g.bpp)) {
-                    DBG("NVX: native primary modeset rejected: %ux%ux%u\n",
+                } else {
+                    DBG("NVX: native primary mode unavailable: %ux%ux%u\n",
                         g.xres, g.yres, g.bpp);
                     return 0;
                 }
-                DBG("NVX: GSP/EVO native primary modeset committed %ux%ux%u\n",
-                    g.xres, g.yres, g.bpp);
             }
         }
 #endif
+        /* A BIOS VBE fallback still uses the conventional BAR1 base. */
+        if (want_lfb && !g.lfblin && !setup_lfb())
+            want_lfb = 0;
+        if (!want_lfb && !mode_banked_ok(&g.mi)) return 0;
+        g.access = want_lfb ? ACC_LFB : ACC_BANKED;
         DBG("NVX: set_mode %ux%ux%u pitch=%u LFB=%lx\n", g.xres, g.yres, g.bpp, g.pitch, g.mi.physbase);
     } else if (m == 0xFFFE) {
         if (g.access != ACC_LFB) return 0;

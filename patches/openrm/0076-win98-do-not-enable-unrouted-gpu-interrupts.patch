@@ -1,0 +1,15 @@
+--- a/src/nvidia/arch/nvalloc/unix/src/unix_intr.c
++++ b/src/nvidia/arch/nvalloc/unix/src/unix_intr.c
+@@ -324,4 +324,12 @@ void osEnableInterrupts(OBJGPU *pGpu)
+ {
++#if defined(NVX_OPENRM_OS_WIN98)
++    /* The Win98 VxD currently has no VideoPort ISR registration path. Keep
++     * device interrupts masked until that path exists; leaving NVKMS/RM's
++     * software polling and explicit synchronous sanity handling intact is
++     * safer than delivering an unhandled PCI interrupt to the guest. */
++    (void)pGpu;
++    return;
++#endif
+     if (pGpu->getProperty(pGpu, PDB_PROP_GPU_TEGRA_SOC_NVDISPLAY))
+     {
+         // enable irq through os call

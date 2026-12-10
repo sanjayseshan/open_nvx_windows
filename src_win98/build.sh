@@ -5,6 +5,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 WIN98_SINGLE_MONITOR=${WIN98_SINGLE_MONITOR:-1}
+WIN98_OPENRM=${WIN98_OPENRM:-1}
 NVX_WIN98_MESA_ICD=${NVX_WIN98_MESA_ICD:-}
 
 if [ ! -f "$ROOT_DIR/dist_full/gsp_ga10x.bin" ]; then
@@ -17,7 +18,10 @@ if [ ! -s "$ROOT_DIR/dist_full/gsp_tu10x.bin" ]; then
 fi
 
 WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" "$SCRIPT_DIR/winvbe_drv/build.sh"
-WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" "$SCRIPT_DIR/build_vxd.sh"
+WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" \
+WIN98_OPENRM="$WIN98_OPENRM" \
+NVX_WIN98_DIAG_SERIAL_RM_DEBUG="${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" \
+"$SCRIPT_DIR/build_vxd.sh"
 cp "$SCRIPT_DIR/nvx_win98.inf" "$ROOT_DIR/dist_win98/nvx.inf"
 cp "$SCRIPT_DIR/install.bat" "$ROOT_DIR/dist_win98/install.bat"
 cp "$SCRIPT_DIR/RELEASE_README.txt" "$ROOT_DIR/dist_win98/README.txt"

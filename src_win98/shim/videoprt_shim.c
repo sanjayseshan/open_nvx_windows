@@ -1,8 +1,10 @@
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include "videoprt_shim.h"
 #include "miniport.h"
 #include "nvx_gsp.h"
+#include "win98_rm_abi.h"
 
 /* VMM Service Call signatures */
 extern void * __attribute__((stdcall)) _MapPhysToLinear(uint32_t physAddr, uint32_t nBytes, uint32_t flags);
@@ -10,6 +12,8 @@ extern void * __attribute__((stdcall)) _PageAllocate(uint32_t nPages, uint32_t p
 extern int    __attribute__((stdcall)) _PageFree(void *hMem, uint32_t flags);
 extern uint32_t __attribute__((stdcall)) _CopyPageTable(uint32_t LinPgNum, uint32_t nPages, void *Buffer, uint32_t Flags);
 extern void   __attribute__((stdcall)) Out_Debug_String(const char *str);
+int __cdecl _vsnprintf(char *buffer, size_t size, const char *format,
+                       va_list args);
 
 /* Device extensions for Primary and Secondary heads */
 NVX_DEVICE_EXTENSION *g_pPrimaryDevExt;
@@ -23,13 +27,122 @@ static ULONG g_NvxShimCurrentProcessId = 1;
 static PVIDEO_HW_START_IO g_NvxMiniportStartIo;
 static volatile ULONG g_NvxMiniportDispatchBusy;
 static ULONG64 g_NvxScanoutGpuVa;
+static NVX_WIN98_RM_EXPORTS g_RmExports = {0};
+
+typedef struct NVX_WIN98_EVENT {
+    PVOID Owner;
+    ULONG Semaphore;
+    ULONG Type;
+    volatile LONG Signaled;
+    ULONG Signature;
+} NVX_WIN98_EVENT;
+
+typedef struct NVX_WIN98_SPINLOCK {
+    ULONG Signature;
+    volatile ULONG Locked;
+} NVX_WIN98_SPINLOCK;
+
+#define NVX_WIN98_EVENT_SIGNATURE 0x4558564eUL
+#define NVX_WIN98_EVENT_TAG       0x4558564eUL
+#define NVX_WIN98_SPIN_SIGNATURE  0x4c53584eUL
+#define NVX_VMM_BLOCK_SVC_INTS    0x00000001UL
+#define NVX_VMM_BLOCK_ENABLE_INTS  0x00000004UL
+
+extern ULONG __attribute__((stdcall)) _NvxVmmCreateSemaphore(ULONG);
+extern VOID __attribute__((stdcall)) _NvxVmmDestroySemaphore(ULONG);
+extern ULONG __attribute__((stdcall)) _NvxVmmWaitSemaphore(ULONG, ULONG);
+extern ULONG __attribute__((stdcall)) _NvxVmmSignalSemaphore(ULONG);
+extern ULONG __attribute__((stdcall)) _NvxVmmScheduleGlobalEvent(
+    PVOID callback, PVOID referenceData);
+extern ULONG __attribute__((stdcall)) _NvxVmmGetSystemTime(VOID);
 
 typedef struct NVX_VXD_POOL_HEADER {
     uint32_t signature;
     uint32_t pages;
 } NVX_VXD_POOL_HEADER;
 
+typedef struct NVX_WIN98_DPC_SLOT {
+    volatile ULONG Busy;
+    PVOID Owner;
+    PMINIPORT_DPC_ROUTINE Routine;
+    PVOID Context;
+} NVX_WIN98_DPC_SLOT;
+
+#define NVX_WIN98_DPC_SLOT_COUNT 16U
+static NVX_WIN98_DPC_SLOT g_NvxWin98DpcSlots[NVX_WIN98_DPC_SLOT_COUNT];
+extern VOID NvxVmmGlobalDpcCallback(VOID);
+extern VOID NvxVmmDplibTimeoutCallback(VOID);
+
 #define NVX_VXD_POOL_SIGNATURE 0x504e584eU
+#if defined(NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET)
+#define NVX_WIN98_VMM_LOOKUP_TARGET 0xC1900130UL
+static void NvxShimLog(const char *str);
+static void NvxShimLogHex(uint32_t val);
+#endif
+static uint32_t g_NvxVxdPoolCurrentBytes;
+static uint32_t g_NvxVxdPoolPeakBytes;
+static uint32_t g_NvxVxdPoolLargestRequest;
+static uint32_t g_NvxVxdPoolAllocFailures;
+
+#if defined(NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET)
+/* The Win98 VMM list-search capture was looking for C1900130. Record whether
+ * that address belongs to a VideoPort pool allocation, and whether that pool
+ * is later freed. This is deliberately sparse so the serial trace stays
+ * useful during early boot. */
+static void NvxShimTraceVmmTargetPool(const char *event, uint32_t base,
+                                      uint32_t bytes, uint32_t request)
+{
+    uint32_t target = NVX_WIN98_VMM_LOOKUP_TARGET;
+    if (bytes && target >= base && target - base < bytes) {
+        NvxShimLog("NVX [WIN98-POOL-TARGET]: ");
+        NvxShimLog(event);
+        NvxShimLog(" base=");
+        NvxShimLogHex(base);
+        NvxShimLog(" bytes=");
+        NvxShimLogHex(bytes);
+        NvxShimLog(" request=");
+        NvxShimLogHex(request);
+        NvxShimLog(" targetOffset=");
+        NvxShimLogHex(target - base);
+        NvxShimLog("\n");
+    }
+}
+
+static uint32_t g_NvxVmmTargetAllocationBase;
+static uint32_t g_NvxVmmTargetAllocationPages;
+
+/* Called by the common VMM service wrappers, so this also observes direct
+ * _PageAllocate users in OpenRM and the shim, not only VideoPort pool calls. */
+void NvxVmmTracePageAllocation(uint32_t base, uint32_t pages)
+{
+    uint32_t bytes = pages << 12;
+    uint32_t target = NVX_WIN98_VMM_LOOKUP_TARGET;
+    if (base && bytes && target >= base && target - base < bytes) {
+        g_NvxVmmTargetAllocationBase = base;
+        g_NvxVmmTargetAllocationPages = pages;
+        NvxShimLog("NVX [WIN98-VMM-PAGE-TARGET]: ALLOC base=");
+        NvxShimLogHex(base);
+        NvxShimLog(" pages=");
+        NvxShimLogHex(pages);
+        NvxShimLog(" offset=");
+        NvxShimLogHex(target - base);
+        NvxShimLog("\n");
+    }
+}
+
+void NvxVmmTracePageFree(uint32_t base)
+{
+    if (base && base == g_NvxVmmTargetAllocationBase) {
+        NvxShimLog("NVX [WIN98-VMM-PAGE-TARGET]: FREE base=");
+        NvxShimLogHex(base);
+        NvxShimLog(" pages=");
+        NvxShimLogHex(g_NvxVmmTargetAllocationPages);
+        NvxShimLog("\n");
+        g_NvxVmmTargetAllocationBase = 0;
+        g_NvxVmmTargetAllocationPages = 0;
+    }
+}
+#endif
 
 /* I/O Port helpers */
 static inline void outl(uint16_t port, uint32_t val) {
@@ -72,9 +185,173 @@ static void NvxShimLogHex(uint32_t val) {
     NvxShimLog(buf);
 }
 
+static void NvxShimLogPoolStats(void) {
+    NvxShimLog("NVX [WIN98-POOL]: current=");
+    NvxShimLogHex(g_NvxVxdPoolCurrentBytes);
+    NvxShimLog(" peak=");
+    NvxShimLogHex(g_NvxVxdPoolPeakBytes);
+    NvxShimLog(" largest=");
+    NvxShimLogHex(g_NvxVxdPoolLargestRequest);
+    NvxShimLog(" allocFailures=");
+    NvxShimLogHex(g_NvxVxdPoolAllocFailures);
+    NvxShimLog(" bytes at Init_Complete return\n");
+}
+
 /* VideoPort Register Access */
 ULONG VPAPI VideoPortReadRegisterUlong(PULONG Register) {
     return *(volatile ULONG *)Register;
+}
+
+/* VideoPort event compatibility backed by VMM semaphores. Notification
+ * events are re-signaled after a wake; synchronization events consume the
+ * signaled state once. ClearEvent leaves any stale semaphore token to be
+ * consumed and ignored by the next waiter, avoiding an unsafe kernel wait
+ * while draining the VMM semaphore. */
+VP_STATUS NTAPI VideoPortCreateEvent(PVOID HwDeviceExtension, ULONG Type,
+                                     PVOID Context, PVOID *Event)
+{
+    NVX_WIN98_EVENT *event;
+    (void)Context;
+    if (!Event || Type > 1U)
+        return ERROR_INVALID_PARAMETER;
+    *Event = NULL;
+    event = (NVX_WIN98_EVENT *)VideoPortAllocatePool(HwDeviceExtension,
+        VpNonPagedPool, sizeof(*event), NVX_WIN98_EVENT_TAG);
+    if (!event)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    VideoPortZeroMemory(event, sizeof(*event));
+    event->Semaphore = _NvxVmmCreateSemaphore(0);
+    if (!event->Semaphore) {
+        VideoPortFreePool(HwDeviceExtension, event);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    event->Owner = HwDeviceExtension;
+    event->Type = Type;
+    event->Signature = NVX_WIN98_EVENT_SIGNATURE;
+    *Event = event;
+    return NO_ERROR;
+}
+
+VP_STATUS NTAPI VideoPortDeleteEvent(PVOID HwDeviceExtension, PVOID Event)
+{
+    NVX_WIN98_EVENT *event = (NVX_WIN98_EVENT *)Event;
+    if (!event || event->Signature != NVX_WIN98_EVENT_SIGNATURE ||
+        event->Owner != HwDeviceExtension)
+        return ERROR_INVALID_PARAMETER;
+    event->Signature = 0;
+    _NvxVmmDestroySemaphore(event->Semaphore);
+    VideoPortFreePool(HwDeviceExtension, event);
+    return NO_ERROR;
+}
+
+LONG NTAPI VideoPortSetEvent(PVOID HwDeviceExtension, PVOID Event)
+{
+    NVX_WIN98_EVENT *event = (NVX_WIN98_EVENT *)Event;
+    LONG previous;
+    if (!event || event->Signature != NVX_WIN98_EVENT_SIGNATURE ||
+        event->Owner != HwDeviceExtension)
+        return ERROR_INVALID_PARAMETER;
+    previous = __sync_lock_test_and_set(&event->Signaled, 1);
+    if (!previous && !_NvxVmmSignalSemaphore(event->Semaphore))
+        return ERROR_INVALID_PARAMETER;
+    return NO_ERROR;
+}
+
+VOID NTAPI VideoPortClearEvent(PVOID HwDeviceExtension, PVOID Event)
+{
+    NVX_WIN98_EVENT *event = (NVX_WIN98_EVENT *)Event;
+    if (!event || event->Signature != NVX_WIN98_EVENT_SIGNATURE ||
+        event->Owner != HwDeviceExtension)
+        return;
+    __sync_lock_test_and_set(&event->Signaled, 0);
+}
+
+VP_STATUS NTAPI VideoPortWaitForSingleObject(PVOID HwDeviceExtension,
+                                              PVOID Event,
+                                              PLARGE_INTEGER Timeout)
+{
+    NVX_WIN98_EVENT *event = (NVX_WIN98_EVENT *)Event;
+    if (!event || event->Signature != NVX_WIN98_EVENT_SIGNATURE ||
+        event->Owner != HwDeviceExtension || Timeout)
+        return ERROR_INVALID_PARAMETER;
+    for (;;) {
+        if (!_NvxVmmWaitSemaphore(event->Semaphore,
+                NVX_VMM_BLOCK_SVC_INTS | NVX_VMM_BLOCK_ENABLE_INTS))
+            return ERROR_INVALID_PARAMETER;
+        if (!__sync_val_compare_and_swap(&event->Signaled, 0, 0))
+            continue;
+        if (event->Type == 0U) {
+            /* Notification events remain set and wake all waiters. */
+            if (!_NvxVmmSignalSemaphore(event->Semaphore))
+                return ERROR_INVALID_PARAMETER;
+            return NO_ERROR;
+        }
+        if (__sync_lock_test_and_set(&event->Signaled, 0))
+            return NO_ERROR;
+    }
+}
+
+VP_STATUS NTAPI VideoPortCreateSpinLock(PVOID HwDeviceExtension,
+                                        PVOID *SpinLock)
+{
+    NVX_WIN98_SPINLOCK *lock;
+    if (!SpinLock)
+        return ERROR_INVALID_PARAMETER;
+    *SpinLock = NULL;
+    lock = (NVX_WIN98_SPINLOCK *)VideoPortAllocatePool(HwDeviceExtension,
+        VpNonPagedPool, sizeof(*lock), NVX_WIN98_SPIN_SIGNATURE);
+    if (!lock)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    VideoPortZeroMemory(lock, sizeof(*lock));
+    lock->Signature = NVX_WIN98_SPIN_SIGNATURE;
+    *SpinLock = lock;
+    return NO_ERROR;
+}
+
+VP_STATUS NTAPI VideoPortDeleteSpinLock(PVOID HwDeviceExtension,
+                                        PVOID SpinLock)
+{
+    NVX_WIN98_SPINLOCK *lock = (NVX_WIN98_SPINLOCK *)SpinLock;
+    if (!lock || lock->Signature != NVX_WIN98_SPIN_SIGNATURE || lock->Locked)
+        return ERROR_INVALID_PARAMETER;
+    lock->Signature = 0;
+    VideoPortFreePool(HwDeviceExtension, lock);
+    return NO_ERROR;
+}
+
+UCHAR NTAPI VideoPortGetCurrentIrql(VOID)
+{
+    ULONG flags;
+    __asm__ __volatile__("pushfl; popl %0" : "=r"(flags));
+    return (flags & 0x200U) ? 0U : 2U;
+}
+
+VOID NTAPI VideoPortAcquireSpinLock(PVOID HwDeviceExtension, PVOID SpinLock,
+                                    PUCHAR OldIrql)
+{
+    NVX_WIN98_SPINLOCK *lock = (NVX_WIN98_SPINLOCK *)SpinLock;
+    ULONG flags;
+    (void)HwDeviceExtension;
+    if (!lock || lock->Signature != NVX_WIN98_SPIN_SIGNATURE || !OldIrql)
+        return;
+    __asm__ __volatile__("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    *OldIrql = (UCHAR)((flags & 0x200U) ? 0U : 2U);
+    while (__sync_lock_test_and_set(&lock->Locked, 1U)) {
+        while (lock->Locked)
+            __asm__ __volatile__("pause" : : : "memory");
+    }
+}
+
+VOID NTAPI VideoPortReleaseSpinLock(PVOID HwDeviceExtension, PVOID SpinLock,
+                                    UCHAR OldIrql)
+{
+    NVX_WIN98_SPINLOCK *lock = (NVX_WIN98_SPINLOCK *)SpinLock;
+    (void)HwDeviceExtension;
+    if (!lock || lock->Signature != NVX_WIN98_SPIN_SIGNATURE)
+        return;
+    __sync_lock_release(&lock->Locked);
+    if (OldIrql == 0U)
+        __asm__ __volatile__("sti" : : : "memory");
 }
 
 VOID VPAPI VideoPortWriteRegisterUlong(PULONG Register, ULONG Value) {
@@ -186,6 +463,87 @@ VOID VPAPI VideoPortFreeCommonBuffer(PVOID HwDeviceExtension, ULONG Length, PVOI
     if (VirtualAddress) {
         _PageFree(VirtualAddress, 0);
     }
+}
+
+BOOLEAN VPAPI VideoPortQueueDpc(PVOID HwDeviceExtension,
+                                PMINIPORT_DPC_ROUTINE CallbackRoutine,
+                                PVOID Context)
+{
+    static volatile ULONG traceCount;
+    ULONG i;
+    ULONG traceSlot = __sync_fetch_and_add(&traceCount, 1);
+    if (!HwDeviceExtension || !CallbackRoutine)
+        return FALSE;
+    for (i = 0; i < NVX_WIN98_DPC_SLOT_COUNT; ++i) {
+        NVX_WIN98_DPC_SLOT *slot = &g_NvxWin98DpcSlots[i];
+        if (__sync_bool_compare_and_swap(&slot->Busy, 0, 1)) {
+            slot->Owner = HwDeviceExtension;
+            slot->Routine = CallbackRoutine;
+            slot->Context = Context;
+            if (traceSlot < 8) {
+                NvxShimLog("NVX [WIN98-DPC]: queue routine=");
+                NvxShimLogHex((uint32_t)(uintptr_t)CallbackRoutine);
+                NvxShimLog(" context=");
+                NvxShimLogHex((uint32_t)(uintptr_t)Context);
+                NvxShimLog(" owner=");
+                NvxShimLogHex((uint32_t)(uintptr_t)HwDeviceExtension);
+                NvxShimLog("\n");
+            }
+            if (_NvxVmmScheduleGlobalEvent(
+                    (PVOID)NvxVmmGlobalDpcCallback, slot)) {
+                if (traceSlot < 8)
+                    NvxShimLog("NVX [WIN98-DPC]: global event scheduled\n");
+                return TRUE;
+            }
+            slot->Owner = NULL;
+            slot->Routine = NULL;
+            slot->Context = NULL;
+            __sync_lock_release(&slot->Busy);
+            if (traceSlot < 8)
+                NvxShimLog("NVX [WIN98-DPC]: global event scheduling failed\n");
+            return FALSE;
+        }
+    }
+    if (traceSlot < 8)
+        NvxShimLog("NVX [WIN98-DPC]: no free callback slot\n");
+    return FALSE;
+}
+
+VOID __attribute__((stdcall)) NvxVxDRunQueuedDpc(NVX_WIN98_DPC_SLOT *slot)
+{
+    static volatile ULONG traceCount;
+    PMINIPORT_DPC_ROUTINE routine;
+    PVOID owner, context;
+    ULONG traceSlot;
+    if (!slot || !slot->Busy)
+        return;
+    traceSlot = __sync_fetch_and_add(&traceCount, 1);
+    routine = slot->Routine;
+    owner = slot->Owner;
+    context = slot->Context;
+    slot->Routine = NULL;
+    slot->Owner = NULL;
+    slot->Context = NULL;
+    if (traceSlot < 8) {
+        NvxShimLog("NVX [WIN98-DPC]: running routine=");
+        NvxShimLogHex((uint32_t)(uintptr_t)routine);
+        NvxShimLog(" context=");
+        NvxShimLogHex((uint32_t)(uintptr_t)context);
+        NvxShimLog(" owner=");
+        NvxShimLogHex((uint32_t)(uintptr_t)owner);
+        NvxShimLog("\n");
+    }
+    if (routine && owner)
+        routine(owner, context);
+    __sync_lock_release(&slot->Busy);
+    if (traceSlot < 8)
+        NvxShimLog("NVX [WIN98-DPC]: deferred callback returned\n");
+}
+
+VOID __attribute__((stdcall)) NvxVxDRunDplibTimeout(PVOID context)
+{
+    if (g_RmExports.NvxDplibTimeoutCallback)
+        g_RmExports.NvxDplibTimeoutCallback(context);
 }
 
 PVOID VPAPI VideoPortGetDmaAdapter(PVOID HwDeviceExtension, PVP_DEVICE_DESCRIPTION DeviceDescription) {
@@ -355,8 +713,22 @@ VOID VPAPI VideoPortMoveMemory(PVOID Destination, PVOID Source, ULONG Length) {
 }
 
 VOID VideoPortDebugPrint(VIDEO_DEBUG_LEVEL DebugPrintLevel, PCSTR DebugMessage, ...) {
+#if defined(NVX_WIN98_DIAG_SERIAL_RM_DEBUG)
+    static uint32_t emitted;
+    char buffer[512];
+    va_list args;
+    if (!DebugMessage || DebugPrintLevel > Warn || emitted >= 128U)
+        return;
+    va_start(args, DebugMessage);
+    _vsnprintf(buffer, sizeof(buffer), DebugMessage, args);
+    va_end(args);
+    ++emitted;
+    NvxShimLog("NVX [RM-DBG]: ");
+    NvxShimLog(buffer);
+#else
     (void)DebugPrintLevel;
     (void)DebugMessage;
+#endif
 }
 
 /* Win98 / NT Shims */
@@ -459,7 +831,7 @@ PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
 {
     uint32_t pages, physical = 0;
     NVX_VXD_POOL_HEADER *header;
-    (void)HwDeviceExtension; (void)PoolType; (void)Tag;
+    (void)HwDeviceExtension; (void)Tag;
     if (!NumberOfBytes || NumberOfBytes > 0xffffffffU - sizeof(*header))
         return NULL;
     pages = (uint32_t)((NumberOfBytes + sizeof(*header) + 4095U) >> 12);
@@ -473,10 +845,31 @@ PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
     if (!header)
         header = (NVX_VXD_POOL_HEADER *)_PageAllocate(pages, 1, 0, 0, 0,
             0xffffffffU, &physical, 0x00000009U);
-    if (!header)
+    if (!header) {
+        g_NvxVxdPoolAllocFailures++;
+        NvxShimLog("NVX [WIN98-POOL]: allocation failed bytes=");
+        NvxShimLogHex((uint32_t)NumberOfBytes);
+        NvxShimLog(" pages=");
+        NvxShimLogHex(pages);
+        NvxShimLog(" poolType=");
+        NvxShimLogHex((uint32_t)PoolType);
+        NvxShimLog(" failures=");
+        NvxShimLogHex(g_NvxVxdPoolAllocFailures);
+        NvxShimLog("\n");
         return NULL;
+    }
     header->signature = NVX_VXD_POOL_SIGNATURE;
     header->pages = pages;
+#if defined(NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET)
+    NvxShimTraceVmmTargetPool("ALLOC", (uint32_t)(uintptr_t)(header + 1),
+                              pages * 4096U - sizeof(*header),
+                              (uint32_t)NumberOfBytes);
+#endif
+    g_NvxVxdPoolCurrentBytes += pages * 4096U;
+    if (g_NvxVxdPoolCurrentBytes > g_NvxVxdPoolPeakBytes)
+        g_NvxVxdPoolPeakBytes = g_NvxVxdPoolCurrentBytes;
+    if ((uint32_t)NumberOfBytes > g_NvxVxdPoolLargestRequest)
+        g_NvxVxdPoolLargestRequest = (uint32_t)NumberOfBytes;
     return header + 1;
 }
 
@@ -487,13 +880,221 @@ VOID NTAPI VideoPortFreePool(PVOID HwDeviceExtension, PVOID Ptr)
     if (!Ptr) return;
     header = ((NVX_VXD_POOL_HEADER *)Ptr) - 1;
     if (header->signature != NVX_VXD_POOL_SIGNATURE) return;
+#if defined(NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET)
+    NvxShimTraceVmmTargetPool("FREE", (uint32_t)(uintptr_t)Ptr,
+                              header->pages * 4096U - sizeof(*header), 0);
+#endif
     header->signature = 0;
+    if (g_NvxVxdPoolCurrentBytes >= header->pages * 4096U)
+        g_NvxVxdPoolCurrentBytes -= header->pages * 4096U;
+    else
+        g_NvxVxdPoolCurrentBytes = 0;
     _PageFree(header, 0);
 }
 
 HANDLE NTAPI PsGetCurrentProcessId(VOID)
 {
     return (HANDLE)(ULONG_PTR)g_NvxShimCurrentProcessId;
+}
+
+/* NT entry points used by the shared XDDM/OpenRM adapter. On Win9x, mappings
+ * created by VideoPortMapMemory are global VxD linear mappings, so process
+ * handles are represented by the caller tag already supplied to the DIOC. */
+PVOID NTAPI IoGetCurrentProcess(VOID)
+{
+    return (PVOID)(ULONG_PTR)PsGetCurrentProcessId();
+}
+
+LONG_PTR __fastcall ObfReferenceObject(PVOID object)
+{
+    return object ? 1 : 0;
+}
+
+LONG_PTR __fastcall ObfDereferenceObject(PVOID object)
+{
+    return object ? 1 : 0;
+}
+
+VOID NTAPI KeStackAttachProcess(PVOID process, PVOID apcState)
+{
+    (void)process;
+    (void)apcState;
+}
+
+VOID NTAPI KeUnstackDetachProcess(PVOID apcState)
+{
+    (void)apcState;
+}
+
+BOOLEAN NTAPI PsGetVersion(PULONG majorVersion, PULONG minorVersion,
+                           PULONG buildNumber, PVOID servicePackVersion)
+{
+    if (majorVersion) *majorVersion = 4;
+    if (minorVersion) *minorVersion = 10;
+    if (buildNumber) *buildNumber = 2222;
+    if (servicePackVersion) *(PCHAR)servicePackVersion = 0;
+    return TRUE;
+}
+
+CHAR KeNumberProcessors = 1;
+BOOLEAN KdDebuggerEnabled = FALSE;
+PVOID MmHighestUserAddress = (PVOID)(ULONG_PTR)0x7fffffffUL;
+
+VOID NTAPI DbgBreakPoint(VOID)
+{
+    NvxShimLog("NVX [OPENRM]: debug breakpoint requested.\n");
+}
+
+VOID NTAPI KeBugCheckEx(ULONG bugCode, ULONG_PTR p1, ULONG_PTR p2,
+                        ULONG_PTR p3, ULONG_PTR p4)
+{
+    (void)p1; (void)p2; (void)p3; (void)p4;
+    NvxShimLog("NVX [OPENRM]: fatal RM bugcheck 0x");
+    NvxShimLogHex(bugCode);
+    NvxShimLog("; halting VxD.\n");
+    __asm__ __volatile__("cli" : : : "memory");
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+LONGLONG NTAPI VideoPortQueryPerformanceCounter(PVOID HwDeviceExtension,
+                                                 PLONGLONG Frequency)
+{
+    (void)HwDeviceExtension;
+    if (Frequency)
+        *Frequency = 1000;
+    return (LONGLONG)_NvxVmmGetSystemTime();
+}
+
+VOID NTAPI VideoPortQuerySystemTime(PLARGE_INTEGER SystemTime)
+{
+    if (SystemTime)
+        SystemTime->QuadPart = (LONGLONG)_NvxVmmGetSystemTime() * 10000;
+}
+
+typedef VP_STATUS (NTAPI *NVX_VIDEO_PORT_REGISTRY_CALLBACK)(
+    PVOID, PVOID, PWSTR, PVOID, ULONG);
+
+VP_STATUS NTAPI VideoPortGetRegistryParameters(
+    PVOID HwDeviceExtension, PWSTR ValueName, UCHAR IsDriverParameter,
+    NVX_VIDEO_PORT_REGISTRY_CALLBACK Callback, PVOID Context)
+{
+    (void)HwDeviceExtension; (void)ValueName; (void)IsDriverParameter;
+    (void)Callback; (void)Context;
+    return ERROR_FILE_NOT_FOUND;
+}
+
+VP_STATUS NTAPI VideoPortSetRegistryParameters(PVOID HwDeviceExtension,
+                                                PWSTR ValueName,
+                                                PVOID ValueData,
+                                                ULONG ValueLength)
+{
+    (void)HwDeviceExtension; (void)ValueName; (void)ValueData;
+    (void)ValueLength;
+    /* OpenRM's internal defaults are runtime-only on the VxD target. */
+    return NO_ERROR;
+}
+
+static void nvx_fmt_put(char *buffer, size_t size, size_t *length, char ch)
+{
+    if (*length + 1 < size)
+        buffer[*length] = ch;
+    ++*length;
+}
+
+/* Small kernel-safe formatter for RM diagnostics. The OpenRM strings use
+ * integer, pointer, character, and string conversions; no CRT is linked into
+ * a VxD. */
+int __cdecl _vsnprintf(char *buffer, size_t size, const char *format,
+                       va_list args)
+{
+    size_t length = 0;
+    const char *p;
+    if (!buffer || !size || !format)
+        return -1;
+    for (p = format; *p; ++p) {
+        unsigned width = 0, precision = 0;
+        char pad = ' ', spec, lengthKind = 0;
+        if (*p != '%') {
+            nvx_fmt_put(buffer, size, &length, *p);
+            continue;
+        }
+        ++p;
+        if (*p == '%') {
+            nvx_fmt_put(buffer, size, &length, '%');
+            continue;
+        }
+        if (*p == '0') { pad = '0'; ++p; }
+        while (*p >= '0' && *p <= '9')
+            width = width * 10U + (unsigned)(*p++ - '0');
+        if (*p == '.') {
+            ++p;
+            while (*p >= '0' && *p <= '9')
+                precision = precision * 10U + (unsigned)(*p++ - '0');
+            pad = ' ';
+        }
+        if (*p == 'h' || *p == 'l' || *p == 'z' || *p == 'I') {
+            lengthKind = *p++;
+            if (lengthKind == 'l' && *p == 'l') { ++p; lengthKind = 'L'; }
+            else if (lengthKind == 'I' && *p == '6' && p[1] == '4') {
+                p += 2; lengthKind = 'L';
+            }
+        }
+        spec = *p;
+        if (spec == 's') {
+            const char *s = va_arg(args, const char *);
+            size_t n = 0, i;
+            if (!s) s = "(null)";
+            while (s[n] && (!precision || n < precision)) ++n;
+            for (i = n; i < width; ++i)
+                nvx_fmt_put(buffer, size, &length, ' ');
+            for (i = 0; i < n; ++i)
+                nvx_fmt_put(buffer, size, &length, s[i]);
+        } else if (spec == 'c') {
+            nvx_fmt_put(buffer, size, &length, (char)va_arg(args, int));
+        } else if (spec == 'd' || spec == 'i' || spec == 'u' ||
+                   spec == 'x' || spec == 'X' || spec == 'o' ||
+                   spec == 'p') {
+            char digits[32];
+            size_t n = 0, i;
+            NvU64 value;
+            unsigned base = (spec == 'x' || spec == 'X' || spec == 'p') ? 16U :
+                            (spec == 'o' ? 8U : 10U);
+            NvBool negative = NV_FALSE;
+            if (spec == 'p')
+                value = (NvU64)(NvUPtr)va_arg(args, void *);
+            else if (spec == 'd' || spec == 'i') {
+                NvS64 signedValue;
+                if (lengthKind == 'L') signedValue = va_arg(args, long long);
+                else if (lengthKind == 'l' || lengthKind == 'z')
+                    signedValue = va_arg(args, long);
+                else signedValue = va_arg(args, int);
+                negative = signedValue < 0;
+                value = negative ? (NvU64)(-(signedValue + 1)) + 1U :
+                                   (NvU64)signedValue;
+            } else if (lengthKind == 'L') value = va_arg(args, unsigned long long);
+            else if (lengthKind == 'l' || lengthKind == 'z')
+                value = va_arg(args, unsigned long);
+            else value = va_arg(args, unsigned int);
+            do {
+                unsigned d = (unsigned)(value % base);
+                digits[n++] = (char)(d < 10U ? '0' + d :
+                    (spec == 'X' ? 'A' : 'a') + d - 10U);
+                value /= base;
+            } while (value && n < sizeof(digits));
+            if (precision > n)
+                while (n < precision && n < sizeof(digits)) digits[n++] = '0';
+            if (negative) digits[n++] = '-';
+            while (n < width && n < sizeof(digits)) digits[n++] = pad;
+            for (i = 0; i < n; ++i)
+                nvx_fmt_put(buffer, size, &length, digits[n - i - 1]);
+        } else {
+            nvx_fmt_put(buffer, size, &length, '%');
+            if (spec)
+                nvx_fmt_put(buffer, size, &length, spec);
+        }
+    }
+    buffer[length < size ? length : size - 1] = '\0';
+    return length >= size ? -1 : (int)length;
 }
 
 ULONG NTAPI RtlRandomEx(PULONG Seed)
@@ -527,6 +1128,9 @@ VP_STATUS VPAPI VideoPortInt10(PVOID HwDeviceExtension,
 /* GSP Firmware Dynamic Pointers */
 const unsigned char *g_pNvxFirmwareStart = NULL;
 const unsigned char *g_pNvxFirmwareEnd = NULL;
+#if defined(NVX_OPENRM_FULL_RM)
+static volatile ULONG g_NvxOpenRmAttached;
+#endif
 
 extern int __attribute__((stdcall)) _R0_OpenFile(const char *path, uint32_t *phFile);
 extern int __attribute__((stdcall)) _R0_ReadFileAt(uint32_t hFile, uint32_t count, void *buf, uint32_t fileOffset, uint32_t *pBytesRead);
@@ -571,6 +1175,29 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
         return 0;
     }
 
+    /* Keep the firmware image virtual-to-physical mapping observable. The
+       Win98 VMM may scatter the pages even though the staging VA is linear;
+       logging only the base address cannot identify which page backs a
+       suspicious instruction address after the allocation is released. */
+    {
+        static const uint32_t offsets[] = { 0, 0x019CB000 };
+        uint32_t i;
+        for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            uint32_t linear = (uint32_t)(uintptr_t)fwBuf + offsets[i];
+            uint32_t pte = 0;
+            uint32_t copied = _CopyPageTable(linear >> 12, 1, &pte, 0);
+            NvxShimLog("NVX [FIRMWARE-PFN]: offset=");
+            NvxShimLogHex(offsets[i]);
+            NvxShimLog(" linear=");
+            NvxShimLogHex(linear);
+            NvxShimLog(" copied=");
+            NvxShimLogHex(copied);
+            NvxShimLog(" pte=");
+            NvxShimLogHex(pte);
+            NvxShimLog("\n");
+        }
+    }
+
     NvxShimLog("NVX [FIRMWARE]: Staging buffer allocated at 0x");
     NvxShimLogHex((uint32_t)fwBuf);
     NvxShimLog(", reading firmware payload...\n");
@@ -602,7 +1229,14 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
     }
     NvxShimLog("\n");
 
+#if defined(NVX_WIN98_DIAG_SKIP_R0_CLOSEFILE)
+    /* Diagnostic A/B: determine whether closing the firmware's IFSMgr handle
+       triggers the later VMM object-list failure. The guest is rebooted after
+       each run, so the intentionally leaked handle is temporary. */
+    NvxShimLog("NVX [FIRMWARE-DIAG]: leaving IFSMgr handle open for A/B boot.\n");
+#else
     _R0_CloseFile(hFile);
+#endif
 
     if (totalRead < 38000000) {
         NvxShimLog("NVX [FIRMWARE]: Incomplete firmware read!\n");
@@ -648,6 +1282,288 @@ static void NvxEnableWriteCombining(uint32_t base, uint32_t size) {
     }
 }
 
+extern void __stdcall _NvxVmmBeginCriticalSection(void);
+extern void __stdcall _NvxVmmEndCriticalSection(void);
+extern uint32_t __stdcall _NvxVmmSetGlobalTimeout(uint32_t, void *, void *);
+extern void __stdcall _NvxVmmCancelGlobalTimeout(uint32_t);
+extern void __stdcall KeFlushWriteBuffer(void);
+extern void *NvxMdlAllocateRmBacking(uint32_t, uint32_t, uint32_t, uint64_t *);
+extern void *NvxMdlAllocateRmDmaBacking(uint32_t, uint32_t, uint64_t *);
+extern void NvxMdlFreeRmBacking(void *);
+extern void NvxMdlFreeRmDmaBacking(void *);
+extern void *NvxMdlMapRmBacking(void *);
+extern void NvxMdlUnmapRmBacking(void *, void *);
+extern void *NvxMdlMapUser(void *);
+extern void NvxMdlUnmapUser(void *, void *);
+extern void *NvxMdlAllocateGartBacking(uint32_t, uint32_t, uint64_t *);
+extern void NvxMdlFreeGartBacking(void *);
+
+void __stdcall KeFlushWriteBuffer(void) {
+    __asm__ volatile("lock addl $0, (%%esp)" ::: "memory");
+}
+
+NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner) {
+    return g_RmExports.nvx_openrm_attach_gpu ? (NV_STATUS)g_RmExports.nvx_openrm_attach_gpu(owner) : 0;
+}
+
+BOOLEAN NvxNativeSetSecondaryScanout(PVOID HwDeviceExtension) {
+    return g_RmExports.NvxNativeSetSecondaryScanout ? (BOOLEAN)g_RmExports.NvxNativeSetSecondaryScanout(HwDeviceExtension, 0, 0, 0, 0) : FALSE;
+}
+
+static int NvxVxDOpenRmSetPrimaryMode(PVOID HwDeviceExtension, uint32_t width,
+                                      uint32_t height, uint32_t bpp,
+                                      uint32_t *framebufferPhysical) {
+    return g_RmExports.NvxOpenRmSetPrimaryMode ?
+        g_RmExports.NvxOpenRmSetPrimaryMode(HwDeviceExtension, width, height,
+                                            bpp, framebufferPhysical) : 0;
+}
+
+static int NvxVxDOpenRmGetPrimaryScanoutCpuMapping(
+    PVOID HwDeviceExtension, uint32_t *mappingAddress) {
+    return g_RmExports.NvxOpenRmGetPrimaryScanoutCpuMapping ?
+        g_RmExports.NvxOpenRmGetPrimaryScanoutCpuMapping(HwDeviceExtension,
+                                                          mappingAddress) : 0;
+}
+
+VOID __stdcall NvxOpenRmTimeoutCallback(PVOID ctx) {
+    if (g_RmExports.NvxOpenRmTimeoutCallback) {
+        g_RmExports.NvxOpenRmTimeoutCallback(ctx);
+    }
+}
+
+static BOOLEAN NvxLoadRmDll(VOID) {
+    static const char *paths[] = {
+        "C:\\WINDOWS\\SYSTEM\\NVXRM.DLL",
+        "C:\\NVXRM.DLL"
+    };
+    uint32_t hFile = 0;
+    for (int i = 0; i < 2; i++) {
+        if (_R0_OpenFile(paths[i], &hFile) == 0 && hFile != 0) {
+            NvxShimLog("NVX [SHIM]: Opened RM DLL: ");
+            NvxShimLog(paths[i]);
+            NvxShimLog("\n");
+            break;
+        }
+        hFile = 0;
+    }
+    if (!hFile) {
+        NvxShimLog("NVX [SHIM]: Failed to open NVXRM.DLL\n");
+        return FALSE;
+    }
+
+    static uint8_t hdrBuf[4096];
+    uint32_t bytesRead = 0;
+    if (_R0_ReadFileAt(hFile, sizeof(hdrBuf), hdrBuf, 0, &bytesRead) != 0 || bytesRead < 0x100) {
+        NvxShimLog("NVX [SHIM]: Failed to read NVXRM.DLL headers\n");
+        _R0_CloseFile(hFile);
+        return FALSE;
+    }
+    if (hdrBuf[0] != 'M' || hdrBuf[1] != 'Z') {
+        _R0_CloseFile(hFile);
+        return FALSE;
+    }
+    uint32_t e_lfanew = *(uint32_t *)(hdrBuf + 0x3C);
+    if (e_lfanew + 0x100 > bytesRead || *(uint32_t *)(hdrBuf + e_lfanew) != 0x00004550U) {
+        _R0_CloseFile(hFile);
+        return FALSE;
+    }
+    uint16_t numSections = *(uint16_t *)(hdrBuf + e_lfanew + 6);
+    uint16_t optSize = *(uint16_t *)(hdrBuf + e_lfanew + 20);
+    uint32_t optOff = e_lfanew + 24;
+    uint32_t entryRva = *(uint32_t *)(hdrBuf + optOff + 16);
+    uint32_t imageBase = *(uint32_t *)(hdrBuf + optOff + 28);
+    uint32_t sizeOfImage = *(uint32_t *)(hdrBuf + optOff + 56);
+    uint32_t sizeOfHeaders = *(uint32_t *)(hdrBuf + optOff + 60);
+    uint32_t relocRva = *(uint32_t *)(hdrBuf + optOff + 96 + 5 * 8);
+    uint32_t relocSize = *(uint32_t *)(hdrBuf + optOff + 96 + 5 * 8 + 4);
+
+    /* PE images are based on 64KB boundaries. VideoPortAllocatePool returns
+       an 8-byte pool-header offset from the page allocation, so using its
+       return value directly produces a misaligned image base. Over-allocate
+       enough room to align the mapped image while retaining the original
+       pool allocation for its lifetime. */
+    if (sizeOfImage == 0 || sizeOfImage > 0xffffffffU - 0xffffU) {
+        NvxShimLog("NVX [SHIM]: Invalid NVXRM.DLL image size\n");
+        _R0_CloseFile(hFile);
+        return FALSE;
+    }
+    uint8_t *allocation = (uint8_t *)VideoPortAllocatePool(NULL,
+        (VP_POOL_TYPE)0, sizeOfImage + 0xffffU, 0x4D52564EU);
+    if (!allocation) {
+        NvxShimLog("NVX [SHIM]: Failed to allocate NVXRM.DLL image\n");
+        _R0_CloseFile(hFile);
+        return FALSE;
+    }
+    uint8_t *base = (uint8_t *)(((uintptr_t)allocation + 0xffffU) &
+                                ~(uintptr_t)0xffffU);
+    NvxShimLog("NVX [SHIM]: NVXRM image base=");
+    NvxShimLogHex((uint32_t)(uintptr_t)base);
+    NvxShimLog(" allocation=");
+    NvxShimLogHex((uint32_t)(uintptr_t)allocation);
+    NvxShimLog(" bytes=");
+    NvxShimLogHex(sizeOfImage);
+    NvxShimLog(" preferred=");
+    NvxShimLogHex(imageBase);
+    NvxShimLog(" entryRva=");
+    NvxShimLogHex(entryRva);
+    NvxShimLog(" relocRva=");
+    NvxShimLogHex(relocRva);
+    NvxShimLog(" relocBytes=");
+    NvxShimLogHex(relocSize);
+    NvxShimLog("\n");
+    VideoPortZeroMemory(base, sizeOfImage);
+    if (sizeOfHeaders > sizeof(hdrBuf)) sizeOfHeaders = sizeof(hdrBuf);
+    VideoPortMoveMemory(base, hdrBuf, sizeOfHeaders);
+
+    uint32_t secOff = optOff + optSize;
+    for (uint16_t s = 0; s < numSections; s++) {
+        uint8_t *sec = hdrBuf + secOff + s * 40;
+        uint32_t virtualSize = *(uint32_t *)(sec + 8);
+        uint32_t vaddr = *(uint32_t *)(sec + 12);
+        uint32_t rawSize = *(uint32_t *)(sec + 16);
+        uint32_t rawPtr = *(uint32_t *)(sec + 20);
+        uint32_t characteristics = *(uint32_t *)(sec + 36);
+        NvxShimLog("NVX [SHIM]: NVXRM section ");
+        for (uint32_t n = 0; n < 8 && sec[n]; n++) {
+            char c[2] = {(char)sec[n], 0};
+            NvxShimLog(c);
+        }
+        NvxShimLog(" RVA=");
+        NvxShimLogHex(vaddr);
+        NvxShimLog(" virtual=");
+        NvxShimLogHex(virtualSize);
+        NvxShimLog(" raw=");
+        NvxShimLogHex(rawSize);
+        NvxShimLog(" flags=");
+        NvxShimLogHex(characteristics);
+        NvxShimLog("\n");
+        if (rawSize > 0 && rawPtr > 0 && vaddr + rawSize <= sizeOfImage) {
+            uint32_t off = 0;
+            while (off < rawSize) {
+                uint32_t chunk = rawSize - off;
+                if (chunk > 65536) chunk = 65536;
+                uint32_t r = 0;
+                if (_R0_ReadFileAt(hFile, chunk, base + vaddr + off, rawPtr + off, &r) != 0 || r == 0) {
+                    break;
+                }
+                off += r;
+            }
+        }
+    }
+#if defined(NVX_WIN98_DIAG_SKIP_R0_DLL_CLOSEFILE)
+    NvxShimLog("NVX [DLL-DIAG]: leaving NVXRM.DLL IFSMgr handle open for A/B boot.\n");
+#else
+    _R0_CloseFile(hFile);
+#endif
+
+    uint32_t delta = (uint32_t)base - imageBase;
+    if (delta != 0 && relocRva != 0 && relocSize != 0) {
+        uint32_t pos = 0;
+        while (pos + 8 <= relocSize) {
+            uint32_t blkVa = *(uint32_t *)(base + relocRva + pos);
+            uint32_t blkSz = *(uint32_t *)(base + relocRva + pos + 4);
+            if (blkSz < 8) break;
+            uint32_t cnt = (blkSz - 8) / 2;
+            uint16_t *entries = (uint16_t *)(base + relocRva + pos + 8);
+            for (uint32_t j = 0; j < cnt; j++) {
+                uint16_t e = entries[j];
+                if ((e >> 12) == 3) {
+                    uint32_t *patch = (uint32_t *)(base + blkVa + (e & 0xFFF));
+                    *patch += delta;
+                }
+            }
+            pos += blkSz;
+        }
+    }
+
+    static NVX_WIN98_IMPORT_TABLE imp;
+    imp.Size = sizeof(imp);
+    imp.LogStr = (void (*)(const char *))NvxShimLog;
+    imp.LogHex = (void (*)(uint32_t))NvxShimLogHex;
+    imp.DbgBreakPoint = (void (__stdcall *)(void))DbgBreakPoint;
+    imp.IoGetCurrentProcess = (void *(__stdcall *)(void))IoGetCurrentProcess;
+    imp.KeBugCheckEx = (void (__stdcall *)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))KeBugCheckEx;
+    imp.KeGetCurrentIrql = (uint8_t (__stdcall *)(void))KeGetCurrentIrql;
+    imp.KeStackAttachProcess = (void (__stdcall *)(void *, void *))KeStackAttachProcess;
+    imp.KeUnstackDetachProcess = (void (__stdcall *)(void *))KeUnstackDetachProcess;
+    imp.ObfDereferenceObject = (void (__fastcall *)(void *))ObfDereferenceObject;
+    imp.ObfReferenceObject = (void (__fastcall *)(void *))ObfReferenceObject;
+    imp.PsGetCurrentProcessId = (void *(__stdcall *)(void))PsGetCurrentProcessId;
+    imp.PsGetVersion = (uint32_t (__stdcall *)(void *, void *, void *, void *))PsGetVersion;
+    imp.NvxVmmBeginCriticalSection = _NvxVmmBeginCriticalSection;
+    imp.NvxVmmEndCriticalSection = _NvxVmmEndCriticalSection;
+    imp.NvxVmmSetGlobalTimeout = _NvxVmmSetGlobalTimeout;
+    imp.NvxVmmCancelGlobalTimeout = _NvxVmmCancelGlobalTimeout;
+    imp.NvxVmmDplibTimeoutCallback = (PVOID)NvxVmmDplibTimeoutCallback;
+    imp.VideoPortAcquireSpinLock = (void (__stdcall *)(void *, void *, void *))VideoPortAcquireSpinLock;
+    imp.VideoPortAllocatePool = (void *(__stdcall *)(void *, uint32_t, uint32_t, uint32_t))VideoPortAllocatePool;
+    imp.VideoPortClearEvent = (void (__stdcall *)(void *, void *))VideoPortClearEvent;
+    imp.VideoPortCreateEvent = (uint32_t (__stdcall *)(void *, uint32_t, void *, void **))VideoPortCreateEvent;
+    imp.VideoPortCreateSpinLock = (uint32_t (__stdcall *)(void *, void **))VideoPortCreateSpinLock;
+    imp.VideoPortDebugPrint = (void (*)(uint32_t, const char *, ...))VideoPortDebugPrint;
+    imp.VideoPortDeleteEvent = (uint32_t (__stdcall *)(void *, void *))VideoPortDeleteEvent;
+    imp.VideoPortDeleteSpinLock = (uint32_t (__stdcall *)(void *, void *))VideoPortDeleteSpinLock;
+    imp.VideoPortFreePool = (void (__stdcall *)(void *, void *))VideoPortFreePool;
+    imp.VideoPortGetCurrentIrql = (uint8_t (__stdcall *)(void))VideoPortGetCurrentIrql;
+    imp.VideoPortGetDmaAdapter = (void *(__stdcall *)(void *, void *))VideoPortGetDmaAdapter;
+    imp.VideoPortGetRegistryParameters = (uint32_t (__stdcall *)(void *, void *, uint8_t, void *, void *))VideoPortGetRegistryParameters;
+    imp.VideoPortInitialize = (uint32_t (__stdcall *)(void *, void *, void *, void *))VideoPortInitialize;
+    imp.VideoPortMapMemory = (void *(__stdcall *)(void *, uint64_t, uint32_t *, uint8_t *, void *))VideoPortMapMemory;
+    imp.VideoPortMoveMemory = (void (__stdcall *)(void *, void *, uint32_t))VideoPortMoveMemory;
+    imp.VideoPortPutDmaAdapter = (void (__stdcall *)(void *, void *))VideoPortPutDmaAdapter;
+    imp.VideoPortQueryPerformanceCounter = (void (__stdcall *)(void *, void *))VideoPortQueryPerformanceCounter;
+    imp.VideoPortQuerySystemTime = (void (__stdcall *)(void *))VideoPortQuerySystemTime;
+    imp.VideoPortReadRegisterUchar = (uint8_t (__stdcall *)(void *))VideoPortReadRegisterUchar;
+    imp.VideoPortReadRegisterUlong = (uint32_t (__stdcall *)(void *))VideoPortReadRegisterUlong;
+    imp.VideoPortReleaseSpinLock = (void (__stdcall *)(void *, void *, uint8_t))VideoPortReleaseSpinLock;
+    imp.VideoPortSetEvent = (uint32_t (__stdcall *)(void *, void *))VideoPortSetEvent;
+    imp.VideoPortSetRegistryParameters = (uint32_t (__stdcall *)(void *, void *, void *, uint32_t))VideoPortSetRegistryParameters;
+    imp.VideoPortStallExecution = (void (__stdcall *)(uint32_t))VideoPortStallExecution;
+    imp.VideoPortUnmapMemory = (uint32_t (__stdcall *)(void *, void *, void *))VideoPortUnmapMemory;
+    imp.VideoPortWaitForSingleObject = (uint32_t (__stdcall *)(void *, void *, void *))VideoPortWaitForSingleObject;
+    imp.VideoPortWriteRegisterUchar = (void (__stdcall *)(void *, uint8_t))VideoPortWriteRegisterUchar;
+    imp.VideoPortWriteRegisterUlong = (void (__stdcall *)(void *, uint32_t))VideoPortWriteRegisterUlong;
+    imp.VideoPortZeroMemory = (void (__stdcall *)(void *, uint32_t))VideoPortZeroMemory;
+    imp.VideoPortAllocateCommonBuffer = (void *(__stdcall *)(void *, void *, uint32_t, void *, uint8_t, void *))VideoPortAllocateCommonBuffer;
+    imp.VideoPortFreeCommonBuffer = (void (__stdcall *)(void *, void *, uint32_t, void *, void *, uint8_t))VideoPortFreeCommonBuffer;
+    imp.VideoPortQueueDpc = (uint8_t (__stdcall *)(void *, void *, void *))VideoPortQueueDpc;
+    imp.VideoPortGetAccessRanges = (uint32_t (__stdcall *)(void *, uint32_t, void *, uint32_t, void *, void *, void *, void *))VideoPortGetAccessRanges;
+    imp.VideoPortGetBusData = (uint32_t (__stdcall *)(void *, uint32_t, uint32_t, void *, uint32_t, uint32_t))VideoPortGetBusData;
+    imp.VideoPortSetBusData = (uint32_t (__stdcall *)(void *, uint32_t, uint32_t, void *, uint32_t, uint32_t))VideoPortSetBusData;
+    imp.VideoPortCreateSecondaryDisplay = (uint32_t (__stdcall *)(void *, void **, uint32_t))VideoPortCreateSecondaryDisplay;
+    imp.VideoPortEnumerateChildren = (uint32_t (__stdcall *)(void *, void *))VideoPortEnumerateChildren;
+    imp.VideoPortGetDeviceBase = (void *(__stdcall *)(void *, uint64_t, uint32_t, uint8_t))VideoPortGetDeviceBase;
+    imp.RtlRandomEx = (uint32_t (__stdcall *)(uint32_t *))RtlRandomEx;
+    imp.KeFlushWriteBuffer = (void (__stdcall *)(void))KeFlushWriteBuffer;
+    imp.g_pNvxFirmwareStart = g_pNvxFirmwareStart;
+    imp.g_pNvxFirmwareEnd = g_pNvxFirmwareEnd;
+    imp.NvxMdlAllocateRmBacking = (void *(*)(uint32_t, uint32_t, uint32_t, uint64_t *))NvxMdlAllocateRmBacking;
+    imp.NvxMdlAllocateRmDmaBacking = (void *(*)(uint32_t, uint32_t, uint64_t *))NvxMdlAllocateRmDmaBacking;
+    imp.NvxMdlFreeRmBacking = NvxMdlFreeRmBacking;
+    imp.NvxMdlFreeRmDmaBacking = NvxMdlFreeRmDmaBacking;
+    imp.NvxMdlMapRmBacking = NvxMdlMapRmBacking;
+    imp.NvxMdlUnmapRmBacking = NvxMdlUnmapRmBacking;
+    imp.NvxMdlMapUser = NvxMdlMapUser;
+    imp.NvxMdlUnmapUser = NvxMdlUnmapUser;
+    imp.NvxMdlAllocateGartBacking = (void *(*)(uint32_t, uint32_t, uint64_t *))NvxMdlAllocateGartBacking;
+    imp.NvxMdlFreeGartBacking = NvxMdlFreeGartBacking;
+
+    g_RmExports.Size = sizeof(g_RmExports);
+    PFN_NVX_RM_DLL_ENTRY entry = (PFN_NVX_RM_DLL_ENTRY)(base + entryRva);
+    if (entry(&imp, &g_RmExports) != 0 || !g_RmExports.DriverEntry) {
+        NvxShimLog("NVX [SHIM]: NVXRM.DLL entry failed\n");
+        return FALSE;
+    }
+    NvxShimLog("NVX [SHIM]: NVXRM.DLL loaded successfully\n");
+    return TRUE;
+}
+
+VOID NvxVxDLogControlMsg(uint32_t msg) {
+    NvxShimLog("NVX [VMM-CTRL]: msg=0x");
+    NvxShimLogHex(msg);
+    NvxShimLog("\n");
+}
+
 VOID NvxVxDDeviceInit(VOID) {
     NvxShimLog("\n========================================\n");
     NvxShimLog(" NVX Miniport Driver (Win98 Ring 0 GSP)\n");
@@ -671,15 +1587,7 @@ VOID NvxVxDDeviceInit(VOID) {
         return;
     }
 #endif
-    NvxShimLog("NVX [SHIM]: Calling DriverEntry...\n");
-    ULONG st = DriverEntry(NULL, NULL);
-    NvxShimLog("NVX [SHIM]: DriverEntry returned: 0x");
-    NvxShimLogHex(st);
-    NvxShimLog("\n");
-    /* MTRR manipulation via rdmsr/wrmsr deferred to avoid hypervisor #GP faults */
-    /* if (g_PrimaryDevExt.PhysicalBar1.LowPart) {
-        NvxEnableWriteCombining(g_PrimaryDevExt.PhysicalBar1.LowPart, 0x10000000);
-    } */
+    NvxShimLog("NVX [SHIM]: Device_Init complete (deferring NVXRM.DLL load to Init_Complete)\n");
 }
 
 VOID NvxBootstrapGsp(VOID) {
@@ -736,7 +1644,62 @@ VOID NvxBootstrapGsp(VOID) {
 
 VOID NvxVxDInitComplete(VOID) {
     NvxShimLog("NVX: Init_Complete message received!\n");
+    /* NVXRM.DLL snapshots the firmware pointers from the import table in its
+       entry point, so load the GSP image before loading the DLL. */
+    NvxShimLog("NVX [OPENRM]: Loading firmware before NVXRM.DLL.\n");
+    if (!NvxLoadFirmwareIntoMemory()) {
+        NvxShimLog("NVX [OPENRM]: Firmware load failed; adapter remains detached.\n");
+        return;
+    }
+    NvxShimLog("NVX [SHIM]: Loading NVXRM.DLL...\n");
+    if (!NvxLoadRmDll()) {
+        NvxShimLog("NVX [SHIM]: Failed to load NVXRM.DLL\n");
+        return;
+    }
+    NvxShimLog("NVX [SHIM]: Calling DriverEntry...\n");
+    ULONG st = g_RmExports.DriverEntry(NULL, NULL);
+    NvxShimLog("NVX [SHIM]: DriverEntry returned: 0x");
+    NvxShimLogHex(st);
+    NvxShimLog("\n");
+#if defined(NVX_OPENRM_FULL_RM)
+    {
+        NV_STATUS status = nvx_openrm_attach_gpu(&g_PrimaryDevExt);
+        NvxShimLog("NVX [OPENRM]: upstream adapter attach status=0x");
+        NvxShimLogHex((uint32_t)status);
+        NvxShimLog("\n");
+        if (status == NV_OK) {
+            g_NvxOpenRmAttached = 1;
+            NvxShimLog("NVX [OPENRM]: upstream RM initialized.\n");
+            if (g_pNvxFirmwareStart) {
+#if defined(NVX_WIN98_DIAG_KEEP_FW_STAGING)
+                NvxShimLog("NVX [FIRMWARE-DIAG]: retaining staging buffer for A/B boot.\n");
+#else
+                NvxShimLog("NVX [FIRMWARE]: freeing staging buffer after RM attach.\n");
+                _PageFree((void *)g_pNvxFirmwareStart, 0);
+                g_pNvxFirmwareStart = NULL;
+                g_pNvxFirmwareEnd = NULL;
+#endif
+            }
+            if (!g_RmExports.NvxOpenRmPostAttach ||
+                !g_RmExports.NvxOpenRmPostAttach(&g_PrimaryDevExt)) {
+                NvxShimLog("NVX [OPENRM]: post-attach display discovery/mode setup failed.\n");
+            }
+        } else if (g_pNvxFirmwareStart) {
+#if defined(NVX_WIN98_DIAG_KEEP_FW_STAGING)
+            NvxShimLog("NVX [FIRMWARE-DIAG]: retaining staging buffer after failed attach.\n");
+#else
+            NvxShimLog("NVX [FIRMWARE]: freeing staging buffer after failed RM attach.\n");
+            _PageFree((void *)g_pNvxFirmwareStart, 0);
+            g_pNvxFirmwareStart = NULL;
+            g_pNvxFirmwareEnd = NULL;
+#endif
+        }
+    }
+#else
     NvxBootstrapGsp();
+#endif
+    NvxShimLogPoolStats();
+    NvxShimLog("NVX [SHIM]: Init_Complete returning to VMM.\n");
 }
 
 /* VxD DeviceIOControl Entry Point (called from vxd_entry.asm) */
@@ -809,6 +1772,12 @@ int NvxShimDispatchMiniportIoctl(uint32_t ioctlCode,
 static int NvxVxDValidate3dDio(uint32_t code, uint32_t inBytes,
                                uint32_t outBytes) {
     switch (code) {
+    case IOCTL_NVX_OPENRM_RMAPI:
+        /* Unlike XP's METHOD_BUFFERED path, DIOC does not marshal a system
+         * buffer. Bound the fixed envelope here; the RMAPI bridge validates
+         * its operation-specific payload in nvx_openrm_rmapi.c. */
+        return inBytes == sizeof(NVX_OPENRM_RMAPI_REQUEST) &&
+               outBytes >= sizeof(NVX_OPENRM_RMAPI_REQUEST);
     case IOCTL_NVX_3D_QUERY_CAPS:
         return inBytes == 0 && outBytes >= sizeof(NVX_3D_QUERY_CAPS);
     case IOCTL_NVX_3D_ALLOC_BUFFER:
@@ -837,6 +1806,9 @@ static int NvxVxDValidate3dDio(uint32_t code, uint32_t inBytes,
     case IOCTL_NVX_3D_DOWNLOAD_BUFFER:
         return inBytes == sizeof(NVX_3D_DOWNLOAD_BUFFER) &&
                outBytes > 0 && outBytes <= NVX_3D_MAX_DOWNLOAD_BYTES;
+    case IOCTL_NVX_SCANOUT_READBACK:
+        return inBytes == sizeof(NVX_SCANOUT_READBACK) &&
+               outBytes >= sizeof(NVX_SCANOUT_READBACK);
     case IOCTL_NVX_3D_VALIDATE_BATCH:
         return inBytes >= sizeof(NVX_3D_BATCH_HEADER) &&
                inBytes <= NVX_3D_MAX_BATCH_BYTES && outBytes == 0;
@@ -973,6 +1945,70 @@ static int NvxVxDSubmitCopyRect(uint32_t sx, uint32_t sy,
                                         NULL);
 }
 
+/* Verify a GDI-written pixel against the active scanout allocation. This is
+ * deliberately a one-pixel readback: it checks the actual surface after the
+ * CPU or GPU fill without turning ordinary GDI drawing into a bulk readback. */
+static int NvxVxDReadbackScanoutPixel(uint32_t x, uint32_t y,
+                                      uint32_t color) {
+    NVX_SCANOUT_READBACK request;
+    NVX_SCANOUT_READBACK result;
+    PVIDEO_MODE_INFORMATION mode;
+    uint8_t pixel[4];
+    uint32_t hash = 2166136261UL;
+    uint32_t bytesReturned = 0;
+    int dispatchStatus;
+    static uint32_t readbackLogCount;
+    unsigned i;
+
+    if (!g_pPrimaryDevExt ||
+        g_PrimaryDevExt.CurrentModeIndex >= g_PrimaryDevExt.NumModes ||
+        x > 0xffffU || y > 0xffffU)
+        return -1;
+    mode = &g_PrimaryDevExt.Modes[g_PrimaryDevExt.CurrentModeIndex];
+    if (mode->BitsPerPlane * mode->NumberOfPlanes != 32U ||
+        x >= mode->VisScreenWidth || y >= mode->VisScreenHeight ||
+        mode->ScreenStride < mode->VisScreenWidth * 4U)
+        return -1;
+
+    pixel[0] = (uint8_t)color;
+    pixel[1] = (uint8_t)(color >> 8);
+    pixel[2] = (uint8_t)(color >> 16);
+    pixel[3] = (uint8_t)(color >> 24);
+    for (i = 0; i < sizeof(pixel); ++i) {
+        hash ^= pixel[i];
+        hash *= 16777619UL;
+    }
+    request.Offset = (uint64_t)y * mode->ScreenStride + (uint64_t)x * 4ULL;
+    request.Bytes = sizeof(pixel);
+    request.ExpectedHash = hash;
+    request.ActualHash = 0;
+    request.Reserved = 0;
+    dispatchStatus = NvxShimDispatchMiniportIoctl(
+        IOCTL_NVX_SCANOUT_READBACK, &request, sizeof(request),
+        &result, sizeof(result), &bytesReturned);
+    if (readbackLogCount < 16) {
+        ++readbackLogCount;
+        NvxShimLog("NVX [GDI-SCANOUT-READBACK]: x=");
+        NvxShimLogHex(x);
+        NvxShimLog(" y=");
+        NvxShimLogHex(y);
+        NvxShimLog(" expected=");
+        NvxShimLogHex(hash);
+        NvxShimLog(" status=");
+        NvxShimLogHex((uint32_t)dispatchStatus);
+        NvxShimLog(" bytes=");
+        NvxShimLogHex(bytesReturned);
+        if (!dispatchStatus && bytesReturned == sizeof(result)) {
+            NvxShimLog(" actual=");
+            NvxShimLogHex(result.ActualHash);
+        }
+        NvxShimLog("\n");
+    }
+    if (dispatchStatus || bytesReturned != sizeof(result))
+        return -1;
+    return result.ActualHash == hash ? 0 : -1;
+}
+
 /* Primary mode changes arrive from WINVBE's protected-mode VxD API. Keep
  * mode discovery/validation in the shared miniport state, and submit the
  * same native EVO scanout transaction used by the XP path. */
@@ -990,8 +2026,13 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
         NvxShimLog("NVX [MODE]: native modeset rejected: invalid request\n");
         return -1;
     }
-    if (!dev->GspInitialized || dev->NativeDisplayFaulted || !dev->MonitorCount) {
-        NvxShimLog("NVX [MODE]: native modeset rejected: GSP/display state unavailable\n");
+#if defined(NVX_OPENRM_FULL_RM)
+    if ((!g_NvxOpenRmAttached && !dev->GspInitialized) ||
+#else
+    if (!dev->GspInitialized ||
+#endif
+        dev->NativeDisplayFaulted || !dev->MonitorCount) {
+        NvxShimLog("NVX [MODE]: native modeset rejected: OpenRM/GSP display state unavailable\n");
         return -1;
     }
     if (dev->MonitorTiming[0].hActive != width ||
@@ -1022,6 +2063,25 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
     oldFreq = dev->ActiveFreq;
     oldMapping = dev->FramebufferVirtual;
 
+#if defined(NVX_OPENRM_FULL_RM)
+    if (g_NvxOpenRmAttached) {
+        uint32_t framebufferPhysical = 0;
+        uint32_t scanoutCpuMapping = 0;
+        if (!NvxVxDOpenRmSetPrimaryMode(dev, width, height, bpp,
+                                       &framebufferPhysical) ||
+            !framebufferPhysical ||
+            !NvxVxDOpenRmGetPrimaryScanoutCpuMapping(dev,
+                                                       &scanoutCpuMapping) ||
+            !scanoutCpuMapping) {
+            NvxShimLog("NVX [MODE]: OpenRM primary scanout commit failed\n");
+            return -1;
+        }
+        dev->ModeFramebuffer[index].LowPart = framebufferPhysical;
+        dev->ModeFramebuffer[index].HighPart = 0;
+        dev->FramebufferVirtual = (PVOID)(uintptr_t)scanoutCpuMapping;
+        NvxShimLog("NVX [MODE]: GDI uses the OpenRM scanout CPU mapping\n");
+    } else
+#endif
     if (!dev->FramebufferVirtual && dev->PhysicalBar1.LowPart) {
         /* QHD 32bpp is 14.1 MiB; leave margin for the mapped LFB window. */
         dev->FramebufferVirtual = _MapPhysToLinear(
@@ -1038,7 +2098,11 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
     dev->ActiveBpp = bpp;
     dev->ActiveFreq = dev->Modes[index].Frequency;
 
+#if defined(NVX_OPENRM_FULL_RM)
+    if (!g_NvxOpenRmAttached && !NvxNativeSetSecondaryScanout(dev)) {
+#else
     if (!NvxNativeSetSecondaryScanout(dev)) {
+#endif
         dev->CurrentModeIndex = oldIndex;
         dev->ActiveWidth = oldWidth;
         dev->ActiveHeight = oldHeight;
@@ -1066,13 +2130,21 @@ void NvxVxDPMDispatch(uint32_t vmHandle, NVX_CLIENT_REGS32 *clientRegs) {
             clientRegs->esi, clientRegs->edi, clientRegs->eax) == 0 ? 0U : 1U;
         clientRegs->eax = result;
     } else if (clientRegs && clientRegs->ebx == 2U) {
+        NvxShimLog("NVX [PM]: SetPrimaryNativeMode\n");
         result = NvxVxDSetPrimaryNativeMode(clientRegs->ecx,
                                             clientRegs->edx,
                                             clientRegs->esi) == 0 ? 0U : 1U;
         clientRegs->eax = result;
     } else if (clientRegs && clientRegs->ebx == 3U) {
+        NvxShimLog("NVX [PM]: QueryNativeMode\n");
         PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
-        if (g_pPrimaryDevExt && dev->GspInitialized && dev->MonitorCount &&
+#if defined(NVX_OPENRM_FULL_RM)
+        if (g_pPrimaryDevExt &&
+            (g_NvxOpenRmAttached || dev->GspInitialized) && dev->MonitorCount &&
+#else
+        if (g_pPrimaryDevExt &&
+            dev->GspInitialized && dev->MonitorCount &&
+#endif
             dev->MonitorTiming[0].hActive >= 640 &&
             dev->MonitorTiming[0].vActive >= 480 &&
             dev->MonitorTiming[0].hActive <= 4096 &&
@@ -1088,6 +2160,22 @@ void NvxVxDPMDispatch(uint32_t vmHandle, NVX_CLIENT_REGS32 *clientRegs) {
             clientRegs->edx & 0xffffU, clientRegs->edx >> 16,
             clientRegs->esi & 0xffffU, clientRegs->esi >> 16) == 0 ? 0U : 1U;
         clientRegs->eax = result;
+    } else if (clientRegs && clientRegs->ebx == 5U) {
+        result = NvxVxDReadbackScanoutPixel(clientRegs->ecx,
+                                            clientRegs->edx,
+                                            clientRegs->eax) == 0 ? 0U : 1U;
+        clientRegs->eax = result;
+    } else if (clientRegs && clientRegs->ebx == 6U) {
+        PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
+        if (g_pPrimaryDevExt && dev->CurrentModeIndex < dev->NumModes &&
+            dev->ModeFramebuffer[dev->CurrentModeIndex].QuadPart <= 0xffffffffULL)
+            clientRegs->eax = (uint32_t)dev->ModeFramebuffer[dev->CurrentModeIndex].QuadPart;
+        else
+            clientRegs->eax = 0;
+    } else if (clientRegs && clientRegs->ebx == 7U) {
+        PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
+        clientRegs->eax = g_pPrimaryDevExt && dev->FramebufferVirtual ?
+            (uint32_t)(uintptr_t)dev->FramebufferVirtual : 0;
     } else if (clientRegs) {
         clientRegs->eax = result;
     }
@@ -1154,8 +2242,20 @@ int NvxVxDDeviceIoControl(DIOCParams *params) {
 
         case IOCTL_NVX_GPU_COPY:
         case IOCTL_NVX_INIT_GSP:
+#if defined(NVX_OPENRM_FULL_RM)
+            if (g_NvxOpenRmAttached)
+                return 0;
+            NvxShimLog("NVX [OPENRM]: init request received; retrying adapter attach.\n");
+            if (!NvxLoadFirmwareIntoMemory())
+                return -1;
+            if (nvx_openrm_attach_gpu(&g_PrimaryDevExt) != NV_OK)
+                return -1;
+            g_NvxOpenRmAttached = 1;
+            return 0;
+#else
             NvxBootstrapGsp();
             return 0;
+#endif
 
         case IOCTL_NVX_TRAIN_DP:
 #if NVX_WIN98_SINGLE_MONITOR

@@ -1,5 +1,25 @@
 # NVX experimental display driver for Windows 98 SE — 4.0.0.45
 
+## OpenRM port status
+
+The default Win98 VxD build now links the pinned upstream OpenRM 535 x86
+manifest and uses the existing NT-to-9x compatibility shims to provide VMM/VxD
+services. At `Init_Complete`, it loads the packaged GA10x firmware and attempts
+to attach the shared OpenRM lifecycle. XP remains the behavior and lifecycle
+reference. `WIN98_OPENRM=0` retains the legacy custom-GSP build for comparison;
+it is not the default target.
+
+The OpenRM VxD has built and booted. The current guest's `BOOTLOG.TXT` confirms
+that `nvx.vxd` loaded and completed `SYSCRITINIT`, `DEVICEINIT`, and
+`INITCOMPLETE`, but those records do not prove firmware loading or successful
+OpenRM attach. The latest graphics run reported Mesa `softpipe` and no GPU
+batches. Source analysis found that Mesa's winsys chose the legacy client when
+OpenRM also advertised allocation/upload capabilities; that selection is
+fixed in the current source and awaits a guest retest. OpenRM GPU submission,
+accelerated rendering, and NVKMS display ownership remain unconfirmed. Keep
+the Win98 3D path experimental until the guest shows a hardware renderer and
+completed GPU submissions with visible output.
+
 This is an experimental pre-release. The 3D pipeline is work in progress and slow; 3DMark03 is not reliable.
 
 ## Current target and status
@@ -17,15 +37,25 @@ The reproducible build target is **one primary monitor**. Run
 `./tools/extract_nvidia535_firmware.sh` and `./src_win98/build.sh` from the
 repository root; it builds `nvx.drv` and `nvx.vxd`, generates a primary-only
 `nvx.inf`, and stages `GSPGA10X.BIN` and `GSPTU10X.BIN` in `dist_win98/`.
-The Turing payload is packaged for future OpenRM integration; the current
-Win98 GSP bootstrap remains hardware-limited and experimental. Set `WIN98_SINGLE_MONITOR=0` only
-to build the older secondary display path as well.
+The default VxD uses OpenRM 535; the Turing payload remains packaged for
+future support. Set `WIN98_OPENRM=0` only to build the legacy comparison path.
+Set `WIN98_SINGLE_MONITOR=0` only to build the older secondary display path.
 
-The package has booted on the RTX 3070 under Win98 SE through GSP initialization, display-driver startup, and `Control 39`. The DIB access callbacks use Open Watcom `__loadds` to load the driver's data segment. Win98 GDI solid fills reach the GPU through the display driver's BitBlt callback, VxD PM service, and shared miniport. Mesa/Nouveau OpenGL cube/gears and a bounded Gallium Nine triangle have rendered in earlier runs. The current 3DMark03 route initializes Nine and submits NVC0 draws, but the visible scene is corrupted/black; it is not a passing application test.
+The OpenRM package has booted on the RTX 3070 under Win98 SE. The DIB access
+callbacks use Open Watcom `__loadds` to load the driver's data segment. The
+latest run passed GDI and bounded Nine API smoke checks, but its OpenGL
+renderer was `softpipe`; those results do not establish OpenRM acceleration.
+Prior custom-GSP OpenGL/Nine results are historical and are not evidence for
+the OpenRM build.
 
 Primary QHD now uses a native modeset instead of changing only the VBE pitch. On first load, WINVBE asks the VxD for the GSP-decoded primary EDID timing, advertises 2560×1440 only when that timing is present, and submits the selected mode through the shared miniport/EVO scanout path. The 2026-11-25 RTX 3070 boot log confirms `WINVBE loaded: 2560x1440x32`, native scanout activation, both active heads, and a matching 10,240-byte GDI pitch. GDI/OpenGL/legacy DDraw/Nine test stages pass at this mode. The physical monitor image still needs visual confirmation; the earlier pitch-only synthetic mode caused stripes and is no longer used.
 
-The VxD DIOC handler forwards the shared `IOCTL_NVX_*` ABI through `NvxShimDispatchMiniportIoctl()` to the same `HwStartIO` handler used by XP. The Win98 PM service calls that VxD handler, while the shared miniport validates requests and uses `NvxGspSubmitFill/Copy/Upload`; the Win98 layer does not build GPU packets. A private development VxD ID (`0x7d00`) currently connects the 16-bit driver to the PM service. Replace it with an assigned, collision-free ID before distributing a package.
+The VxD DIOC handler forwards the shared `IOCTL_NVX_*` ABI through
+`NvxShimDispatchMiniportIoctl()` to the same `HwStartIO` handler used by XP.
+The Win98 layer does not build GPU packets. OpenRM-backed request handling and
+firmware attach still need guest-side validation. A private development VxD ID
+(`0x7d00`) connects the 16-bit driver to the PM service; replace it with an
+assigned, collision-free ID before distributing a package.
 
 `DibEngine=0` is required for the accelerated GDI path: with DIBENG enabled, Windows draws directly into its DIB shadow and bypasses this driver's `BitBlt`. The driver keeps its shadow coherent, then submits eligible 32bpp screen solid fills to the GPU. Other drawing operations use CPU fallback. The x86 Mesa/Nouveau ICD and Gallium Nine D3D9 path connect through Win98 DIOC winsys shims to the VxD's shared miniport ABI. These paths have passed bounded OpenGL and Nine smoke tests, but the current 3DMark03 scene is corrupted/black and the GART backing allocator reports failures under load; general application support is not established.
 
@@ -35,28 +65,28 @@ The QEMU input setup reads the host Logitech evdev mouse and forwards its events
 
 ```text
 Win98 GDI solid fill -> nvx.drv BitBlt -> VxD PM service
-  -> NVX.VXD DIOC -> shared HwStartIO -> OpenRM/GSP -> copy engine
+  -> NVX.VXD DIOC -> shared HwStartIO -> legacy custom GSP client -> copy engine
   -> scanout VRAM + synchronized driver shadow
 
 Win98 OpenGL -> Win98 ICD loader -> Mesa Nouveau -> DIOC winsys -> NVX.VXD
-  -> OpenRM/GSP -> NVC0; cube/gears rendered in prior runs
+  -> legacy custom GSP client -> NVC0; cube/gears rendered in prior runs
 
 Win98 D3D9 -> Wine9x D9Switcher -> Mesa Gallium Nine -> DIOC winsys
-  -> NVX.VXD -> OpenRM/GSP -> NVC0; bounded triangle passed, 3DMark03 is corrupted
+  -> NVX.VXD -> legacy custom GSP client -> NVC0; bounded triangle passed, 3DMark03 is corrupted
 
 Other GDI operations -> CPU fallback
 ```
 
-The VxD build reuses the XP miniport source and pinned OpenRM policy/container code. The GDI fill and bounded OpenGL/Nine paths have reached hardware. The separate VMM user-mapping and general client-memory interfaces remain unvalidated and must stay fail-closed. The current 3DMark03 log shows successful `Direct3DCreate9` and NVC0 draw submissions, followed later by page-backed GART allocation failures with about 164 MiB and 1,898 buffers live. That is evidence of resource pressure, not proof that it explains the first flashing/black frame. Win98 pool metadata previously required contiguous physical pages; this shim now requests fixed, nonpageable but physically scatterable pages, matching the virtual-contiguous/nonpaged semantics needed by callers and reducing low-memory fragmentation. New `backing_stage` diagnostics distinguish metadata, VMM page allocation, and PTE-validation failures on the next run.
+The VxD build reuses the XP miniport ABI and selected OpenRM policy/container code, but its active GPU client and bootstrap remain handwritten legacy GSP code. The GDI fill and bounded OpenGL/Nine paths have reached hardware through that legacy path. The separate VMM user-mapping and general client-memory interfaces remain unvalidated and must stay fail-closed. The current 3DMark03 log shows successful `Direct3DCreate9` and NVC0 draw submissions, followed later by page-backed GART allocation failures with about 164 MiB and 1,898 buffers live. That is evidence of resource pressure, not proof that it explains the first flashing/black frame. Win98 pool metadata previously required contiguous physical pages; this shim now requests fixed, nonpageable but physically scatterable pages, matching the virtual-contiguous/nonpaged semantics needed by callers and reducing low-memory fragmentation. New `backing_stage` diagnostics distinguish metadata, VMM page allocation, and PTE-validation failures on the next run.
 
 ## Win98 2D and 3D acceleration roadmap
 
-The long-term goal is to reuse the existing NVX GPU submission and Mesa/Nouveau code as much as possible, while adapting the Win98 OS boundary. The XP XDDM miniport is not a binary shim target for Win98: XP's VideoPort/ExtEscape and Win98's VxD DIOC, 16-bit display-driver, and DirectDraw interfaces differ. The reusable part is the shared NVX request ABI and GPU implementation behind `HwStartIO`; the Win98 DIOC adapter translates requests into that ABI. Mesa9x already supplies the Win9x WGL/ICD loader and screen/presentation conventions; use those as the OS-boundary reference and keep only the Nouveau transport/backend adapter NVX-specific.
+The target is to run the XP driver's pinned OpenRM 535/NVKMS lifecycle on Win98 through the existing NT-to-9x shim layer, then remove the custom GSP bootstrap and handwritten GPU policy from the Win98 runtime path. The XP XDDM miniport is not a binary shim target for Win98: XP's VideoPort/ExtEscape and Win98's VxD DIOC, 16-bit display-driver, and DirectDraw interfaces differ. Reuse upstream OpenRM policy/lifecycle and the shared NVX request ABI where the operating-system boundary permits it; extend existing Win98 shims for any missing allocation, synchronization, interrupt/deferred-work, PCI/MMIO/DMA, or NVKMS services. Mesa9x remains the reference for the Win9x WGL/ICD loader and presentation conventions.
 
 ```text
 Win98 GDI solid fill -> nvx.drv BitBlt -> VxD PM service
   -> NVX.VXD -> shared miniport
-  -> OpenRM/GSP -> NVC0
+  -> VMM-backed OpenRM OS adapter -> upstream OpenRM/NVKMS 535 -> NVC0
 
 Other GDI operations -> CPU fallback
 Win98 OpenGL/Nouveau -> NV170 render; cube/gears tests pass
@@ -84,7 +114,7 @@ For the Direct3D 9 application boundary, Mesa 25.1.6 supplies Gallium Nine and t
 
 ### What SoftGPU contributes
 
-[SoftGPU](https://github.com/JHRobotics/softgpu) is a useful Windows 9x integration and testbed reference. Its project describes a bundle of separate components (VMDisp9x, Mesa9x, WineD3D, OpenGlide, VMHAL9x, and an optional QEMU 3D passthrough component), with render paths including software Mesa, VMware SVGA3D, and QEMU 3D passthrough. That is evidence that a 9x user-mode graphics stack can be assembled from OS-specific frontends and a backend; it is not a drop-in NVIDIA/Ampere driver or an XP XDDM shim. For this project, the strongest reuse is the existing Mesa9x frontend/winsys work and its Win9x compatibility patterns, while NVX.VXD supplies this card's transport and OpenRM/GSP stack.
+[SoftGPU](https://github.com/JHRobotics/softgpu) is a useful Windows 9x integration and testbed reference. Its project describes a bundle of separate components (VMDisp9x, Mesa9x, WineD3D, OpenGlide, VMHAL9x, and an optional QEMU 3D passthrough component), with render paths including software Mesa, VMware SVGA3D, and QEMU 3D passthrough. That is evidence that a 9x user-mode graphics stack can be assembled from OS-specific frontends and a backend; it is not a drop-in NVIDIA/Ampere driver or an XP XDDM shim. For this project, the strongest reuse is the existing Mesa9x frontend/winsys work and its Win9x compatibility patterns; NVX.VXD is intended to provide the VMM OS adapter for upstream OpenRM/NVKMS.
 
 ### QHD mode status
 

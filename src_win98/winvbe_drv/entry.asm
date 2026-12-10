@@ -101,6 +101,36 @@ _nvx_pm_query_mode_call:
         pop     bp
         retf
 
+; DWORD far cdecl nvx_pm_query_framebuffer_call()
+; EBX=6. EAX returns the physical BAR1 address of the active RM scanout.
+        global  _nvx_pm_query_framebuffer_call
+_nvx_pm_query_framebuffer_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        mov     ebx,6
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
+; DWORD far cdecl nvx_pm_query_framebuffer_mapping_call()
+; EBX=7. EAX returns the OpenRM MapToCpu address for GDI LFB writes.
+        global  _nvx_pm_query_framebuffer_mapping_call
+_nvx_pm_query_framebuffer_mapping_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        mov     ebx,7
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
 ; DWORD far cdecl nvx_pm_copy_call(sx,sy,dx,dy,width,height)
 ; EBX=4. Pack each coordinate pair into one 32-bit PM client register:
 ; ECX=(sy<<16)|sx, EDX=(dy<<16)|dx, ESI=(height<<16)|width.
@@ -130,12 +160,32 @@ _nvx_pm_copy_call:
         pop     bp
         retf
 
+; DWORD far cdecl nvx_pm_readback_call(x,y,color)
+; EBX=5, ECX=x, EDX=y, EAX=expected XRGB color. The VxD compares one
+; scanout pixel through the miniport and returns zero only on a match.
+        global  _nvx_pm_readback_call
+_nvx_pm_readback_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        movzx   ecx,word [bp+6]
+        movzx   edx,word [bp+8]
+        mov     eax,dword [bp+10]
+        mov     ebx,5
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
         global  LibEntry
 ..start:
 LibEntry:
 %ifdef MARK
         mov     al,'L'
-        out     0E9h,al
+        mov     dx,03F8h
+        out     dx,al
 %endif
         push    bp
         mov     bp,sp

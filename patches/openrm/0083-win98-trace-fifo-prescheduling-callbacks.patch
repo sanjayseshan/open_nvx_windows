@@ -1,0 +1,11 @@
+--- a/src/nvidia/src/kernel/gpu/fifo/kernel_fifo.c
++++ b/src/nvidia/src/kernel/gpu/fifo/kernel_fifo.c
+@@ -3018,6 +3018,8 @@ kfifoTriggerPreSchedulingDisableCallback_IMPL
+ 
+         pEntry->bHandled = NV_FALSE;
+         status = pEntry->pCallback(pGpu, pEntry->pCallbackParam);
++        LogStr("NVX [OPENRM-FIFO-PRE]: callback address=");
++        LogHex((NvU64)(NvUPtr)pEntry->pCallback); LogStr(" status="); LogHex(status); LogStr("\n");
+ 
+         // Retry mechanism: Some callbacks depend on other callbacks in this list.
+         bRetry = bRetry || (status == NV_WARN_MORE_PROCESSING_REQUIRED);

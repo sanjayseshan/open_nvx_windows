@@ -34,6 +34,68 @@ _Static_assert(sizeof(NVOS47_PARAMETERS) == 40,
 _Static_assert(sizeof(NVOS55_PARAMETERS) == 28,
                "NVOS55 must retain its cross-architecture layout");
 
+static ULONG s_nvxOpenRmApiTraceCount;
+
+static ULONG
+nvx_openrm_api_result_status(const NVX_OPENRM_RMAPI_REQUEST *request)
+{
+    switch (request->Operation) {
+    case NVX_OPENRM_RMAPI_ALLOC:
+        return ((const NVOS21_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_FREE:
+        return ((const NVOS00_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_CONTROL:
+        return ((const NVOS54_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_MAP_MEMORY:
+        return ((const NVOS33_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_UNMAP_MEMORY:
+        return ((const NVOS34_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_DUP_OBJECT:
+        return ((const NVOS55_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_SHARE:
+        return ((const NVOS57_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_ALLOC_WITH_ACCESS:
+        return ((const NVOS64_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_ALLOC_MEMORY:
+        return ((const NVOS02_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_MAP_MEMORY_DMA:
+        return ((const NVOS46_PARAMETERS *)request->Api)->status;
+    case NVX_OPENRM_RMAPI_UNMAP_MEMORY_DMA:
+        return ((const NVOS47_PARAMETERS *)request->Api)->status;
+    default:
+        return 0;
+    }
+}
+
+static void
+nvx_openrm_trace_api(const NVX_OPENRM_RMAPI_REQUEST *request,
+                     ULONG dispatchStatus)
+{
+    ULONG count = __sync_add_and_fetch(&s_nvxOpenRmApiTraceCount, 1UL);
+    if (count > 64UL)
+        return;
+    LogStr("NVX [RMAPI-DIOC]: op=");
+    LogHex(request->Operation);
+    LogStr(" api_status=");
+    LogHex(nvx_openrm_api_result_status(request));
+    LogStr(" dispatch_status=");
+    LogHex(dispatchStatus);
+    if (request->Operation == NVX_OPENRM_RMAPI_ALLOC) {
+        const NVOS21_PARAMETERS *api =
+            (const NVOS21_PARAMETERS *)request->Api;
+        LogStr(" class=");
+        LogHex(api->hClass);
+        LogStr(" handle=");
+        LogHex(api->hObjectNew);
+    } else if (request->Operation == NVX_OPENRM_RMAPI_CONTROL) {
+        const NVOS54_PARAMETERS *api =
+            (const NVOS54_PARAMETERS *)request->Api;
+        LogStr(" cmd=");
+        LogHex(api->cmd);
+    }
+    LogStr("\n");
+}
+
 ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
                                 void *output, ULONG outputBytes)
 {
@@ -108,6 +170,7 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
                 bind.ClientHandle, bind.DeviceHandle,
                 bind.SubdeviceHandle, bind.VaSpaceHandle))
             return ERROR_ACCESS_DENIED;
+        nvx_openrm_trace_api(&request, NO_ERROR);
         VideoPortMoveMemory(output, &request, sizeof(request));
         return NO_ERROR;
     }
@@ -129,6 +192,7 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
             return ERROR_ACCESS_DENIED;
         VideoPortZeroMemory(request.Api, sizeof(request.Api));
         VideoPortMoveMemory(request.Api, &scanout, sizeof(scanout));
+        nvx_openrm_trace_api(&request, NO_ERROR);
         VideoPortMoveMemory(output, &request, sizeof(request));
         return NO_ERROR;
     }
@@ -232,6 +296,7 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         return ERROR_INVALID_FUNCTION;
     }
 
+    nvx_openrm_trace_api(&request, NO_ERROR);
     VideoPortMoveMemory(output, &request, sizeof(request));
     return NO_ERROR;
 }

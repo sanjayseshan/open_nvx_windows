@@ -43,6 +43,10 @@ struct mock_state {
    uint32_t span_escapes;
    uint32_t rmapi_share_calls;
    uint32_t rmapi_duplicate_calls;
+   uint32_t rmapi_calls;
+   uint32_t client_open_calls;
+   int openrm_caps;
+   int fail_rmapi;
    struct mock_buffer buffers[MOCK_MAX_BUFFERS];
 };
 
@@ -84,6 +88,9 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
    case NVX_ESCAPE_OPENRM_RMAPI: {
       const NVX_OPENRM_RMAPI_REQUEST *request = input;
       NVX_OPENRM_RMAPI_REQUEST *reply = output;
+      mock->rmapi_calls++;
+      if (mock->fail_rmapi)
+         return 0;
       assert(input_bytes == sizeof(*request));
       assert(output_bytes == sizeof(*reply));
       assert(request->Size == sizeof(*request));
@@ -116,6 +123,7 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
    }
    case NVX_ESCAPE_3D_CLIENT_OPEN: {
       NVX_3D_CLIENT_SESSION *session = output;
+      mock->client_open_calls++;
       assert(input_bytes == sizeof(*session) && output_bytes == sizeof(*session));
       *session = *(const NVX_3D_CLIENT_SESSION *)input;
       assert(Nvx3dValidateClientSession(session, NVX_3D_CLIENT_OPEN));
@@ -164,6 +172,8 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
                        NVX_3D_FEATURE_DOWNLOAD | NVX_3D_FEATURE_GR_CHANNEL |
                        NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT |
                        NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+      if (mock->openrm_caps)
+         caps->Features |= NVX_3D_FEATURE_OPENRM_CLIENT;
       caps->GraphicsClass = 0xc797;
       caps->MaxPushDwords = NVX_3D_MAX_PUSH_DWORDS;
       caps->PageBytes = NVX_3D_PAGE_BYTES;
@@ -403,6 +413,17 @@ main(void)
    NVX_3D_ALLOC_BUFFER request = {0}, result;
    uint8_t *data;
    const uint32_t bytes = NVX_3D_MAX_UPLOAD_BYTES * 2U + 8192U;
+
+   /* OpenRM can advertise USER_ALLOC and UPLOAD too. Its explicit backend bit
+    * must still route initialization through RMAPI, never the legacy client.
+    */
+   {
+      NVX_WINSYS_DEVICE openrm_device;
+      struct mock_state openrm_mock = { .openrm_caps = 1, .fail_rmapi = 1 };
+      assert(!NvxWinsysInit(&openrm_device, mock_escape, &openrm_mock));
+      assert(openrm_mock.rmapi_calls == 1U);
+      assert(openrm_mock.client_open_calls == 0U);
+   }
 
    assert(NvxWinsysInit(&device, mock_escape, &mock));
    assert(device.ClientToken == mock.client_token);

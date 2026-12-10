@@ -1,6 +1,157 @@
-/* XP WDM timer adapter for OpenRM's one-shot nano-timer interface. */
-#include <ddk/wdm.h>
+/* Native timer contract: XP uses a WDM timer; Win98 uses VMM global timeout
+ * services and the existing VideoPort DPC bridge. */
 #include <nv.h>
+
+#if defined(NVX_OPENRM_OS_WIN98)
+#include "miniport.h"
+
+extern void LogStr(const char *text);
+extern void LogHex(NvU32 value);
+extern void *nvx_rm_alloc(NvLength bytes);
+extern void nvx_rm_free(void *pointer);
+extern PVOID nvx_rm_port_get_owner(void);
+extern BOOLEAN VPAPI VideoPortQueueDpc(PVOID, PMINIPORT_DPC_ROUTINE, PVOID);
+extern ULONG __attribute__((stdcall)) _NvxVmmSetGlobalTimeout(
+    ULONG, PVOID, PVOID);
+extern ULONG __attribute__((stdcall)) _NvxVmmCancelGlobalTimeout(ULONG);
+extern VOID NvxVmmGlobalTimeoutCallback(VOID);
+extern VOID NTAPI NvxOpenRmTimeoutCallback(PVOID);
+void NV_API_CALL nv_cancel_nano_timer(nv_state_t *nv,
+                                       nv_nano_timer_t *timer);
+
+struct nv_nano_timer {
+    nv_state_t *Nv;
+    void *Event;
+    volatile LONG State; /* idle, scheduled, timeout fired, or cancelling */
+    volatile ULONG TimeoutHandle;
+};
+
+static VOID NTAPI nvx_openrm_timer_dpc(PVOID owner, PVOID context)
+{
+    nv_nano_timer_t *timer = (nv_nano_timer_t *)context;
+    (void)owner;
+    if (!timer || InterlockedCompareExchange(&timer->State, 2, 2) != 2)
+        return;
+    (void)rm_run_nano_timer_callback(NULL, timer->Nv, timer->Event);
+    InterlockedExchange(&timer->State, 0);
+}
+
+VOID NTAPI NvxOpenRmTimeoutCallback(PVOID context)
+{
+    nv_nano_timer_t *timer = (nv_nano_timer_t *)context;
+    PVOID owner;
+    if (!timer || InterlockedCompareExchange(&timer->State, 2, 1) != 1)
+        return;
+    InterlockedExchange((volatile LONG *)&timer->TimeoutHandle, 0);
+    owner = nvx_rm_port_get_owner();
+    if (!owner || !VideoPortQueueDpc(owner, nvx_openrm_timer_dpc, timer))
+        InterlockedExchange(&timer->State, 0);
+}
+
+void NV_API_CALL nv_create_nano_timer(nv_state_t *nv, void *event,
+                                       nv_nano_timer_t **timerOut)
+{
+    nv_nano_timer_t *timer;
+    if (!timerOut)
+        return;
+    *timerOut = NULL;
+    if (!nv || !event)
+        return;
+    timer = (nv_nano_timer_t *)nvx_rm_alloc(sizeof(*timer));
+    if (!timer)
+        return;
+    RtlZeroMemory(timer, sizeof(*timer));
+    timer->Nv = nv;
+    timer->Event = event;
+    *timerOut = timer;
+}
+
+void NV_API_CALL nv_start_nano_timer(nv_state_t *nv, nv_nano_timer_t *timer,
+                                      NvU64 timeNs)
+{
+    NvU64 delayMs;
+    ULONG handle;
+    (void)nv;
+    if (!timer)
+        return;
+    if (InterlockedCompareExchange(&timer->State, 0, 0) != 0)
+        nv_cancel_nano_timer(nv, timer);
+    delayMs = timeNs / 1000000ULL + ((timeNs % 1000000ULL) != 0);
+    if (delayMs == 0)
+        delayMs = 1;
+    if (delayMs > 0xffffffffULL)
+        delayMs = 0xffffffffULL;
+#if defined(NVX_WIN98_DIAG_DISABLE_NANO_TIMERS)
+    /* A live OpenRM attachment currently fails during Win98 startup after
+     * Init_Complete returns. Suppress only the asynchronous RM timer edge so
+     * a boot A/B can distinguish timer/DPC fallout from synchronous attach. */
+    {
+        static volatile LONG logged;
+        if (InterlockedIncrement(&logged) <= 32) {
+            LogStr("NVX [WIN98-TIMER-DIAG]: suppressed RM timer delay-ms=");
+            LogHex((NvU32)delayMs);
+            LogStr(" context=");
+            LogHex((NvU32)(uintptr_t)timer);
+            LogStr("\n");
+        }
+    }
+    return;
+#endif
+    InterlockedExchange(&timer->State, 1);
+    handle = _NvxVmmSetGlobalTimeout((ULONG)delayMs,
+        (PVOID)NvxVmmGlobalTimeoutCallback, timer);
+    if (!handle) {
+        (void)InterlockedCompareExchange(&timer->State, 0, 1);
+        return;
+    }
+    InterlockedExchange((volatile LONG *)&timer->TimeoutHandle,
+                        (LONG)handle);
+    if (InterlockedCompareExchange(&timer->State, 0, 0) != 1)
+        (void)_NvxVmmCancelGlobalTimeout(handle);
+}
+
+void NV_API_CALL nv_cancel_nano_timer(nv_state_t *nv,
+                                       nv_nano_timer_t *timer)
+{
+    LONG state;
+    ULONG handle;
+    (void)nv;
+    if (!timer)
+        return;
+    for (;;) {
+        state = InterlockedCompareExchange(&timer->State, 0, 0);
+        if (state == 0)
+            return;
+        if (state == 2) {
+            VideoPortStallExecution(1);
+            continue;
+        }
+        if (state == 3) {
+            VideoPortStallExecution(1);
+            continue;
+        }
+        if (InterlockedCompareExchange(&timer->State, 3, 1) != 1)
+            continue;
+        handle = InterlockedExchange((volatile LONG *)&timer->TimeoutHandle,
+                                     0);
+        if (handle)
+            (void)_NvxVmmCancelGlobalTimeout(handle);
+        InterlockedExchange(&timer->State, 0);
+        return;
+    }
+}
+
+void NV_API_CALL nv_destroy_nano_timer(nv_state_t *nv,
+                                        nv_nano_timer_t *timer)
+{
+    if (!timer)
+        return;
+    nv_cancel_nano_timer(nv, timer);
+    nvx_rm_free(timer);
+}
+
+#else
+#include <ddk/wdm.h>
 
 #if defined(NVX_OPENRM_FULL_RM)
 extern void *nvx_rm_alloc(NvLength bytes);
@@ -96,3 +247,4 @@ void NV_API_CALL nv_destroy_nano_timer(nv_state_t *nv,
     nvx_rm_free(timer);
 }
 #endif
+#endif /* NVX_OPENRM_OS_WIN98 */

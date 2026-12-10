@@ -1,0 +1,32 @@
+--- a/src/nvidia/src/kernel/gpu/falcon/arch/ampere/kernel_falcon_ga102.c
++++ b/src/nvidia/src/kernel/gpu/falcon/arch/ampere/kernel_falcon_ga102.c
+@@ -33,6 +33,8 @@
+ #include "published/ampere/ga102/dev_falcon_v4_addendum.h"
+ #include "published/ampere/ga102/dev_riscv_pri.h"
+ 
++extern void LogStr(const char *);
++extern void LogHex(unsigned long long);
+ 
+ #define PRE_RESET_PRE_SILICON_TIMEOUT_US    300000
+ #define PRE_RESET_TIMEOUT_US                150
+@@ -125,6 +127,11 @@
+     if (status != NV_OK)
+     {
+         NV_ASSERT_OK_FAILED("Failed to switch core to Falcon mode", status);
++        LogStr("NVX [OPENRM-FLCN]: SwitchToFalcon failed status=");
++        LogHex(status);
++        LogStr(" bcrCtrl=");
++        LogHex(bcrCtrl);
++        LogStr("\n");
+     }
+ }
+ 
+@@ -167,5 +174,8 @@
+     {
+         if (gpuCheckTimeout(pGpu, &timeout) == NV_ERR_TIMEOUT)
+         {
++            LogStr("NVX [OPENRM-FLCN]: PreResetWait timeout hwcfg2=");
++            LogHex(hwcfg2);
++            LogStr("\n");
+             break;
+         }
