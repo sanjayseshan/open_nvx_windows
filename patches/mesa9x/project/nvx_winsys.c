@@ -211,8 +211,11 @@ nvx_winsys_rmapi(NVX_WINSYS_DEVICE *device, uint32_t operation,
    int result;
 
    if (!nvx_winsys_ready(device) || !api ||
-       api_bytes > sizeof(input.Api))
+       api_bytes > sizeof(input.Api)) {
+      if (device && operation == NVX_OPENRM_RMAPI_BIND_CLIENT)
+         device->InitFailureEscapeResult = -2;
       return 0;
+   }
    memset(&input, 0, sizeof(input));
    input.Size = sizeof(input);
    input.Operation = operation;
@@ -223,8 +226,16 @@ nvx_winsys_rmapi(NVX_WINSYS_DEVICE *device, uint32_t operation,
                            sizeof(input), &input, sizeof(output), &output);
    if (result <= 0 || output.Size != sizeof(output) ||
        output.Operation != operation || output.ApiBytes != api_bytes ||
-       output.Reserved)
+       output.Reserved) {
+      if (operation == NVX_OPENRM_RMAPI_BIND_CLIENT) {
+         device->InitFailureEscapeResult = result;
+         device->InitFailureOutputSize = output.Size;
+         device->InitFailureOutputOperation = output.Operation;
+         device->InitFailureOutputApiBytes = output.ApiBytes;
+         device->InitFailureOutputReserved = output.Reserved;
+      }
       return 0;
+   }
    memcpy(api, output.Api, api_bytes);
    return 1;
 }
@@ -677,14 +688,18 @@ nvx_winsys_openrm_client(NVX_WINSYS_DEVICE *device)
    uint32_t subdevice_parameters = 0;
 
    if (!nvx_winsys_rm_alloc(device, 0, 0, 0, NULL, 0,
-                            &device->OpenRmClientHandle))
+                            &device->OpenRmClientHandle)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_CLIENT;
       goto fail;
+   }
    memset(&device_parameters, 0, sizeof(device_parameters));
    if (!nvx_winsys_rm_alloc(device, device->OpenRmClientHandle,
                             device->OpenRmClientHandle, 0x80U,
                             &device_parameters, sizeof(device_parameters),
-                            &device->OpenRmDeviceHandle))
+                            &device->OpenRmDeviceHandle)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_DEVICE;
       goto fail;
+   }
    memset(&vaspace_parameters, 0, sizeof(vaspace_parameters));
    /* Acquire OpenRM's device VA space; RM remains the page-table owner. */
    vaspace_parameters.index = 0x03U; /* GPU_DEVICE */
@@ -695,20 +710,35 @@ nvx_winsys_openrm_client(NVX_WINSYS_DEVICE *device)
    if (!nvx_winsys_rm_alloc(device, device->OpenRmClientHandle,
                             device->OpenRmDeviceHandle, 0x90f1U,
                             &vaspace_parameters, sizeof(vaspace_parameters),
-                            &device->OpenRmVaSpaceHandle) ||
-       !nvx_winsys_rm_alloc(device, device->OpenRmClientHandle,
+                            &device->OpenRmVaSpaceHandle)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_VASPACE;
+      goto fail;
+   }
+   if (!nvx_winsys_rm_alloc(device, device->OpenRmClientHandle,
                             device->OpenRmDeviceHandle, 0x2080U,
                             &subdevice_parameters,
                             sizeof(subdevice_parameters),
-                            &device->OpenRmSubdeviceHandle) ||
-       !nvx_winsys_openrm_graphics_class(device) ||
-       !nvx_winsys_openrm_topology(device))
+                            &device->OpenRmSubdeviceHandle)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_SUBDEVICE;
       goto fail;
+   }
+   if (!nvx_winsys_openrm_graphics_class(device)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_GRAPHICS_CLASS;
+      goto fail;
+   }
+   if (!nvx_winsys_openrm_topology(device)) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_TOPOLOGY;
+      goto fail;
+   }
    device->OpenRmReady = 1;
    return 1;
 
 fail:
+   {
+      uint32_t failure = device->InitFailure;
    (void)NvxWinsysCloseOpenRmClient(device);
+      device->InitFailure = failure;
+   }
    return 0;
 }
 
@@ -725,8 +755,10 @@ nvx_winsys_openrm_bind_session(NVX_WINSYS_DEVICE *device)
    if (!device->escape(device->opaque, NVX_ESCAPE_3D_CLIENT_OPEN,
                        sizeof(session), &session, sizeof(session), &session) ||
        !Nvx3dValidateClientSession(&session, NVX_3D_CLIENT_OPEN) ||
-       !session.ClientToken)
+       !session.ClientToken) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_SESSION_OPEN;
       return 0;
+   }
 
    memset(&bind, 0, sizeof(bind));
    bind.ClientToken = session.ClientToken;
@@ -736,6 +768,7 @@ nvx_winsys_openrm_bind_session(NVX_WINSYS_DEVICE *device)
    bind.VaSpaceHandle = device->OpenRmVaSpaceHandle;
    if (!nvx_winsys_rmapi(device, NVX_OPENRM_RMAPI_BIND_CLIENT,
                          &bind, sizeof(bind))) {
+      device->InitFailure = NVX_WINSYS_INIT_RM_SESSION_BIND;
       session.Operation = NVX_3D_CLIENT_CLOSE;
       (void)device->escape(device->opaque, NVX_ESCAPE_3D_CLIENT_CLOSE,
                            sizeof(session), &session, 0, NULL);
@@ -749,19 +782,26 @@ int
 NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
               void *opaque)
 {
-   if (!device || !escape || !opaque)
+   if (!device)
       return 0;
 
    memset(device, 0, sizeof(*device));
+   if (!escape || !opaque) {
+      device->InitFailure = NVX_WINSYS_INIT_BAD_ARGUMENT;
+      return 0;
+   }
    device->escape = escape;
    device->opaque = opaque;
    device->caps.Size = sizeof(device->caps);
    device->caps.Version = NVX_3D_ABI_VERSION;
    if (!escape(opaque, NVX_ESCAPE_3D_QUERY_CAPS, 0, NULL,
-               sizeof(device->caps), &device->caps) ||
-       device->caps.Size != sizeof(device->caps) ||
+               sizeof(device->caps), &device->caps)) {
+      device->InitFailure = NVX_WINSYS_INIT_QUERY_CAPS_CALL;
+      return 0;
+   }
+   if (device->caps.Size != sizeof(device->caps) ||
        device->caps.Version != NVX_3D_ABI_VERSION) {
-      memset(device, 0, sizeof(*device));
+      device->InitFailure = NVX_WINSYS_INIT_QUERY_CAPS_ABI;
       return 0;
    }
    /* OpenRM and the legacy GSP client expose overlapping allocation/upload
@@ -771,19 +811,17 @@ NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
     */
    if (device->caps.Features & NVX_3D_FEATURE_OPENRM_CLIENT) {
       if (!nvx_winsys_openrm_client(device)) {
-         memset(device, 0, sizeof(*device));
          return 0;
       }
       if (!nvx_winsys_openrm_bind_session(device)) {
          (void)NvxWinsysCloseOpenRmClient(device);
-         memset(device, 0, sizeof(*device));
          return 0;
       }
       return 1;
    }
    if (!(device->caps.Features & NVX_3D_FEATURE_USER_ALLOC) ||
        !(device->caps.Features & NVX_3D_FEATURE_UPLOAD)) {
-      memset(device, 0, sizeof(*device));
+      device->InitFailure = NVX_WINSYS_INIT_LEGACY_CAPS;
       return 0;
    }
    {
@@ -796,7 +834,7 @@ NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
                   &session, sizeof(session), &session) ||
           !Nvx3dValidateClientSession(&session, NVX_3D_CLIENT_OPEN) ||
           !session.ClientToken) {
-         memset(device, 0, sizeof(*device));
+         device->InitFailure = NVX_WINSYS_INIT_LEGACY_CAPS;
          return 0;
       }
       device->ClientToken = session.ClientToken;
@@ -836,7 +874,6 @@ NvxWinsysOpenNouveauChannel(NVX_WINSYS_DEVICE *device)
    if (!Nvx3dValidateChannelLease(&request, NVX_3D_CHANNEL_OPEN) ||
        !device->escape(device->opaque, NVX_ESCAPE_3D_CHANNEL_LEASE,
                        sizeof(request), &request, sizeof(result), &result) ||
-       !Nvx3dValidateChannelLease(&request, NVX_3D_CHANNEL_OPEN) ||
        result.Size != sizeof(result) ||
        result.Version != NVX_3D_ABI_VERSION ||
        result.Operation != NVX_3D_CHANNEL_OPEN || result.Reserved ||

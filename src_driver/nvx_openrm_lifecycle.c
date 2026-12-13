@@ -203,6 +203,7 @@ typedef struct _NVX_OPENRM_LIFECYCLE_STATE {
     NvBool AdapterInitialized;
     void *WorkQueue;
     NvHandle NextDisplayObject;
+    NvHandle VramVirtualHandle;
     NvU32 EvoChannelCount;
     NvU32 EvoWindowCount;
     NvU32 EvoHeadMask;
@@ -1413,6 +1414,66 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
         }
     }
     return TRUE;
+}
+
+BOOLEAN nvx_openrm_map_vram_bo(PNVX_DEVICE_EXTENSION owner,
+                               NvU32 memoryHandle, NvU64 bytes,
+                               NvU64 *gpuVa)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    NV_STATUS st;
+    NvU64 mapped = 0;
+
+    if (!owner || !owner->OpenRmLifecycleState || !memoryHandle || !bytes || !gpuVa)
+        return FALSE;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (!state->RmApi || !state->RmApi->Map || !owner->GspVaSpaceHandle)
+        return FALSE;
+    if (!state->VramVirtualHandle) {
+        NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS virtParams = {0};
+        NvHandle vaMem = nvx_openrm_next_display_handle(state);
+        if (!vaMem)
+            return FALSE;
+        virtParams.hVASpace = owner->GspVaSpaceHandle;
+        st = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+            state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
+            &virtParams, sizeof(virtParams));
+        if (st != NV_OK) {
+            LogStr("NVX [RM-BO]: VramVirtualHandle alloc failed st=");
+            LogHex(st); LogStr("\n");
+            return FALSE;
+        }
+        state->VramVirtualHandle = vaMem;
+    }
+    st = state->RmApi->Map(state->RmApi, state->RmClient, state->RmDevice,
+        state->VramVirtualHandle, memoryHandle, 0, bytes, 0, &mapped);
+    if (st != NV_OK || !mapped) {
+        LogStr("NVX [RM-BO]: RmApi->Map failed handle=");
+        LogHex(memoryHandle); LogStr(" bytes="); LogHex(bytes);
+        LogStr(" st="); LogHex(st); LogStr("\n");
+        return FALSE;
+    }
+    *gpuVa = mapped;
+    if (bytes >= 0x100000ULL) {
+        LogStr("NVX [RM-BO]: mapped handle="); LogHex(memoryHandle);
+        LogStr(" bytes="); LogHex(bytes);
+        LogStr(" gpuVa="); LogHex(mapped); LogStr("\n");
+    }
+    return TRUE;
+}
+
+VOID nvx_openrm_unmap_vram_bo(PNVX_DEVICE_EXTENSION owner,
+                              NvU32 memoryHandle, NvU64 gpuVa)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+
+    if (!owner || !owner->OpenRmLifecycleState || !memoryHandle || !gpuVa)
+        return;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (!state->RmApi || !state->RmApi->Unmap || !state->VramVirtualHandle)
+        return;
+    (void)state->RmApi->Unmap(state->RmApi, state->RmClient, state->RmDevice,
+        state->VramVirtualHandle, memoryHandle, 0, gpuVa);
 }
 
 BOOLEAN nvx_openrm_get_scanout_surface(PNVX_DEVICE_EXTENSION owner,

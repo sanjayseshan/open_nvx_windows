@@ -242,10 +242,13 @@ int NvxMdlAllocateRmDmaBacking(void *owner, void *dmaAdapter,
     *mdlOut = mdl;
     *commonVirtualOut = commonVirtual;
     *logicalAddressOut = (unsigned long long)logicalAddress.QuadPart;
-    if (bytes >= 0x80000UL) {
-        ULONG pageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(commonVirtual, bytes);
+    {
         ULONG_PTR *pfn = (ULONG_PTR *)*pfnArrayOut;
-        LogStr("NVX [OPENRM-DMA-MAP]: common buffer VA=");
+        unsigned long long firstCpuPa = ((unsigned long long)pfn[0]) << PAGE_SHIFT;
+        if (bytes >= 0x80000UL ||
+            (unsigned long long)logicalAddress.QuadPart != firstCpuPa) {
+            ULONG pageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(commonVirtual, bytes);
+            LogStr("NVX [OPENRM-DMA-MAP]: common buffer VA=");
         LogHex((unsigned long long)(ULONG_PTR)commonVirtual);
         LogStr(" logicalDMA=");
         LogHex((unsigned long long)logicalAddress.QuadPart);
@@ -264,6 +267,7 @@ int NvxMdlAllocateRmDmaBacking(void *owner, void *dmaAdapter,
         LogStr(" pages=");
         LogHex(pageCount);
         LogStr("\n");
+        }
     }
     return 1;
 }

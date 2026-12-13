@@ -1535,12 +1535,23 @@ NV_STATUS osDelayUs(NvU32 microseconds)
 
     if (microseconds == 0)
         return NV_OK;
-    if (microseconds <= 50U) {
+    if (microseconds <= 100U) {
         VideoPortStallExecution(microseconds);
         return NV_OK;
     }
-    if (VideoPortGetCurrentIrql() != 0)
+    if (VideoPortGetCurrentIrql() != 0) {
+        /* Match Linux udelay fallback for short waits when sleeping is illegal. */
+        if (microseconds <= 1000U) {
+            NvU32 remaining = microseconds;
+            while (remaining > 0U) {
+                NvU32 chunk = remaining > 50U ? 50U : remaining;
+                VideoPortStallExecution(chunk);
+                remaining -= chunk;
+            }
+            return NV_OK;
+        }
         return NV_ERR_INVALID_STATE;
+    }
     owner = nvx_rm_port_get_owner();
     if (!owner)
         return NV_ERR_OPERATING_SYSTEM;
@@ -1582,15 +1593,53 @@ NV_STATUS osDelayNs(NvU32 nanoseconds)
     return osDelayUs(microseconds);
 }
 
+static NvU64 nvx_rm_mul_div_u64(NvU64 value, NvU64 num, NvU64 den)
+{
+    /* Overflow-safe (value * num) / den for 32-bit and 64-bit XP builds. */
+    NvU64 q = value / den;
+    NvU64 r = value % den;
+    NvU64 res = q * num;
+    if (r <= (~(NvU64)0) / num) {
+        res += (r * num) / den;
+    } else {
+        /* Fallback: shift both r and den down until r * num fits in 64 bits. */
+        NvU64 rScaled = r;
+        NvU64 dScaled = den;
+        while (dScaled > 1ULL && rScaled > (~(NvU64)0) / num) {
+            rScaled >>= 1;
+            dScaled >>= 1;
+        }
+        res += dScaled ? (rScaled * num) / dScaled : 0ULL;
+    }
+    return res;
+}
+
+static volatile NvU64 g_nvxRmLastMonotonicNs;
+static volatile NvU64 g_nvxRmMonotonicFreq;
+static volatile LONG g_nvxRmQpcFallbackActive;
+
+static NvU64 nvx_rm_clamp_monotonic_ns(NvU64 candidate)
+{
+    for (;;) {
+        NvU64 prev = g_nvxRmLastMonotonicNs;
+        if (candidate <= prev)
+            return prev;
+        if (__sync_bool_compare_and_swap(&g_nvxRmLastMonotonicNs,
+                                          prev, candidate))
+            return candidate;
+    }
+}
+
 static NV_STATUS nvx_rm_query_monotonic_ns(NvU64 *nanoseconds,
                                             NvU64 *frequencyOut)
 {
+    static volatile LONG qpcInfoLogged;
     static volatile LONG qpcFallbackLogged;
     PVOID owner = nvx_rm_port_get_owner();
     LONGLONG frequency = 0;
     LONGLONG counter;
     LARGE_INTEGER systemTime;
-    NvU64 ticks, hz, whole, remainder;
+    NvU64 ticks, hz, ns;
 
     if (nanoseconds)
         *nanoseconds = 0;
@@ -1602,28 +1651,41 @@ static NV_STATUS nvx_rm_query_monotonic_ns(NvU64 *nanoseconds,
     if (counter >= 0 && frequency > 0) {
         ticks = (NvU64)counter;
         hz = (NvU64)frequency;
-        whole = ticks / hz;
-        remainder = ticks % hz;
-        if (whole <= (~(NvU64)0) / 1000000000ULL &&
-            remainder <= (~(NvU64)0) / 1000000000ULL) {
-            *nanoseconds = whole * 1000000000ULL +
-                           (remainder * 1000000000ULL) / hz;
-            if (frequencyOut)
-                *frequencyOut = hz;
-            return NV_OK;
+        ns = nvx_rm_mul_div_u64(ticks, 1000000000ULL, hz);
+        g_nvxRmMonotonicFreq = hz;
+        g_nvxRmQpcFallbackActive = 0;
+        if (__sync_lock_test_and_set(&qpcInfoLogged, 1) == 0) {
+            LogStr("NVX [OPENRM-TIME]: monotonic source=QPC freq=");
+            LogHex(hz);
+            LogStr("\n");
         }
+        *nanoseconds = nvx_rm_clamp_monotonic_ns(ns);
+        if (frequencyOut)
+            *frequencyOut = hz;
+        return NV_OK;
     }
 
+    g_nvxRmMonotonicFreq = 10000000ULL;
+    g_nvxRmQpcFallbackActive = 1;
     if (__sync_lock_test_and_set(&qpcFallbackLogged, 1) == 0) {
-        LogStr("NVX [OPENRM-TIME]: QPC unavailable or overflow; using system-time fallback.\n");
+        LogStr("NVX [OPENRM-TIME]: QPC unavailable; using system-time fallback.\n");
     }
     VideoPortQuerySystemTime(&systemTime);
     if (systemTime.QuadPart < 0)
         return NV_ERR_OPERATING_SYSTEM;
-    *nanoseconds = (NvU64)systemTime.QuadPart * 100ULL;
+    ns = (NvU64)systemTime.QuadPart * 100ULL;
+    *nanoseconds = nvx_rm_clamp_monotonic_ns(ns);
     if (frequencyOut)
         *frequencyOut = 10000000ULL;
     return NV_OK;
+}
+
+void nvx_openrm_get_time_diag(NvU64 *freqOut, NvU32 *fallbackOut)
+{
+    if (freqOut)
+        *freqOut = g_nvxRmMonotonicFreq;
+    if (fallbackOut)
+        *fallbackOut = g_nvxRmQpcFallbackActive ? 1U : 0U;
 }
 
 NV_STATUS osGetCurrentTick(NvU64 *timeInNs)

@@ -36,19 +36,28 @@ NvxWinsysInitHdc(NVX_WINSYS_DEVICE *device, HDC hdc)
    HDC transport;
    MONITORINFOEXA monitor;
    HWND window;
-   if (!hdc)
+   if (!device)
       return 0;
+   memset(device, 0, sizeof(*device));
+   if (!hdc) {
+      device->InitFailure = NVX_WINSYS_INIT_HDC_MISSING;
+      return 0;
+   }
    /* WineD3D destroys its adapter-probe window/DC while Mesa retains the
     * process screen. Own the transport DC for the whole client lifetime. */
    memset(&monitor, 0, sizeof(monitor));
    monitor.cbSize = sizeof(monitor);
    window = WindowFromDC(hdc);
    if (!GetMonitorInfoA(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY),
-                        (MONITORINFO *)&monitor))
+                        (MONITORINFO *)&monitor)) {
+      device->InitFailure = NVX_WINSYS_INIT_HDC_MONITOR;
       return 0;
+   }
    transport = CreateDCA("DISPLAY", monitor.szDevice, NULL, NULL);
-   if (!transport)
+   if (!transport) {
+      device->InitFailure = NVX_WINSYS_INIT_HDC_CREATE;
       return 0;
+   }
    if (!NvxWinsysInit(device, nvx_winsys_escape_hdc, transport)) {
       DeleteDC(transport);
       return 0;

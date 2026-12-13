@@ -166,6 +166,11 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         NVX_OPENRM_BIND_CLIENT bind;
         VideoPortZeroMemory(&bind, sizeof(bind));
         VideoPortMoveMemory(&bind, request.Api, sizeof(bind));
+        LogStr("NVX [RMAPI-DIOC]: bind request token=");
+        LogHex(bind.ClientToken);LogStr(" client=");LogHex(bind.ClientHandle);
+        LogStr(" device=");LogHex(bind.DeviceHandle);LogStr(" subdevice=");
+        LogHex(bind.SubdeviceHandle);LogStr(" vaspace=");
+        LogHex(bind.VaSpaceHandle);LogStr("\n");
         if (!Nvx3dBindOpenRmClient(owner, bind.ClientToken,
                 bind.ClientHandle, bind.DeviceHandle,
                 bind.SubdeviceHandle, bind.VaSpaceHandle))

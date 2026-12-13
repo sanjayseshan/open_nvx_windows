@@ -2162,11 +2162,18 @@ static BOOLEAN Nvx3dOpenRmMapUserMemory(ULONG client, ULONG device,
     api.hMemory=memory;
     api.length=bytes;
     api.flags=DRF_DEF(OS33,_FLAGS,_MEM_SPACE,_USER);
+    /* This runs in the video miniport, which owns the RM call as a kernel
+       client. The returned mapping is a process VA only when the OS mapping
+       service supports it; the current XP path uses the MDL fallback below. */
     Nv04MapMemoryKernel(&api);
     if (api.status || !api.pLinearAddress) {
-        LogStr("NVX [OPENRM-MAPUSER]: failed st="); LogHex(api.status);
-        LogStr(" dev="); LogHex(device); LogStr(" mem="); LogHex(memory);
-        LogStr(" bytes="); LogHex(bytes); LogStr("\n");
+        static ULONG s_mapUserFailCount = 0;
+        if (s_mapUserFailCount < 5U) {
+            s_mapUserFailCount++;
+            LogStr("NVX [OPENRM-MAPUSER]: failed st="); LogHex(api.status);
+            LogStr(" dev="); LogHex(device); LogStr(" mem="); LogHex(memory);
+            LogStr(" bytes="); LogHex(bytes); LogStr("\n");
+        }
         return FALSE;
     }
     *address=(PVOID)(ULONG_PTR)api.pLinearAddress;
@@ -2185,6 +2192,120 @@ static BOOLEAN Nvx3dOpenRmUnmapUserMemory(ULONG client, ULONG device,
     api.pLinearAddress=(NvP64)(ULONG_PTR)address;
     Nv04UnmapMemoryKernel(&api);
     return api.status==0;
+}
+
+static BOOLEAN Nvx3dEnsureKernelGartAlias(PNVX_DEVICE_EXTENSION engine,
+    const NVX_3D_USER_BUFFER_ENTRY *saved, ULONG64 *kernelGpuVa)
+{
+    NVX_OPENRM_CLIENT_HANDLES rmClient;
+    NVOS55_PARAMETERS dup;
+    NV_MEMORY_ALLOCATION_PARAMS virtAlloc;
+    NVOS21_PARAMETERS api;
+    NVOS46_PARAMETERS mapDma;
+    ULONG dupMem, dupVa;
+    ULONG64 mappedVa = 0;
+    BOOLEAN haveClient = FALSE;
+
+    if (!engine || !saved || !kernelGpuVa)
+        return FALSE;
+    if (saved->RmKernelGpuVa) {
+        *kernelGpuVa = saved->RmKernelGpuVa;
+        return TRUE;
+    }
+    if (!engine->OpenRmLifecycleState || !engine->GspClientHandle ||
+        !engine->GspDeviceHandle || !engine->GspVaSpaceHandle ||
+        !saved->RmApiOwned || !saved->RmMemoryHandle || !saved->Bytes)
+        return FALSE;
+
+    if (Nvx3dLockBuffers()) {
+        haveClient = Nvx3dGetOpenRmClientLocked(engine, saved->ClientToken, &rmClient);
+        Nvx3dUnlockBuffers();
+    }
+    if (!haveClient || !rmClient.Client ||
+        rmClient.Client == engine->GspClientHandle) {
+        *kernelGpuVa = saved->GpuVa;
+        return saved->GpuVa != 0;
+    }
+
+    dupMem = 0x7A000000U | ((ULONG)saved->Id & 0x01ffffffU);
+    dupVa  = 0x7C000000U | ((ULONG)saved->Id & 0x01ffffffU);
+
+    VideoPortZeroMemory(&dup, sizeof(dup));
+    dup.hClient = engine->GspClientHandle;
+    dup.hParent = engine->GspDeviceHandle;
+    dup.hObject = dupMem;
+    dup.hClientSrc = rmClient.Client;
+    dup.hObjectSrc = saved->RmMemoryHandle;
+    Nv04DupObjectKernel(&dup);
+    if (dup.status) {
+        LogStr("NVX [PRESENT-ALIAS]: DupObject failed st="); LogHex(dup.status);
+        LogStr(" id="); LogHex(saved->Id); LogStr("\n");
+        return FALSE;
+    }
+
+    VideoPortZeroMemory(&virtAlloc, sizeof(virtAlloc));
+    virtAlloc.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
+    virtAlloc.type = NVOS32_TYPE_IMAGE;
+    virtAlloc.size = saved->Bytes;
+    virtAlloc.alignment = saved->Alignment >= 0x1000U ? saved->Alignment : 0x1000U;
+    virtAlloc.attr = (NVOS32_ATTR_PAGE_SIZE_4KB << 23) |
+                     (NVOS32_ATTR_LOCATION_PCI << 25) |
+                     (NVOS32_ATTR_PHYSICALITY_NONCONTIGUOUS << 27);
+    virtAlloc.flags = NVOS32_ALLOC_FLAGS_VIRTUAL |
+                      NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
+    virtAlloc.hVASpace = engine->GspVaSpaceHandle;
+    VideoPortZeroMemory(&api, sizeof(api));
+    api.hRoot = engine->GspClientHandle;
+    api.hObjectParent = engine->GspDeviceHandle;
+    api.hObjectNew = dupVa;
+    api.hClass = NV50_MEMORY_VIRTUAL;
+    api.pAllocParms = (NvP64)(ULONG_PTR)&virtAlloc;
+    api.paramsSize = sizeof(virtAlloc);
+    Nv04AllocKernel(&api);
+    if (api.status || !virtAlloc.size) {
+        LogStr("NVX [PRESENT-ALIAS]: virt alloc failed st="); LogHex(api.status);
+        LogStr(" id="); LogHex(saved->Id); LogStr("\n");
+        (void)Nvx3dOpenRmFreeHandle(engine->GspClientHandle,
+                                    engine->GspDeviceHandle, dupMem);
+        return FALSE;
+    }
+
+    VideoPortZeroMemory(&mapDma, sizeof(mapDma));
+    mapDma.hClient = engine->GspClientHandle;
+    mapDma.hDevice = engine->GspDeviceHandle;
+    mapDma.hDma = dupVa;
+    mapDma.hMemory = dupMem;
+    mapDma.length = saved->Bytes;
+    mapDma.flags = (NVOS46_FLAGS_PAGE_SIZE_4KB << 8) |
+                   (NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE << 15);
+    mapDma.dmaOffset = virtAlloc.offset;
+    Nv04MapMemoryDmaKernel(&mapDma);
+    if (mapDma.status || !mapDma.dmaOffset) {
+        LogStr("NVX [PRESENT-ALIAS]: mapDma failed st="); LogHex(mapDma.status);
+        LogStr(" id="); LogHex(saved->Id); LogStr("\n");
+        (void)Nvx3dOpenRmFreeHandle(engine->GspClientHandle,
+                                    engine->GspDeviceHandle, dupVa);
+        (void)Nvx3dOpenRmFreeHandle(engine->GspClientHandle,
+                                    engine->GspDeviceHandle, dupMem);
+        return FALSE;
+    }
+
+    mappedVa = mapDma.dmaOffset;
+    if (Nvx3dLockBuffers()) {
+        PNVX_3D_USER_BUFFER_ENTRY entry = Nvx3dFindBuffer(engine, saved->Id);
+        if (entry && entry->RmMemoryHandle == saved->RmMemoryHandle) {
+            entry->RmKernelMemHandle = dupMem;
+            entry->RmKernelVaHandle = dupVa;
+            entry->RmKernelGpuVa = mappedVa;
+        }
+        Nvx3dUnlockBuffers();
+    }
+    LogStr("NVX [PRESENT-ALIAS]: mapped CE alias id="); LogHex(saved->Id);
+    LogStr(" srcVa="); LogHex(saved->GpuVa);
+    LogStr(" kernelVa="); LogHex(mappedVa);
+    LogStr(" bytes="); LogHex(saved->Bytes); LogStr("\n");
+    *kernelGpuVa = mappedVa;
+    return TRUE;
 }
 
 /* Allocate the GPU mapping through RM while retaining the existing BO table
@@ -2281,6 +2402,13 @@ static BOOLEAN Nvx3dAllocateOpenRmSystemBuffer(
     if (mapDma.status) { LogStr("NVX [OPENRM-SYS]: mapDma failed st="); LogHex(mapDma.status); LogStr("\n"); goto done; }
     gpuVa=mapDma.dmaOffset;
     if (!gpuVa || gpuVa>~0ULL-request->Bytes) goto done;
+    if(request->Bytes>=NVX_GR_CLIENT_BACKING_BYTES) {
+        LogStr("NVX [OPENRM-CHANNEL-BACKING]: memory=");LogHex(memoryHandle);
+        LogStr(" bytes=");LogHex(request->Bytes);LogStr(" gpuVa=");
+        LogHex(gpuVa);LogStr(" virtualAttr=");LogHex(virtualAlloc.attr);
+        LogStr(" physicalAttr=");LogHex(physicalAlloc.attr);
+        LogStr(" pageAlignment=");LogHex(request->Alignment);LogStr("\n");
+    }
 
     VideoPortZeroMemory(&mapCpu,sizeof(mapCpu));
     mapCpu.hClient=client.Client;
@@ -2291,16 +2419,20 @@ static BOOLEAN Nvx3dAllocateOpenRmSystemBuffer(
     mapCpu.hDevice=client.Device;
     mapCpu.hMemory=memoryHandle;
     mapCpu.length=request->Bytes;
+#if NVX_TRACE_HOTPATH
     LogStr("NVX [OPENRM-SYS]: mapCpu begin client=");LogHex(client.Client);
     LogStr(" device=");LogHex(client.Device);
     LogStr(" subdevice=");LogHex(client.Subdevice);
     LogStr(" memory=");LogHex(memoryHandle);
     LogStr(" length=");LogHex(mapCpu.length);
     LogStr(" flags=");LogHex(mapCpu.flags);LogStr("\n");
+#endif
     (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
+#if NVX_TRACE_HOTPATH
     LogStr("NVX [OPENRM-SYS]: mapCpu done st=");LogHex(mapCpu.status);
     LogStr(" address=");LogHex((ULONG64)NvP64_VALUE(mapCpu.pLinearAddress));
     LogStr("\n");
+#endif
     if (mapCpu.status || !mapCpu.pLinearAddress) { LogStr("NVX [OPENRM-SYS]: mapCpu failed st="); LogHex(mapCpu.status); LogStr("\n"); goto done; }
     systemAddress=(PVOID)(ULONG_PTR)mapCpu.pLinearAddress;
     VideoPortZeroMemory(systemAddress,request->Bytes);
@@ -2403,17 +2535,37 @@ BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
     ULONG processId = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
     ULONG i;
     BOOLEAN bound = FALSE;
+    BOOLEAN tokenFound = FALSE;
+    ULONG sessionProcessId = 0;
+    ULONG sessionFlags = 0;
 
     if (!engine || engine->IsSecondaryDisplay || !clientToken ||
         !clientHandle || !deviceHandle || !subdeviceHandle || !vaSpaceHandle ||
-        !processId || !Nvx3dLockBuffers())
+        !processId || !Nvx3dLockBuffers()) {
+        LogStr("NVX [3D-BIND]: rejected arguments engine=");
+        LogHex(engine != NULL);LogStr(" secondary=");
+        LogHex(engine ? engine->IsSecondaryDisplay : 0);
+        LogStr(" pid=");LogHex(processId);LogStr(" token=");
+        LogHex(clientToken);LogStr(" handles=");LogHex(clientHandle);
+        LogStr(",");LogHex(deviceHandle);LogStr(",");
+        LogHex(subdeviceHandle);LogStr(",");LogHex(vaSpaceHandle);
+        LogStr("\n");
         return FALSE;
+    }
     for (i = 0; i < NVX_3D_CLIENT_SESSION_SLOTS; ++i) {
         NVX_3D_CLIENT_SESSION_ENTRY *session =
             &engine->Nvx3dClientSessions[i];
-        if (session->ClientToken != clientToken || session->Closing ||
-            session->ProcessId != processId)
+        if (session->ClientToken != clientToken)
             continue;
+        tokenFound = TRUE;
+        sessionProcessId = session->ProcessId;
+        sessionFlags = (session->Closing ? 1U : 0U) |
+            (session->OpenRmClientHandle ? 2U : 0U) |
+            (session->OpenRmDeviceHandle ? 4U : 0U) |
+            (session->OpenRmSubdeviceHandle ? 8U : 0U) |
+            (session->OpenRmVaSpaceHandle ? 16U : 0U);
+        if (session->Closing || session->ProcessId != processId)
+            break;
         if (session->OpenRmClientHandle || session->OpenRmDeviceHandle ||
             session->OpenRmSubdeviceHandle || session->OpenRmVaSpaceHandle)
             break;
@@ -2425,7 +2577,50 @@ BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
         break;
     }
     Nvx3dUnlockBuffers();
+    if (!bound) {
+        LogStr("NVX [3D-BIND]: rejected token=");LogHex(clientToken);
+        LogStr(" pid=");LogHex(processId);LogStr(" token_found=");
+        LogHex(tokenFound);LogStr(" session_pid=");LogHex(sessionProcessId);
+        LogStr(" session_flags=");LogHex(sessionFlags);LogStr(" slot=");
+        LogHex(i);LogStr("\n");
+    } else {
+        LogStr("NVX [3D-BIND]: bound token=");LogHex(clientToken);
+        LogStr(" pid=");LogHex(processId);LogStr(" client=");
+        LogHex(clientHandle);LogStr(" device=");LogHex(deviceHandle);
+        LogStr(" subdevice=");LogHex(subdeviceHandle);LogStr(" va=");
+        LogHex(vaSpaceHandle);LogStr("\n");
+    }
     return bound;
+}
+
+BOOLEAN Nvx3dCopyUserBufferGpuRange(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG64 gpuVa, PVOID destination, ULONG bytes,
+    ULONG64 *bufferId, ULONG64 *bufferGpuVa, ULONG *bufferBytes)
+{
+    PNVX_DEVICE_EXTENSION engine=(PNVX_DEVICE_EXTENSION)HwDeviceExtension;
+    BOOLEAN copied=FALSE;
+    ULONG i;
+    if(bufferId) *bufferId=0;
+    if(bufferGpuVa) *bufferGpuVa=0;
+    if(bufferBytes) *bufferBytes=0;
+    if(!engine||!clientToken||!gpuVa||!destination||!bytes||
+       !Nvx3dLockBuffers()) return FALSE;
+    for(i=0;i<NVX_3D_USER_BUFFER_SLOTS;i++) {
+        NVX_3D_USER_BUFFER_ENTRY *bo=&engine->Nvx3dBuffers[i];
+        ULONG64 offset;
+        if(!bo->Id||bo->ClientToken!=clientToken||!bo->SystemVirtual||
+           !bo->GpuVa||!bo->Bytes||gpuVa<bo->GpuVa) continue;
+        offset=gpuVa-bo->GpuVa;
+        if(offset>bo->Bytes||bytes>bo->Bytes-offset) continue;
+        VideoPortMoveMemory(destination,(PUCHAR)bo->SystemVirtual+(ULONG)offset,bytes);
+        if(bufferId) *bufferId=bo->Id;
+        if(bufferGpuVa) *bufferGpuVa=bo->GpuVa;
+        if(bufferBytes) *bufferBytes=bo->Bytes;
+        copied=TRUE;
+        break;
+    }
+    Nvx3dUnlockBuffers();
+    return copied;
 }
 
 BOOLEAN Nvx3dOpenRmValidateCurrentSession(PVOID HwDeviceExtension,
@@ -3299,6 +3494,8 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
 {
     NVX_3D_USER_BUFFER_ENTRY *entry=&engine->Nvx3dBuffers[slot];
     ULONG64 id,gpuVa=0,candidate;
+    NVX_OPENRM_CLIENT_HANDLES rmClient;
+    BOOLEAN haveRmClient=FALSE;
     ULONG memoryHandle,alignment=request->Alignment;
     if(alignment<NVX_3D_VRAM_PTE_ALIGNMENT)
         alignment=NVX_3D_VRAM_PTE_ALIGNMENT;
@@ -3332,6 +3529,11 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
     entry->RmMemoryHandle=memoryHandle;
     entry->RmPhysicalOffset=candidate;
     entry->Busy=TRUE;
+#if defined(NVX_OPENRM_FULL_RM) && (!defined(__VXDKERNEL__) || defined(NVX_OPENRM_OS_WIN98))
+    if (engine->OpenRmLifecycleState) {
+        haveRmClient = Nvx3dGetOpenRmClientLocked(engine, request->ClientToken, &rmClient);
+    }
+#endif
     Nvx3dUnlockBuffers();
 
 #if defined(NVX_OPENRM_FULL_RM) && (!defined(__VXDKERNEL__) || defined(NVX_OPENRM_OS_WIN98))
@@ -3376,10 +3578,13 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
         virtAlloc.format = request->MemoryKind;
         virtAlloc.flags = NVOS32_ALLOC_FLAGS_VIRTUAL |
                           NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE;
-        virtAlloc.hVASpace = engine->GspVaSpaceHandle;
+        ULONG useClient = haveRmClient ? rmClient.Client : engine->GspClientHandle;
+        ULONG useDevice = haveRmClient ? rmClient.Device : engine->GspDeviceHandle;
+        ULONG useVaSpace = haveRmClient ? rmClient.VaSpace : engine->GspVaSpaceHandle;
+        virtAlloc.hVASpace = useVaSpace;
         VideoPortZeroMemory(&api, sizeof(api));
-        api.hRoot = engine->GspClientHandle;
-        api.hObjectParent = engine->GspDeviceHandle;
+        api.hRoot = useClient;
+        api.hObjectParent = useDevice;
         api.hObjectNew = vaHandle;
         api.hClass = NV50_MEMORY_VIRTUAL;
         api.pAllocParms = (NvP64)(ULONG_PTR)&virtAlloc;
@@ -3398,8 +3603,8 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
                              rmZAttr;
             physAlloc.format = request->MemoryKind;
             VideoPortZeroMemory(&api, sizeof(api));
-            api.hRoot = engine->GspClientHandle;
-            api.hObjectParent = engine->GspDeviceHandle;
+            api.hRoot = useClient;
+            api.hObjectParent = useDevice;
             api.hObjectNew = memoryHandle;
             api.hClass = NV01_MEMORY_LOCAL_USER;
             api.pAllocParms = (NvP64)(ULONG_PTR)&physAlloc;
@@ -3407,8 +3612,8 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
             Nv04AllocKernel(&api);
             if (!api.status && physAlloc.size) {
                 VideoPortZeroMemory(&mapDma, sizeof(mapDma));
-                mapDma.hClient = engine->GspClientHandle;
-                mapDma.hDevice = engine->GspDeviceHandle;
+                mapDma.hClient = useClient;
+                mapDma.hDevice = useDevice;
                 mapDma.hDma = vaHandle;
                 mapDma.hMemory = memoryHandle;
                 mapDma.length = request->Bytes;
@@ -3420,6 +3625,19 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
                     gpuVa = mapDma.dmaOffset;
                     ok = TRUE;
                 }
+            }
+        }
+        if (ok) {
+            static ULONG s_vramBoLogCount = 0;
+            if (s_vramBoLogCount < 16U) {
+                s_vramBoLogCount++;
+                LogStr("NVX [RM-BO]: VRAM id=");LogHex(id);
+                LogStr(" client=");LogHex(useClient);
+                LogStr(" vaSpace=");LogHex(useVaSpace);
+                LogStr(" gpuVa=");LogHex(gpuVa);
+                LogStr(" bytes=");LogHex(request->Bytes);
+                LogStr(" kind=");LogHex(request->MemoryKind);
+                LogStr("\n");
             }
         }
         if (!ok) {
@@ -3934,6 +4152,14 @@ static BOOLEAN Nvx3dFreeBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 id,
                 return FALSE;
             }
             entry->RmVaHandle=0;
+            if(saved.RmKernelVaHandle)
+                (void)Nvx3dOpenRmFreeHandle(engine->GspClientHandle,
+                                            engine->GspDeviceHandle,
+                                            saved.RmKernelVaHandle);
+            if(saved.RmKernelMemHandle)
+                (void)Nvx3dOpenRmFreeHandle(engine->GspClientHandle,
+                                            engine->GspDeviceHandle,
+                                            saved.RmKernelMemHandle);
             if(!Nvx3dLockBuffers()) return FALSE;
             entry=Nvx3dFindBuffer(engine,id);
             if(entry&&entry->Busy&&entry->RmMemoryHandle==0&&
@@ -3986,10 +4212,18 @@ static BOOLEAN Nvx3dFreeBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 id,
         }
 #if defined(NVX_OPENRM_FULL_RM) && (!defined(__VXDKERNEL__) || defined(NVX_OPENRM_OS_WIN98))
         if (engine->OpenRmLifecycleState) {
+            NVX_OPENRM_CLIENT_HANDLES rmClient;
+            BOOLEAN haveClient = FALSE;
             NVOS00_PARAMETERS freeParams;
+            if (Nvx3dLockBuffers()) {
+                haveClient = Nvx3dGetOpenRmClientLocked(engine,
+                    saved.ClientToken ? saved.ClientToken : clientToken,
+                    &rmClient);
+                Nvx3dUnlockBuffers();
+            }
             VideoPortZeroMemory(&freeParams, sizeof(freeParams));
-            freeParams.hRoot = engine->GspClientHandle;
-            freeParams.hObjectParent = engine->GspDeviceHandle;
+            freeParams.hRoot = haveClient ? rmClient.Client : engine->GspClientHandle;
+            freeParams.hObjectParent = haveClient ? rmClient.Device : engine->GspDeviceHandle;
             freeParams.hObjectOld = saved.RmMemoryHandle;
             Nv01FreeKernel(&freeParams);
             freeParams.hObjectOld = 0x78000000U | ((ULONG)saved.Id & 0x07ffffffU);
@@ -5157,6 +5391,43 @@ BOOLEAN NTAPI HwVidStartIO(
                 sampleHash=(sampleHash^pixel)*16777619UL;
                 /* Ignore X/alpha bytes when counting visible color. */
                 if((j&3U)!=3U&&pixel) sampleNonzero++;
+            }
+        }
+        if(engine->OpenRmLifecycleState && saved.RmApiOwned) {
+            ULONG64 kernelSrcVa=0;
+            if(Nvx3dEnsureKernelGartAlias(engine,&saved,&kernelSrcVa) && kernelSrcVa) {
+                for(i=0;i<count;i++)
+                    rects[i].SrcVa=(rects[i].SrcVa-saved.GpuVa)+kernelSrcVa;
+                saved.RmKernelGpuVa=kernelSrcVa;
+            } else if(saved.SystemVirtual) {
+                PVOID scanoutMapped=NULL;
+                ULONG ri, row;
+                copied=nvx_openrm_get_scanout_cpu_mapping(engine,0,&scanoutMapped)&&scanoutMapped;
+                for(ri=0;ri<count&&copied;ri++) {
+                    const NVX_3D_PRESENT_COPY *r=&copies[ri];
+                    ULONG64 srcBaseOff=(ULONG64)r->SourceY*r->SourcePitch+(ULONG64)r->SourceX*4U;
+                    ULONG64 dstBaseOff=(ULONG64)r->DestinationY*dstPitch+(ULONG64)r->DestinationX*4U;
+                    ULONG rowBytes=r->Width*4U;
+                    const UCHAR *srcPtr=(const UCHAR *)saved.SystemVirtual+srcBaseOff;
+                    UCHAR *dstPtr=(UCHAR *)scanoutMapped+dstBaseOff;
+                    for(row=0;row<r->Height;row++) {
+                        VideoPortMoveMemory(dstPtr+(ULONG64)row*dstPitch,
+                                            (PVOID)(srcPtr+(ULONG64)row*r->SourcePitch),
+                                            rowBytes);
+                    }
+                }
+                if(copied) __sync_synchronize();
+                if(Nvx3dLockBuffers()) {
+                    entry=Nvx3dFindBuffer(engine,saved.Id);
+                    if(entry&&entry->Busy&&entry->GpuVa==saved.GpuVa)
+                        entry->Busy=FALSE;
+                    Nvx3dUnlockBuffers();
+                }
+                if(copied) {
+                    status=NO_ERROR;statusBlock->Information=RequestPacket->InputBufferLength;
+                    s_presentCopyCount++;
+                } else status=ERROR_DEVICE_NOT_READY;
+                break;
             }
         }
         copyReserved=Nvx3dReservePendingCopy(engine,saved.Id,saved.ClientToken,

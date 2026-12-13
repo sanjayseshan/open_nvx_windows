@@ -458,6 +458,9 @@ typedef struct _NVX_3D_USER_BUFFER_ENTRY {
     BOOLEAN GartUnmapPending;
     ULONG RmMemoryHandle;
     ULONG RmVaHandle;
+    ULONG RmKernelMemHandle;
+    ULONG RmKernelVaHandle;
+    ULONG64 RmKernelGpuVa;
     ULONG64 RmPhysicalOffset;
     ULONG64 RmGpuVa;
     BOOLEAN RmMemoryRegistered;
@@ -471,6 +474,9 @@ typedef NVX_3D_USER_BUFFER_ENTRY *PNVX_3D_USER_BUFFER_ENTRY;
 BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
     ULONG clientHandle, ULONG deviceHandle, ULONG subdeviceHandle,
     ULONG vaSpaceHandle);
+BOOLEAN Nvx3dCopyUserBufferGpuRange(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG64 gpuVa, PVOID destination, ULONG bytes,
+    ULONG64 *bufferId, ULONG64 *bufferGpuVa, ULONG *bufferBytes);
 #if defined(NVX_OPENRM_FULL_RM)
 BOOLEAN Nvx3dOpenRmGetSessionHandles(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG *client, ULONG *device, ULONG *subdevice,
@@ -791,6 +797,10 @@ BOOLEAN nvx_nvkms_move_cursor(PNVX_DEVICE_EXTENSION owner, LONG x, LONG y,
 BOOLEAN nvx_openrm_get_scanout_surface(PNVX_DEVICE_EXTENSION owner,
     NvU32 slot, NvU64 bytes, NvU32 *rmClient, NvU32 *rmMemory,
     NvU64 *allocationBytes);
+BOOLEAN nvx_openrm_map_vram_bo(PNVX_DEVICE_EXTENSION owner,
+    NvU32 memoryHandle, NvU64 bytes, NvU64 *gpuVa);
+VOID nvx_openrm_unmap_vram_bo(PNVX_DEVICE_EXTENSION owner,
+    NvU32 memoryHandle, NvU64 gpuVa);
 NV_STATUS nvx_openrm_share_scanout_object_to_client(
     PNVX_DEVICE_EXTENSION owner, NvU32 sourceClient, NvU32 sourceMemory,
     NvU32 targetClient);

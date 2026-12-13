@@ -18,13 +18,22 @@ global __NvxVmmGetSystemTime@0
 global __NvxVmmGetLastUpdatedSystemTime@0
 global __NvxVmmSetGlobalTimeout@12
 global __NvxVmmCancelGlobalTimeout@4
+global __NvxCallOnLargeStack@12
 global _NvxVmmGlobalDpcCallback
 global _NvxVmmGlobalTimeoutCallback
 global _NvxVmmDplibTimeoutCallback
+extern _g_NvxLargeStackBase
+extern _g_NvxLargeStackTop
 extern _NvxVxDRunQueuedDpc@4
 extern _NvxVxDRunDplibTimeout@4
 extern _NvxOpenRmTimeoutCallback@4
 %ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+%define NVX_WIN98_DIAG_TRACE_VMM_PAGES 1
+%endif
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_RANGE
+%define NVX_WIN98_DIAG_TRACE_VMM_PAGES 1
+%endif
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGES
 extern _NvxVmmTracePageAllocation
 extern _NvxVmmTracePageFree
 %endif
@@ -66,7 +75,7 @@ __PageAllocate@32:
     int 0x20
     dd 0x00010053          ; VMM Service 0x53 (_PageAllocate)
     add esp, 32
-%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGES
     push eax                ; Preserve the VMM return value across the trace.
     push dword [ebp + 8]    ; nPages
     push dword [esp + 4]    ; returned base (saved EAX)
@@ -92,7 +101,7 @@ __PageFree@8:
     int 0x20
     dd 0x00010055          ; VMM Service 0x55 (_PageFree)
     add esp, 8
-%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
+%ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGES
     push eax                ; Preserve the VMM status across the trace.
     push dword [ebp + 8]    ; hMem
     call _NvxVmmTracePageFree
@@ -446,4 +455,42 @@ __R0_CloseFile@4:
     pop ebx
     pop ebp
     ret 4
+
+; uint32_t __attribute__((stdcall)) _NvxCallOnLargeStack(void *fn, uint32_t arg1, uint32_t arg2);
+__NvxCallOnLargeStack@12:
+    push ebp
+    mov ebp, esp
+    push ebx
+    mov eax, [ebp + 8]    ; fn
+    mov ecx, [ebp + 12]   ; arg1
+    mov edx, [ebp + 16]   ; arg2
+    mov ebx, [_g_NvxLargeStackTop]
+    test ebx, ebx
+    jz .same_stack
+    cmp esp, [_g_NvxLargeStackBase]
+    jb .switch_stack
+    cmp esp, ebx
+    ja .switch_stack
+.same_stack:
+    push edx
+    push ecx
+    call eax
+    add esp, 8
+    pop ebx
+    pop ebp
+    ret 12
+.switch_stack:
+    push esi
+    mov esi, esp
+    mov esp, ebx
+    push esi
+    push edx
+    push ecx
+    call eax
+    add esp, 8
+    pop esp
+    pop esi
+    pop ebx
+    pop ebp
+    ret 12
 

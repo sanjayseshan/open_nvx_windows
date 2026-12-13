@@ -210,6 +210,12 @@ static BOOLEAN NvxGrOpenRmChannelBacking(PNVX_DEVICE_EXTENSION dev,
     chan->hUserdMemory[0]=memoryHandle;
     chan->userdOffset[0]=*userdOffset;
     chan->hVASpace=0; /* hContextShare supplies the session VA space. */
+    LogStr("NVX [OPENRM-CHANNEL-MEMORY]: handle=");LogHex(memoryHandle);
+    LogStr(" gpuVa=");LogHex(gpuVa);LogStr(" USERD-aperture=");
+    LogHex(aperture);LogStr(" USERD-attribute=");LogHex(attribute);
+    LogStr(" USERD-offset=");LogHex(*userdOffset);LogStr(" GPFIFO-va=");
+    LogHex(chan->gpFifoOffset);LogStr(" GPFIFO-entries=");
+    LogHex(chan->gpFifoEntries);LogStr("\n");
     return TRUE;
 }
 

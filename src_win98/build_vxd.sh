@@ -35,6 +35,9 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET:-0}" = "1" ]; then
         CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET=1"
     fi
+    if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_RANGE:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_TRACE_VMM_PAGE_RANGE=1"
+    fi
     if [ "${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" = "1" ]; then
         CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SERIAL_RM_DEBUG=1"
     fi
@@ -55,6 +58,9 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     fi
     if [ "${NVX_WIN98_DIAG_SKIP_DPLIB:-0}" = "1" ]; then
         CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_DPLIB=1"
+    fi
+    if [ "${NVX_WIN98_DIAG_SKIP_DPLIB_TIMEOUT_CALLBACK:-0}" = "1" ]; then
+        CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_SKIP_DPLIB_TIMEOUT_CALLBACK=1"
     fi
     if [ "${NVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER:-0}" = "1" ]; then
         CFLAGS="$CFLAGS -DNVX_WIN98_DIAG_STOP_AFTER_RM_INIT_ADAPTER=1"
@@ -182,6 +188,9 @@ nasm -f win32 "$SCRIPT_DIR/vxd_entry.asm" -o "$OBJ_DIR/vxd_entry.o"
 VMM_WRAPPER_DEFS=()
 if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET:-0}" = "1" ]; then
     VMM_WRAPPER_DEFS=(-D NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET=1)
+fi
+if [ "${NVX_WIN98_DIAG_TRACE_VMM_PAGE_RANGE:-0}" = "1" ]; then
+    VMM_WRAPPER_DEFS+=(-D NVX_WIN98_DIAG_TRACE_VMM_PAGE_RANGE=1)
 fi
 nasm -f win32 "${VMM_WRAPPER_DEFS[@]}" "$SCRIPT_DIR/shim/vmm_wrappers.asm" -o "$OBJ_DIR/vmm_wrappers.o"
 

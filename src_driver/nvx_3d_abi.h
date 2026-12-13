@@ -662,12 +662,50 @@ Nvx3dValidateNvc0BoundSubchannels(const uint8_t *dwords,
     return 1;
 }
 
+static inline void
+Nvx3dBuildNvc0MethodBitmap(uint32_t bitmap[5][80])
+{
+    uint32_t i,k;
+    for(i=0;i<5U;i++)
+        for(k=0;k<80U;k++)
+            bitmap[i][k]=0U;
+    for(i=0;i<NVX_3D_NVC0_ADDRESS_PAIR_COUNT;i++) {
+        const NVX_3D_NVC0_ADDRESS_PAIR *p=&Nvx3dNvc0AddressPairs[i];
+        uint32_t count=p->IndexCount?p->IndexCount:1U;
+        if(p->Subchannel>=5U) continue;
+        for(k=0;k<count;k++) {
+            uint32_t hiWord=(p->HighMethod+k*p->IndexStride)>>2;
+            uint32_t loWord=(p->LowMethod+k*p->IndexStride)>>2;
+            if(hiWord<2560U) bitmap[p->Subchannel][hiWord>>5]|=(1U<<(hiWord&31U));
+            if(loWord<2560U) bitmap[p->Subchannel][loWord>>5]|=(1U<<(loWord&31U));
+        }
+    }
+}
+
+static inline int
+Nvx3dNvc0MethodMaybeAddress(uint32_t subchannel, uint32_t method)
+{
+    static uint32_t s_bitmap[5][80];
+    static volatile int s_ready;
+    uint32_t word=method>>2;
+    if(subchannel>=5U||word>=2560U) return 0;
+    if(!s_ready) {
+        Nvx3dBuildNvc0MethodBitmap(s_bitmap);
+        __sync_synchronize();
+        s_ready=1;
+    }
+    return (s_bitmap[subchannel][word>>5]&(1U<<(word&31U)))!=0U;
+}
+
 static inline int
 Nvx3dNvc0AddressMethodKind(uint32_t subchannel, uint32_t method,
                            uint32_t *pairIndex, uint32_t *arrayIndex)
 {
     uint32_t lo=0,hi=NVX_3D_NVC0_ADDRESS_PAIR_COUNT,i,delta,element;
     const NVX_3D_NVC0_ADDRESS_PAIR *pair;
+
+    if(!Nvx3dNvc0MethodMaybeAddress(subchannel,method))
+        return 0;
 
     /* The generated table is sorted by (subchannel, high method). Address
      * validation visits every packet payload, and most methods are not BO
@@ -892,13 +930,37 @@ Nvx3dValidateNvc0AddressPacket(const uint8_t *dwords, uint32_t cursor,
     count=(packetHeader>>16)&0x1fffU;
     method=(packetHeader&0x1fffU)<<2;
     if(!count) return 0;
+    /* NON_INC targets one method for every payload dword. */
+    if(packetType==0x60000000U) {
+        int kind=Nvx3dNvc0AddressMethodKind(subchannel,method,NULL,NULL);
+        if(kind==2) {
+            if(failureMethod) *failureMethod=method;
+            if(failureAddress) *failureAddress=Nvx3dBatchReadDword(dwords,cursor+1U);
+            return 0;
+        }
+        if(kind==1) {
+            if(failureMethod) *failureMethod=method;
+            return 0;
+        }
+        return 1;
+    }
+    /* ONE_INC targets `method` for payload 0 and `method+4` for payloads 1..count-1.
+     * Fast-path when neither method is a known address register. */
+    if(packetType==0xa0000000U &&
+       !Nvx3dNvc0MethodMaybeAddress(subchannel,method) &&
+       (count==1U || !Nvx3dNvc0MethodMaybeAddress(subchannel,method+4U))) {
+        return 1;
+    }
     for(i=0;i<count;i++) {
         uint32_t currentMethod=packetType==0x20000000U?
             method+i*4U:
             (packetType==0xa0000000U&&i?method+4U:method);
         uint32_t pairIndex,arrayIndex;
-        int kind=Nvx3dNvc0AddressMethodKind(subchannel,currentMethod,
-                                           &pairIndex,&arrayIndex);
+        int kind;
+        if(!Nvx3dNvc0MethodMaybeAddress(subchannel,currentMethod))
+            continue;
+        kind=Nvx3dNvc0AddressMethodKind(subchannel,currentMethod,
+                                        &pairIndex,&arrayIndex);
         if(kind==2) {
             if(failureMethod) *failureMethod=currentMethod;
             if(failureAddress)

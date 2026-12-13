@@ -97,9 +97,6 @@ void NvxWglRecordNouveauDrawState(const uint32_t *methods,
 #define NVX_DRM_FD_BASE 0x4e580100
 #define NVX_MESA_CLASS_NVE4_P2MF 0x0000a140U
 #define NVX_RM_CLASS_KEPLER_I2M_B 0x0000a140U
-#define NVX_RM_CLASS_AMPERE_DMA_COPY_B 0x0000c7b5U
-#define NVX_RM_CLASS_FERMI_2D_A 0x0000902dU
-#define NVX_RM_CLASS_AMPERE_COMPUTE_B 0x0000c7c0U
 #define NVX_RM_OBJECT_NVC0_M2MF 0xc6970010U
 #define NVX_RM_OBJECT_NVC0_COPY 0xc6970011U
 #define NVX_RM_OBJECT_NVC0_2D 0xc6970012U
@@ -872,7 +869,7 @@ nvx_drm_submit_pushbuf(int fd,
    uint32_t profile_lookup_us = 0, profile_lookup_calls = 0;
    int valid = 0, translated = 0, submit_busy_owned = 0;
    int profile_lock_held = 0;
-   uint32_t failure_stage = 0, failure_index = 0;
+   uint32_t failure_stage = 0, failure_index = 0, failure_detail = 0;
 #if defined(_WIN32) || defined(_WIN64)
    struct nvx_drm_vertex_dump vertex_dumps[NVX_DRM_VERTEX_DUMP_LIMIT];
    uint32_t vertex_dump_count = 0;
@@ -960,15 +957,25 @@ nvx_drm_submit_pushbuf(int fd,
       uint32_t handle;
       if (pushes[i].bo_index >= request->nr_buffers || !bytes ||
           (bytes & 3U) || bytes > UINT32_MAX ||
-          pushes[i].offset > UINT32_MAX)
+          pushes[i].offset > UINT32_MAX) {
+         failure_detail = 1U;
          goto done;
+      }
       handle = buffers[pushes[i].bo_index].handle;
       slot = nvx_drm_find_bo_locked(device, handle);
-      if (!slot || !slot->bo.shadow || !slot->bo.map_count ||
-          pushes[i].offset > slot->bo.allocation.Bytes ||
-          bytes > slot->bo.allocation.Bytes - pushes[i].offset ||
-          bytes / sizeof(uint32_t) > NVX_3D_MAX_PUSH_DWORDS - dword_count)
+      if (!slot || !slot->bo.shadow || !slot->bo.map_count) {
+         failure_detail = 2U;
          goto done;
+      }
+      if (pushes[i].offset > slot->bo.allocation.Bytes ||
+          bytes > slot->bo.allocation.Bytes - pushes[i].offset) {
+         failure_detail = 3U;
+         goto done;
+      }
+      if (bytes / sizeof(uint32_t) > NVX_3D_MAX_PUSH_DWORDS - dword_count) {
+         failure_detail = 4U;
+         goto done;
+      }
       memcpy(batch + sizeof(header) +
              (size_t)NVX_3D_MAX_BATCH_BUFFERS * sizeof(references[0]) +
              (size_t)dword_count * sizeof(uint32_t),
@@ -1448,8 +1455,13 @@ done:
                                   failure_index, request->nr_buffers,
                                   request->nr_push, dword_count,
                                   reference_count, request->nr_relocs);
-   fprintf(stderr, "[NVX_XF86DRM] submit_pushbuf failed stage=%u index=%u bufs=%u pushes=%u dwords=%u refs=%u relocs=%u\n",
-           failure_stage, failure_index, request->nr_buffers, request->nr_push, dword_count, reference_count, request->nr_relocs);
+   fprintf(stderr, "[NVX_XF86DRM] submit_pushbuf failed stage=%u index=%u detail=%u bo_index=%u handle=%u offset=%llu bytes=%llu bufs=%u pushes=%u dwords=%u refs=%u relocs=%u\n",
+           failure_stage, failure_index, failure_detail,
+           failure_stage == 5U && failure_index < request->nr_push ? pushes[failure_index].bo_index : 0U,
+           failure_stage == 5U && failure_index < request->nr_push && pushes[failure_index].bo_index < request->nr_buffers ? buffers[pushes[failure_index].bo_index].handle : 0U,
+           (unsigned long long)(failure_stage == 5U && failure_index < request->nr_push ? pushes[failure_index].offset : 0U),
+           (unsigned long long)(failure_stage == 5U && failure_index < request->nr_push ? pushes[failure_index].length : 0U),
+           request->nr_buffers, request->nr_push, dword_count, reference_count, request->nr_relocs);
    return 0;
 }
 #endif
@@ -1837,14 +1849,33 @@ nvx_drm_nvif_sclass(int fd, void *data, unsigned long size)
           ioctl->token, device->device.NouveauChannelHandle) &&
        device->device.NouveauGraphicsObjectHandle) {
       found = 1;
-      classes[class_count++] = NVX_MESA_CLASS_NVE4_P2MF;
-      if (device->device.caps.Features & NVX_3D_FEATURE_NVC0_COPY_OBJECT)
-         classes[class_count++] = NVX_RM_CLASS_AMPERE_DMA_COPY_B;
-      if (device->device.caps.Features & NVX_3D_FEATURE_NVC0_2D_OBJECT)
-         classes[class_count++] = NVX_RM_CLASS_FERMI_2D_A;
-      if (device->device.NouveauComputeObjectHandle)
-         classes[class_count++] = NVX_RM_CLASS_AMPERE_COMPUTE_B;
-      classes[class_count++] = device->device.caps.GraphicsClass;
+      /* Report the classes leased from OpenRM for this GPU. Fixed Ampere
+       * class IDs make Nouveau select Ampere engines on Turing (e.g. C7C0
+       * instead of C5C0), so the first SET_OBJECT packet cannot be translated
+       * to the per-channel RM classEngineID and the whole batch is rejected. */
+      if (device->device.NouveauObjectBindingCount > 2U &&
+          device->device.NouveauObjectBindings[2].UserClass)
+         classes[class_count++] =
+            device->device.NouveauObjectBindings[2].UserClass;
+      if ((device->device.caps.Features & NVX_3D_FEATURE_NVC0_COPY_OBJECT) &&
+          device->device.NouveauObjectBindingCount > 4U &&
+          device->device.NouveauObjectBindings[4].UserClass)
+         classes[class_count++] =
+            device->device.NouveauObjectBindings[4].UserClass;
+      if ((device->device.caps.Features & NVX_3D_FEATURE_NVC0_2D_OBJECT) &&
+          device->device.NouveauObjectBindingCount > 3U &&
+          device->device.NouveauObjectBindings[3].UserClass)
+         classes[class_count++] =
+            device->device.NouveauObjectBindings[3].UserClass;
+      if (device->device.NouveauComputeObjectHandle &&
+          device->device.NouveauObjectBindingCount > 1U &&
+          device->device.NouveauObjectBindings[1].UserClass)
+         classes[class_count++] =
+            device->device.NouveauObjectBindings[1].UserClass;
+      if (device->device.NouveauObjectBindingCount &&
+          device->device.NouveauObjectBindings[0].UserClass)
+         classes[class_count++] =
+            device->device.NouveauObjectBindings[0].UserClass;
       nvx_drm_status.LastSclassResult = 0;
       nvx_drm_status.LastSclassCount = class_count;
       for (i = 0; i < class_count; i++)
@@ -1888,23 +1919,30 @@ nvx_drm_rm_object_for_class(const NVX_WINSYS_DEVICE *device, uint32_t oclass,
       *rm_class = oclass;
       return device->NouveauGraphicsObjectHandle;
    }
-   if (oclass == NVX_RM_CLASS_AMPERE_COMPUTE_B &&
+   if (device->NouveauObjectBindingCount > 1U &&
+       oclass == device->NouveauObjectBindings[1].UserClass &&
        device->NouveauComputeObjectHandle) {
       *rm_class = oclass;
       return device->NouveauComputeObjectHandle;
    }
    if ((oclass == NVX_RM_CLASS_KEPLER_I2M_B ||
+        (device->NouveauObjectBindingCount > 2U &&
+         oclass == device->NouveauObjectBindings[2].UserClass) ||
         oclass == NVX_MESA_CLASS_NVE4_P2MF) &&
        device->NouveauGraphicsObjectHandle) {
-      *rm_class = NVX_RM_CLASS_KEPLER_I2M_B;
+      *rm_class = device->NouveauObjectBindingCount > 2U ?
+         device->NouveauObjectBindings[2].UserClass :
+         NVX_RM_CLASS_KEPLER_I2M_B;
       return NVX_RM_OBJECT_NVC0_M2MF;
    }
-   if (oclass == NVX_RM_CLASS_AMPERE_DMA_COPY_B &&
+   if (device->NouveauObjectBindingCount > 4U &&
+       oclass == device->NouveauObjectBindings[4].UserClass &&
        (device->caps.Features & NVX_3D_FEATURE_NVC0_COPY_OBJECT)) {
       *rm_class = oclass;
       return NVX_RM_OBJECT_NVC0_COPY;
    }
-   if (oclass == NVX_RM_CLASS_FERMI_2D_A &&
+   if (device->NouveauObjectBindingCount > 3U &&
+       oclass == device->NouveauObjectBindings[3].UserClass &&
        (device->caps.Features & NVX_3D_FEATURE_NVC0_2D_OBJECT)) {
       *rm_class = oclass;
       return NVX_RM_OBJECT_NVC0_2D;

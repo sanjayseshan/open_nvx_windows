@@ -1,10 +1,10 @@
 # NVX: Open source NVIDIA Drivers for Windows
 
-This project develops experimental NVIDIA display drivers for Windows XP and Windows 98 SE. The XP miniport uses NVIDIA OpenRM 535 and upstream NVKMS behavior for Turing, Ampere, and Ada Lovelace device families. The XP path is family-aware in code, but hardware validation currently covers one Ampere GA104 device (RTX 3070). Device IDs in an INF or OpenRM table are not proof of working hardware support. Windows 98 uses a separate experimental Ampere-oriented bootstrap.
+This project develops experimental NVIDIA display drivers for Windows XP and Windows 98 SE. The XP miniport uses NVIDIA OpenRM 535 and upstream NVKMS behavior, with shared code intended for Turing, Ampere, and Ada Lovelace. Runtime support is not established by family tables or successful builds. The RTX 3070 has completed local XP x64/WoW64 WGL tests. On the GTX 1660 `.509` VM, the Mesa software fallback has been removed and the NVC0 hardware screen/channel now initialize, but fence completion fails and the captured render target is black; 3D acceleration remains incomplete and physical scanout is unverified. RTX 3080 and 3080 Ti issues from `.507` remain unresolved. Windows 98 uses a separate experimental bootstrap.
 
 ### Driver version and XP packages
 
-Current NVX XP driver version: **535.113.01.500** based on Nvidia open drivers **535.113.01**;
+Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
 
 
 
@@ -74,41 +74,41 @@ Current NVX XP driver version: **535.113.01.500** based on Nvidia open drivers *
     <tr>
       <td><strong>Windows 2000</strong></td>
       <td>XDDM</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
+      <td align="center">🟨</td>
       <td align="center">🟥</td>
-      <td></td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">⬜</td>
+      <td align="center">🟥</td>
+      <td>GTX 1660 `.509`: NVC0 screen/channel initialize; fence timeout and black render capture. RTX 3070 WGL path tested on `.507`; `.509` regression retest is inconclusive.</td>
     </tr>
     <tr>
       <td><strong>Windows XP x64</strong></td>
       <td>XDDM</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
+      <td align="center">🟨</td>
       <td align="center">🟥</td>
-      <td></td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td>GTX 1660 `.509`: NVC0 screen/channel initialize; fence timeout and black render capture. RTX 3070 WGL path tested on `.507`; `.509` regression retest is inconclusive.</td>
     </tr>
     <tr>
       <td><strong>Windows XP x86</strong></td>
       <td>XDDM</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td align="center">⬜</td>
+      <td>Native XP x86 hardware acceleration not validated; WoW64 tests run on XP x64.</td>
     </tr>
     <tr>
       <td><strong>ReactOS</strong></td>
@@ -184,26 +184,30 @@ Current NVX XP driver version: **535.113.01.500** based on Nvidia open drivers *
   <li>🟢 <strong>Compatibility mode</strong></li>
   <li>🟨 <strong>Experimental</strong></li>
   <li>🟥 <strong>No support</strong></li>
+  <li>⬜ <strong>Not validated</strong></li>
 </ul>
 
 <blockquote>
-  <p><strong>Note:</strong> Only the following have been tested, other support is assumed:</p>
+  <p><strong>Note:</strong> Builds and device IDs do not establish runtime support. Current hardware evidence:</p>
   <ul>
     <li>Windows XP x64, Windows XP x86, Windows 98SE</li>
-    <li>Nvidia RTX 3070</li>
+    <li>NVIDIA RTX 3070: XP x64/WoW64 WGL suite and rendered captures</li>
+    <li>NVIDIA GTX 1660: `.509` XP x64 Mesa selects `NV168` and opens an NVC0 channel, but fence timeout leaves the render capture black</li>
   </ul>
 </blockquote>
 
 ### Tested Operating System Support
-* **Windows XP Professional x64 Edition (NT 5.2):** Main target. Full support. Tested in VM and baremetal.
-* **Windows XP Professional x86 (NT 5.1):** Separate 32-bit build target. Tested in VM with passthrough.
+* **Windows XP Professional x64 Edition (NT 5.2):** Main target; experimental. RTX 3070 WGL tests pass locally on `.507`; `.509` regression retest is inconclusive. GTX 1660 `.509` now creates an NVC0 screen/channel but has fence timeouts and a black render capture; physical output is unverified.
+* **Windows XP Professional x86 (NT 5.1):** Separate 32-bit build target. Native x86 hardware acceleration is not currently validated.
 * **Windows 98 Second Edition (SE, 4.10):** Experimental, single-monitor target with an Ampere-oriented bootstrap. 2D and 3D acceleration are partial and somewhat unreliable. Tested in VM with passthrough.
 * **Windows 95/ME/2000/Vista/7 and ReactOS:** Expected compatibility but untested.
 
 ### Hardware Validation & GPU Scope
 * **Host Platform:** AMD AM5 (Ryzen 9000 series, IOMMU / VFIO passthrough)
-* **Validated GPU:** NVIDIA GeForce RTX 3070, GA104, PCI device ID `10DE:2488`.
-* **Tested Displays:** Dual-monitor setup (1x 2560×1440 @ 32bpp True Color + 1x 1920×1080 @ 32bpp True Color). High refresh rates (tested up to 165HZ) do work. Display port is tested, HDMI should work.
+* **Validated GPU path:** NVIDIA GeForce RTX 3070, GA104, PCI device ID `10DE:2488`, for the recorded XP x64/WoW64 WGL tests. This does not establish the same behavior on other cards.
+* **GTX 1660 status:** GTX 1660 XP x64 `.509` VM reaches OpenRM initialization and matching GDI/RM memory readback, but NVC0 fences time out and the 3D suite fails. Physical monitor output and complete accelerated 2D are not confirmed.
+* **Other cards:** RTX 3080 and RTX 3080 Ti `.507` failures remain unresolved; current `.509` retests are needed.
+* **Tested Displays:** RTX 3070 dual-monitor setup (2560×1440 and 1920×1080, 32bpp); refresh up to 165 Hz. This is not a GTX 1660 physical-output result.
 * **OpenRM XP install matches:** 209 Turing, Ampere, and Ada PCI IDs generated from NVIDIA 535 device names. This is an install/build scope only. Ada has no 3D acceleration support.
 ---
 
@@ -215,15 +219,15 @@ Current NVX XP driver version: **535.113.01.500** based on Nvidia open drivers *
 | **Kernel Component** | `nvxmp.sys` (32-bit video miniport driver, built as `nvxmp32.sys`) | `nvxmp.sys` (64-bit video miniport driver) | `nvx.vxd` (32-bit LE Virtual Device Driver) |
 | **Display Component** | `nvxdisp.dll` (32-bit GDI display driver, built as `nvxdisp32.dll`) | `nvxdisp.dll` (64-bit GDI display driver) | `nvx.drv` (Head 0); optional `nvx2.drv` Head 1 build |
 | **2D Acceleration Engine** | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | GPU-backed 32bpp GDI solid fills via VxD/OpenRM; CPU fallback for other operations |
-| **3D Acceleration Engine** | OpenRM NVC0 path builds; family runtime unverified | OpenRM NVC0 path builds; visible 3DMark05 run confirmed on RTX 3070 | Experimental x86 Mesa/Nouveau and Nine; app coverage remains unreliable |
-| **Hardware Bootstrap** | OpenRM 535; family-aware source path, runtime unverified | OpenRM 535; visible RTX 3070 output confirmed | Experimental legacy GSP bootstrap; Ampere-oriented and not broadly validated |
+| **3D Acceleration Engine** | OpenRM NVC0 path builds; native XP x86 hardware runtime unvalidated | RTX 3070 WGL path tested on `.507`; GTX 1660 `.509` screen/channel initialize but fence timeout leaves rendering incomplete | Experimental x86 Mesa/Nouveau and Nine; app coverage remains unreliable |
+| **Hardware Bootstrap** | OpenRM 535; native XP x86 runtime unvalidated | OpenRM 535; RTX 3070 `.507` tested, GTX 1660 `.509` initializes NVC0 but submission completion is unresolved | Experimental legacy GSP bootstrap; not broadly validated |
 | **Multi-Monitor Method** | Windows XP XDDM multi-head scanout surfaces / DualView | Windows XP XDDM multi-head scanout surfaces / DualView | Win98 single-monitor package; native EVO reports both heads active, GDI dual-view partially validated |
 | **Tested Resolutions** | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 @ 32bpp primary; GSP/EVO modeset and matching 10,240-byte pitch boot-tested |
 
 ---
 ## Architecture
 
-The diagrams show the implemented data flow and current boundaries. XP x64 is the primary target; its diagram includes both native x64 applications and 32-bit applications running under WoW64. Native XP x86 is a separate build. OpenGL uses Mesa/Nouveau; x86 D3D9 can use Gallium Nine, while WineD3D supplies the compatibility paths. Hardware validation is currently limited to an RTX 3070 (GA104, `10DE:2488`); family-aware source paths do not establish support for other GPUs.
+The diagrams show the implemented data flow and current boundaries. XP x64 is the primary target; its diagram includes both native x64 applications and 32-bit applications running under WoW64. Native XP x86 is a separate build and does not inherit WoW64 test results. OpenGL uses Mesa/Nouveau; x86 D3D9 can use Gallium Nine, while WineD3D supplies compatibility paths. RTX 3070 XP x64/WoW64 WGL has passed; GTX 1660 `.509` reaches GDI/RM readback but its 3D suite fails. Family-aware source paths do not establish support for other GPUs.
 
 ### Windows XP x64
 
@@ -263,7 +267,7 @@ flowchart TB
     ICD32 -->|NVX winsys ABI / escapes| MP
     NINE -->|Gallium Nouveau winsys / escapes| MP
   end
-  subgraph GPU[Turing / Ampere / Ada GPU<br/>XP path family-aware; RTX 3070 tested]
+  subgraph GPU[Turing / Ampere / Ada GPU<br/>shared XP path; 3070 tested, 1660 under diagnosis]
     RM[GSP-RM firmware<br/>RPC-managed resources]
     CE[Copy Engine / display scanout]
     GR[3D engine<br/>channel and submission path]
@@ -298,7 +302,7 @@ flowchart TB
     ICD -->|NVX winsys ABI / escapes| MP
     NINE -->|Gallium Nouveau winsys / escapes| MP
   end
-  subgraph GPU[Turing / Ampere / Ada GPU<br/>XP path family-aware; RTX 3070 tested]
+  subgraph GPU[Turing / Ampere / Ada GPU<br/>shared XP path; native x86 hardware unvalidated]
     RM[GSP-RM firmware<br/>RPC-managed resources]
     CE[Copy Engine / display scanout]
     GR[3D engine<br/>channel and submission path]

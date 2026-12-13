@@ -39,7 +39,32 @@ typedef struct NVX_WINSYS_DEVICE {
    NVX_3D_NVC0_OBJECT_BINDING NouveauObjectBindings[5];
    uint32_t NouveauObjectBindingCount;
    uint64_t CompletedFence;
+   uint32_t InitFailure;
+   int32_t InitFailureEscapeResult;
+   uint32_t InitFailureOutputSize;
+   uint32_t InitFailureOutputOperation;
+   uint32_t InitFailureOutputApiBytes;
+   uint32_t InitFailureOutputReserved;
 } NVX_WINSYS_DEVICE;
+
+enum {
+   NVX_WINSYS_INIT_OK = 0,
+   NVX_WINSYS_INIT_BAD_ARGUMENT = 1,
+   NVX_WINSYS_INIT_QUERY_CAPS_CALL = 2,
+   NVX_WINSYS_INIT_QUERY_CAPS_ABI = 3,
+   NVX_WINSYS_INIT_RM_CLIENT = 10,
+   NVX_WINSYS_INIT_RM_DEVICE = 11,
+   NVX_WINSYS_INIT_RM_VASPACE = 12,
+   NVX_WINSYS_INIT_RM_SUBDEVICE = 13,
+   NVX_WINSYS_INIT_RM_GRAPHICS_CLASS = 14,
+   NVX_WINSYS_INIT_RM_TOPOLOGY = 15,
+   NVX_WINSYS_INIT_RM_SESSION_OPEN = 20,
+   NVX_WINSYS_INIT_RM_SESSION_BIND = 21,
+   NVX_WINSYS_INIT_LEGACY_CAPS = 30,
+   NVX_WINSYS_INIT_HDC_MISSING = 40,
+   NVX_WINSYS_INIT_HDC_MONITOR = 41,
+   NVX_WINSYS_INIT_HDC_CREATE = 42
+};
 
 int NvxWinsysInit(NVX_WINSYS_DEVICE *device, NVX_WINSYS_ESCAPE escape,
                   void *opaque);

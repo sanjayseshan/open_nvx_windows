@@ -233,14 +233,8 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
         memcpy(&request,pvIn,sizeof(request));
         if(request.Size!=sizeof(request)||request.Reserved||
            request.ApiBytes>sizeof(request.Api)||
-           (request.Operation!=NVX_OPENRM_RMAPI_ALLOC&&
-            request.Operation!=NVX_OPENRM_RMAPI_FREE&&
-            request.Operation!=NVX_OPENRM_RMAPI_CONTROL&&
-            request.Operation!=NVX_OPENRM_RMAPI_MAP_MEMORY&&
-            request.Operation!=NVX_OPENRM_RMAPI_UNMAP_MEMORY&&
-            request.Operation!=NVX_OPENRM_RMAPI_DUP_OBJECT&&
-            request.Operation!=NVX_OPENRM_RMAPI_SHARE&&
-            request.Operation!=NVX_OPENRM_RMAPI_ALLOC_WITH_ACCESS))
+           request.Operation<NVX_OPENRM_RMAPI_ALLOC||
+           request.Operation>NVX_OPENRM_RMAPI_SHARE_SCANOUT)
             return 0;
         code=IOCTL_NVX_OPENRM_RMAPI;break;
     }

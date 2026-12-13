@@ -483,9 +483,38 @@ nvx_wgl_set_hdc(HDC hdc)
          ready = 0;
    }
    InterlockedExchange(&nvx_bridge_winsys_ready, ready);
+   if (!ready) {
+      char message[160];
+      wsprintfA(message,
+         "NVX bridge: HDC winsys/DRM registration failed stage=%lu fd=%ld esc=%ld out=%lu/%lu/%lu/%lu",
+         (unsigned long)nvx_bridge_winsys.InitFailure,
+         (long)InterlockedCompareExchange(&nvx_bridge_drm_fd, 0, 0),
+         (long)nvx_bridge_winsys.InitFailureEscapeResult,
+         (unsigned long)nvx_bridge_winsys.InitFailureOutputSize,
+         (unsigned long)nvx_bridge_winsys.InitFailureOutputOperation,
+         (unsigned long)nvx_bridge_winsys.InitFailureOutputApiBytes,
+         (unsigned long)nvx_bridge_winsys.InitFailureOutputReserved);
+      nvx_bridge_trace(message);
+   } else {
+      char message[192];
+      wsprintfA(message,
+         "NVX bridge winsys ready fd=%ld class=%08lx chipset=%08lx features=%08lx openrm=%lu graph=%08lx client=%08lx device=%08lx subdevice=%08lx",
+         (long)InterlockedCompareExchange(&nvx_bridge_drm_fd, 0, 0),
+         (unsigned long)nvx_bridge_winsys.caps.GraphicsClass,
+         (unsigned long)nvx_bridge_winsys.caps.Chipset,
+         (unsigned long)nvx_bridge_winsys.caps.Features,
+         (unsigned long)nvx_bridge_winsys.OpenRmReady,
+         (unsigned long)nvx_bridge_winsys.OpenRmGraphUnits,
+         (unsigned long)nvx_bridge_winsys.OpenRmClientHandle,
+         (unsigned long)nvx_bridge_winsys.OpenRmDeviceHandle,
+         (unsigned long)nvx_bridge_winsys.OpenRmSubdeviceHandle);
+      nvx_bridge_trace(message);
+   }
    ready = ready && NvxNouveauDeviceInitFromWinsys(
       &nvx_bridge_nouveau_device, &nvx_bridge_winsys);
    InterlockedExchange(&nvx_bridge_nouveau_device_ready, ready);
+   nvx_bridge_trace(ready ? "NVX bridge: Nouveau device accepted" :
+                            "NVX bridge: Nouveau device rejected");
    if (ready) {
       InterlockedExchange(&nvx_bridge_nouveau_device_id,
                           (LONG)nvx_bridge_nouveau_device.device_id);
@@ -833,6 +862,7 @@ struct pipe_screen *
 nvx_wgl_create_native_nouveau_screen(void)
 {
    int fd = nvx_wgl_xf86drm_fd();
+   int registered;
    struct pipe_screen *screen;
 
    if (nvx_bridge_cached_nouveau_screen) {
@@ -842,8 +872,18 @@ nvx_wgl_create_native_nouveau_screen(void)
 
    InterlockedExchange(&nvx_bridge_nouveau_init_failed, 0);
    nvx_bridge_nouveau_trace("Nouveau screen create begin");
-   if (fd <= 0 || !NvxXf86DrmIsRegistered(fd))
+   if (fd <= 0) {
+      nvx_bridge_nouveau_trace("Nouveau screen gate: no registered DRM fd");
       return NULL;
+   }
+   registered = NvxXf86DrmIsRegistered(fd);
+   if (!registered) {
+      char message[96];
+      wsprintfA(message, "Nouveau screen gate: fd %ld is not registered",
+                (long)fd);
+      nvx_bridge_nouveau_trace(message);
+      return NULL;
+   }
    NvxNouveauBoPoolEnable(1);
    screen = nouveau_drm_screen_create(fd);
    fprintf(stderr, "[NVX_WGL] nouveau_drm_screen_create(fd=%d) -> %p\n",
