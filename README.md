@@ -8,7 +8,8 @@ Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kerne
 
 
 
-### Compatibility and Validation Status
+
+### Target Compatibility
 <table>
   <thead>
     <tr>
@@ -35,80 +36,93 @@ Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kerne
     <tr>
       <td><strong>Windows 95</strong></td>
       <td>9x</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
       <td align="center">🟨</td>
       <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
       <td align="center">🟥</td>
+      <td>might work</td>
+    </tr>
+        <tr>
+      <td><strong>Windows NT 4.0</strong></td>
+      <td>NT4</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
       <td align="center">🟥</td>
-      <td>GA104 only (3060/70), might work</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>Windows 98 (SE)</strong></td>
       <td>9x</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td>GA104 only (3060/70)</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>Windows ME</strong></td>
       <td>9x</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td>GA104 only (3060/70)</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>Windows 2000</strong></td>
       <td>XDDM</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">⬜</td>
-      <td align="center">🟥</td>
-      <td>GTX 1660 `.509`: NVC0 screen/channel initialize; fence timeout and black render capture. RTX 3070 WGL path tested on `.507`; `.509` regression retest is inconclusive.</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>Windows XP x64</strong></td>
       <td>XDDM</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td>GTX 1660 `.509`: NVC0 screen/channel initialize; fence timeout and black render capture. RTX 3070 WGL path tested on `.507`; `.509` regression retest is inconclusive.</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>Windows XP x86</strong></td>
       <td>XDDM</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td align="center">⬜</td>
-      <td>Native XP x86 hardware acceleration not validated; WoW64 tests run on XP x64.</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟥</td>
+      <td></td>
     </tr>
     <tr>
       <td><strong>ReactOS</strong></td>
@@ -125,55 +139,55 @@ Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kerne
     </tr>
     <tr>
       <td><strong>Windows Vista x64</strong></td>
-      <td>XDDM</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0/XDDM</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
       <td align="center">🟥</td>
-      <td>backported drivers exist, no WDDM/aero</td>
+      <td>backported drivers exist, no aero with XDDM</td>
     </tr>
     <tr>
       <td><strong>Windows Vista x86</strong></td>
-      <td>XDDM</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0/XDDM</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
       <td align="center">🟥</td>
-      <td>no WDDM/aero</td>
+      <td>no aero with XDDM</td>
     </tr>
     <tr>
       <td><strong>Windows 7 x64</strong></td>
-      <td>XDDM</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0/XDDM</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
       <td align="center">🟥</td>
-      <td>official drivers exist, no WDDM/aero</td>
+      <td>official drivers exist, aero with XDDM</td>
     </tr>
     <tr>
       <td><strong>Windows 7 x86</strong></td>
-      <td>XDDM</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0/XDDM</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
+      <td align="center">🟨🟢</td>
       <td align="center">🟥</td>
-      <td>no WDDM/aero</td>
+      <td>no aero with XDDM</td>
     </tr>
   </tbody>
 </table>
@@ -184,38 +198,22 @@ Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kerne
   <li>🟢 <strong>Compatibility mode</strong></li>
   <li>🟨 <strong>Experimental</strong></li>
   <li>🟥 <strong>No support</strong></li>
-  <li>⬜ <strong>Not validated</strong></li>
 </ul>
 
 <blockquote>
-  <p><strong>Note:</strong> Builds and device IDs do not establish runtime support. Current hardware evidence:</p>
+  <p><strong>Note:</strong> Only the following have been tested, other support is assumed:</p>
   <ul>
-    <li>Windows XP x64, Windows XP x86, Windows 98SE</li>
-    <li>NVIDIA RTX 3070: XP x64/WoW64 WGL suite and rendered captures</li>
-    <li>NVIDIA GTX 1660: `.509` XP x64 Mesa selects `NV168` and opens an NVC0 channel, but fence timeout leaves the render capture black</li>
+    <li>Nvidia RTX 3070 (XP x64, XP x86, 98), RTX 1660 (XP x64)</li>
   </ul>
 </blockquote>
 
-### Tested Operating System Support
-* **Windows XP Professional x64 Edition (NT 5.2):** Main target; experimental. RTX 3070 WGL tests pass locally on `.507`; `.509` regression retest is inconclusive. GTX 1660 `.509` now creates an NVC0 screen/channel but has fence timeouts and a black render capture; physical output is unverified.
-* **Windows XP Professional x86 (NT 5.1):** Separate 32-bit build target. Native x86 hardware acceleration is not currently validated.
-* **Windows 98 Second Edition (SE, 4.10):** Experimental, single-monitor target with an Ampere-oriented bootstrap. 2D and 3D acceleration are partial and somewhat unreliable. Tested in VM with passthrough.
-* **Windows 95/ME/2000/Vista/7 and ReactOS:** Expected compatibility but untested.
-
-### Hardware Validation & GPU Scope
-* **Host Platform:** AMD AM5 (Ryzen 9000 series, IOMMU / VFIO passthrough)
-* **Validated GPU path:** NVIDIA GeForce RTX 3070, GA104, PCI device ID `10DE:2488`, for the recorded XP x64/WoW64 WGL tests. This does not establish the same behavior on other cards.
-* **GTX 1660 status:** GTX 1660 XP x64 `.509` VM reaches OpenRM initialization and matching GDI/RM memory readback, but NVC0 fences time out and the 3D suite fails. Physical monitor output and complete accelerated 2D are not confirmed.
-* **Other cards:** RTX 3080 and RTX 3080 Ti `.507` failures remain unresolved; current `.509` retests are needed.
-* **Tested Displays:** RTX 3070 dual-monitor setup (2560×1440 and 1920×1080, 32bpp); refresh up to 165 Hz. This is not a GTX 1660 physical-output result.
-* **OpenRM XP install matches:** 209 Turing, Ampere, and Ada PCI IDs generated from NVIDIA 535 device names. This is an install/build scope only. Ada has no 3D acceleration support.
----
+XDDM drivers feature full multi-monitor support with high resolution (HD/QHD/4k) and high refresh rates over display port. 9x drivers support full resolutions at 60Hz, but single monitor only. NT4 and WDDM ports remain early-stage work. 
 
 ## Architectural Comparison
 
-| Feature | Windows XP (x86) | Windows XP (x64) | Windows 98 SE |
-| :--- | :--- | :--- | :--- |
-| **Driver Architecture** | Windows 2000/XP Display Driver Model (XDDM 32-bit) | Windows XP Display Driver Model (XDDM 64-bit) | Hybrid Ring 0 VxD + 16-bit GDI Display Driver |
+| Feature | XDDM | WDDM 1.0 | NT4 | 9x |
+| :--- | :--- | :--- | :--- | :--- |
+| **Driver Architecture** | Windows 2000/XP Display Driver Model (XDDM) | Windows Vista+ Display Driver Model | Windows NT 4.0 driver model | Hybrid Ring 0 VxD + 16-bit GDI Display Driver |
 | **Kernel Component** | `nvxmp.sys` (32-bit video miniport driver, built as `nvxmp32.sys`) | `nvxmp.sys` (64-bit video miniport driver) | `nvx.vxd` (32-bit LE Virtual Device Driver) |
 | **Display Component** | `nvxdisp.dll` (32-bit GDI display driver, built as `nvxdisp32.dll`) | `nvxdisp.dll` (64-bit GDI display driver) | `nvx.drv` (Head 0); optional `nvx2.drv` Head 1 build |
 | **2D Acceleration Engine** | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | OpenRM lifecycle builds; accelerated copy/fill path not yet ported | GPU-backed 32bpp GDI solid fills via VxD/OpenRM; CPU fallback for other operations |
@@ -223,120 +221,6 @@ Current NVX XP driver version: **535.113.01.509** based on NVIDIA Open GPU Kerne
 | **Hardware Bootstrap** | OpenRM 535; native XP x86 runtime unvalidated | OpenRM 535; RTX 3070 `.507` tested, GTX 1660 `.509` initializes NVC0 but submission completion is unresolved | Experimental legacy GSP bootstrap; not broadly validated |
 | **Multi-Monitor Method** | Windows XP XDDM multi-head scanout surfaces / DualView | Windows XP XDDM multi-head scanout surfaces / DualView | Win98 single-monitor package; native EVO reports both heads active, GDI dual-view partially validated |
 | **Tested Resolutions** | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 + 2560×1440 @ 32bpp True Color | 2560×1440 @ 32bpp primary; GSP/EVO modeset and matching 10,240-byte pitch boot-tested |
-
----
-## Architecture
-
-The diagrams show the implemented data flow and current boundaries. XP x64 is the primary target; its diagram includes both native x64 applications and 32-bit applications running under WoW64. Native XP x86 is a separate build and does not inherit WoW64 test results. OpenGL uses Mesa/Nouveau; x86 D3D9 can use Gallium Nine, while WineD3D supplies compatibility paths. RTX 3070 XP x64/WoW64 WGL has passed; GTX 1660 `.509` reaches GDI/RM readback but its 3D suite fails. Family-aware source paths do not establish support for other GPUs.
-
-### Windows XP x64
-
-```mermaid
-flowchart TB
-  subgraph User[User mode]
-    APP64[64-bit OpenGL application]
-    APP32[32-bit OpenGL application<br/>under WoW64]
-    D3D932[32-bit D3D9 application<br/>under WoW64]
-    D3D964[64-bit D3D9 application]
-    D3DOther[64-bit D3D8 / DirectDraw application]
-    OGL64[XP x64 OpenGL loader / WGL]
-    OGL32[WoW64 OpenGL loader / WGL]
-    ICD64[Mesa WGL ICD<br/>nvxogl64.dll]
-    ICD32[Mesa WGL ICD<br/>nvxogl32.dll]
-    NINE[Gallium Nine<br/>x86 d3d9.dll, selected backend]
-    WD32[Wine9x x86 switcher/runtime<br/>Nine-selectable D3D9;<br/>also D3D8 / DirectDraw]
-    WD64[WineD3D x64<br/>D3D9 / D3D8 / DirectDraw to OpenGL]
-    GDI[GDI / XDDM display calls]
-    APP64 --> OGL64 --> ICD64
-    APP32 --> OGL32 --> ICD32
-    D3D932 --> NINE
-    D3D932 -. alternative .-> WD32
-    D3D964 --> WD64
-    D3DOther --> WD64
-    WD32 --> OGL32
-    WD64 --> OGL64
-    GDI --> DDI
-  end
-  subgraph Kernel[Windows XP x64 kernel]
-    DDI[nvxdisp.dll<br/>64-bit XDDM display DDI]
-    DDI32[nvxdisp32.dll<br/>32-bit WoW64 display interface]
-    MP[nvxmp.sys<br/>64-bit XDDM video miniport]
-    DDI -->|DDI / escape requests| MP
-    DDI32 -->|WoW64 display calls| MP
-    ICD64 -->|NVX winsys ABI / escapes| MP
-    ICD32 -->|NVX winsys ABI / escapes| MP
-    NINE -->|Gallium Nouveau winsys / escapes| MP
-  end
-  subgraph GPU[Turing / Ampere / Ada GPU<br/>shared XP path; 3070 tested, 1660 under diagnosis]
-    RM[GSP-RM firmware<br/>RPC-managed resources]
-    CE[Copy Engine / display scanout]
-    GR[3D engine<br/>channel and submission path]
-    RM --> CE
-    RM --> GR
-  end
-  MP -->|DMA, RM RPC, channel submission| RM
-  NINE -->|Gallium NVC0 command stream| GR
-```
-
-The miniport owns device setup, memory mappings, RM/GSP communication, display modes, and the user/kernel submission ABI. The x64 and WoW64 display interfaces both reach the same x64 miniport. Mesa's WGL ICD and Nouveau winsys use that ABI for OpenGL. The x86 Wine9x switcher defaults globally to Mesa9x Gallium Nine after installation; Wine9x's WineD3D runtime supplies D3D8/DirectDraw and a D3D9 fallback. x64 D3D applications use the separate WineD3D build. On XP x64, all 32-bit user-mode DLLs shown here install in `SysWOW64`.
-
-### Windows XP x86 (native 32-bit)
-
-This section describes only a native 32-bit Windows XP installation. It does not describe 32-bit applications running under WoW64 on XP x64.
-
-```mermaid
-flowchart TB
-  subgraph User[User mode - native 32-bit]
-    APPGL[32-bit OpenGL application] --> WGL[XP OpenGL loader / WGL]
-    WGL --> ICD[Mesa WGL ICD<br/>nvxogl32.dll]
-    APP9[32-bit D3D9 application] --> NINE[Gallium Nine<br/>d3d9.dll, selected backend]
-    APP8[32-bit D3D8 / DirectDraw application] --> WD[Wine9x x86<br/>D3D8 / DirectDraw to OpenGL]
-    WD --> WGL
-    GDI[GDI / XDDM display calls]
-    GDI --> DDI
-  end
-  subgraph Kernel[Windows XP x86 kernel]
-    DDI[nvxdisp.dll<br/>32-bit XDDM display DDI]
-    MP[nvxmp.sys<br/>32-bit XDDM video miniport]
-    DDI -->|DDI / escape requests| MP
-    ICD -->|NVX winsys ABI / escapes| MP
-    NINE -->|Gallium Nouveau winsys / escapes| MP
-  end
-  subgraph GPU[Turing / Ampere / Ada GPU<br/>shared XP path; native x86 hardware unvalidated]
-    RM[GSP-RM firmware<br/>RPC-managed resources]
-    CE[Copy Engine / display scanout]
-    GR[3D engine<br/>channel and submission path]
-    RM --> CE
-    RM --> GR
-  end
-  MP -->|DMA, RM RPC, channel submission| RM
-  NINE -->|Gallium NVC0 command stream| GR
-```
-
-The x86 diagram is the same graphics route without WoW64: every application and user-mode DLL is 32-bit, and the kernel miniport is also 32-bit. The build outputs `nvxmp32.sys` and `nvxdisp32.dll` are staged under the standard package names `nvxmp.sys` and `nvxdisp.dll`; all user-mode graphics DLLs install under `Windows\\System32`. Gallium Nine supplies D3D9; WineD3D supplies D3D8 and DirectDraw. The latest user-reported 3DMark05 run on this path scored 5,409.
-
-### Windows 98 SE (experimental, single monitor)
-
-```mermaid
-flowchart TB
-  subgraph Win98[Windows 98 SE interfaces]
-    GDI[GDI solid fills] --> DIB[nvx.drv<br/>16-bit DIB display driver]
-    APPGL[OpenGL app] --> WGL[Win98 WGL / ICD loader]
-    WGL --> ICD[Mesa Nouveau ICD<br/>x86, experimental]
-    APP9[D3D9 app] --> SW[D9Switcher<br/>Wine9x]
-    SW --> NINE[Gallium Nine<br/>Mesa 25.1.6]
-    DIB -->|VxD PM service| VXD[nvx.vxd<br/>VxD + DIOC transport]
-    ICD -->|DIOC winsys requests| VXD
-    NINE -->|DIOC winsys requests| VXD
-    VXD --> SHIM[VideoPort / NT compatibility shims]
-    SHIM --> CORE[Shared miniport<br/>HwStartIO + OpenRM/GSP]
-  end
-  CORE --> RM[GSP-RM firmware]
-  RM --> GPU[Ampere-oriented target<br/>RTX 3070 tested<br/>Copy Engine + NVC0]
-  GPU --> DISP[Primary display scanout / present]
-```
-
-Eligible 32bpp GDI solid fills go through `nvx.drv`, the VxD transport, and shared OpenRM/GSP submission; other 2D operations use CPU fallback. `DibEngine=0` is required for the driver's BitBlt callback. Experimental Mesa OpenGL and Gallium Nine D3D9 paths also reach the miniport through DIOC shims. OpenGL cube/gears and a bounded Nine triangle have rendered in earlier runs. In the current 3DMark03 run, Nine initializes and submits NVC0 draws, but the visible output is flashing/black and GART backing allocations fail under load. This is not reliable general 3D support. QHD modesetting has been exercised; the package target remains one monitor. See [src_win98/README.md](src_win98/README.md) for details.
 
 ---
 

@@ -1096,8 +1096,15 @@ int vbe_probe(void)
             g.totalmem64k = 4096;
             far_memset(g.oemstr, 0, sizeof(g.oemstr));
             g.oemstr[0]='N'; g.oemstr[1]='V'; g.oemstr[2]='X'; g.oemstr[3]=0;
-            nvx_add_mode(nw, nh, 32);
-            DBG("NVX [MODE]: adapter attached; native-only mode list %ux%u@32\n", nw, nh);
+            {
+                WORD k, mw, mh;
+                nvx_add_mode(nw, nh, 32);
+                for (k = 0; k < 32; k++) {
+                    if (!nvx_enum_native_display_mode(k, &mw, &mh)) break;
+                    nvx_add_mode(mw, mh, 32);
+                }
+            }
+            DBG("NVX [MODE]: adapter attached; %u native modes (native %ux%u@32)\n", nmodes, nw, nh);
             return 1;
         }
     }
@@ -1767,7 +1774,7 @@ int vbe_set_mode(void)
             else if (g.xres == 640 && g.yres == 480 && g.bpp == 16) vbe_cand = 0x111;
             {
                 WORD native_w = 0, native_h = 0;
-                if (g.bpp == 32 && g.xres == 2560 && g.yres == 1440 &&
+                if (g.bpp == 32 &&
                     !nvx_get_native_display_mode(&native_w, &native_h)) {
                     /* EDID-native mode chosen before the adapter attached. */
                     DBG("NVX: attaching adapter for native mode change\n");
@@ -1775,7 +1782,7 @@ int vbe_set_mode(void)
                 }
                 if (g.bpp == 32 &&
                     nvx_get_native_display_mode(&native_w, &native_h) &&
-                    native_w == g.xres && native_h == g.yres) {
+                    g.xres >= 640 && g.yres >= 480) {
                     DWORD native_fb;
                     if (!nvx_set_native_display_mode(g.xres, g.yres, g.bpp)) {
                         DBG("NVX: OpenRM native primary modeset rejected: %ux%ux%u\n",

@@ -248,6 +248,37 @@ static void NvxShimLogHex(uint32_t val) {
     NvxShimLog(buf);
 }
 
+/* Diagnostic: after a failed large _PageAllocate, find out whether the VMM is
+ * out of lockable pages or out of a contiguous linear range. Probes single
+ * allocations of growing size, then counts how many 64-page chunks it can
+ * still lock (all released immediately). Runs for the first few failures. */
+static void *g_NvxProbeChunks[4096];
+void NvxWin98VmmProbe(uint32_t failedPages) {
+    static uint32_t runs;
+    static const uint32_t sizes[] = {64, 256, 512, 1024, 2048, 4096};
+    uint32_t phys, i, n = 0;
+    if (runs++ >= 3) return;
+    NvxShimLog("NVX [VMM-PROBE]: failed pages=");
+    NvxShimLogHex(failedPages);
+    NvxShimLog(" single-alloc ok:");
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        void *m = _PageAllocate(sizes[i], 1, 0, 0, 0, 0xffffffffU, &phys, 0x00000009U);
+        NvxShimLog(" ");
+        NvxShimLogHex(sizes[i]);
+        NvxShimLog(m ? "=Y" : "=N");
+        if (m) _PageFree(m, 0);
+    }
+    while (n < 4096) {
+        void *m = _PageAllocate(64, 1, 0, 0, 0, 0xffffffffU, &phys, 0x00000009U);
+        if (!m) break;
+        g_NvxProbeChunks[n++] = m;
+    }
+    NvxShimLog(" chunks64-lockable=");
+    NvxShimLogHex(n);
+    NvxShimLog("\n");
+    while (n) _PageFree(g_NvxProbeChunks[--n], 0);
+}
+
 static void NvxShimLogPoolStats(void) {
     NvxShimLog("NVX [WIN98-POOL]: current=");
     NvxShimLogHex(g_NvxVxdPoolCurrentBytes);
@@ -2597,16 +2628,6 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
         NvxShimLog("NVX [MODE]: native modeset rejected: OpenRM/GSP display state unavailable\n");
         return -1;
     }
-    if (dev->MonitorTiming[0].hActive != width ||
-        dev->MonitorTiming[0].vActive != height) {
-        NvxShimLog("NVX [MODE]: native modeset rejected: timing mismatch requested=");
-        NvxShimLogHex(width); NvxShimLog("x"); NvxShimLogHex(height);
-        NvxShimLog(" monitor="); NvxShimLogHex(dev->MonitorTiming[0].hActive);
-        NvxShimLog("x"); NvxShimLogHex(dev->MonitorTiming[0].vActive);
-        NvxShimLog("\n");
-        return -1;
-    }
-
     for (index = 0; index < dev->NumModes; ++index) {
         if (dev->Modes[index].VisScreenWidth == width &&
             dev->Modes[index].VisScreenHeight == height &&
@@ -2731,6 +2752,14 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
         } else {
             clientRegs->eax = 0;
         }
+    } else if (clientRegs && clientRegs->ebx == 9U) {
+        /* EnumNativeMode: ecx = index; eax = (w<<16)|h, 0 past the end. */
+        PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
+        clientRegs->eax = 0;
+        if (g_pPrimaryDevExt && clientRegs->ecx < dev->NumModes &&
+            dev->Modes[clientRegs->ecx].BitsPerPlane == 32)
+            clientRegs->eax = (dev->Modes[clientRegs->ecx].VisScreenWidth << 16) |
+                              (dev->Modes[clientRegs->ecx].VisScreenHeight & 0xffffU);
     } else if (clientRegs && clientRegs->ebx == 8U) {
 #if defined(NVX_OPENRM_FULL_RM)
         NvxShimLog("NVX [PM]: AttachAdapter\n");

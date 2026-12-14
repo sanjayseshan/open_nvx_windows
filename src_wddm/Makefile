@@ -26,11 +26,11 @@ $(OUT_DIR)/libdxgkrnl64.a: kmd/dxgkrnl.def | $(OUT_DIR)
 $(OUT_DIR)/libdxgkrnl32.a: kmd/dxgkrnl32.def | $(OUT_DIR)
 	i686-w64-mingw32-dlltool -d kmd/dxgkrnl32.def -l $@
 
-$(OUT_DIR)/nvx_wddm64.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h $(OUT_DIR)/libdxgkrnl64.a | $(OUT_DIR)
-	$(CC64) $(CFLAGS_KMD) -m64 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,DriverEntry -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c $(OUT_DIR)/libdxgkrnl64.a -lntoskrnl -lhal
+$(OUT_DIR)/nvx_wddm64.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h | $(OUT_DIR)
+	$(CC64) $(CFLAGS_KMD) -m64 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,DriverEntry -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c -lntoskrnl -lhal
 
-$(OUT_DIR)/nvx_wddm32.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h $(OUT_DIR)/libdxgkrnl32.a | $(OUT_DIR)
-	$(CC32) $(CFLAGS_KMD) -m32 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,_DriverEntry@8 -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c $(OUT_DIR)/libdxgkrnl32.a -lntoskrnl -lhal
+$(OUT_DIR)/nvx_wddm32.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h | $(OUT_DIR)
+	$(CC32) $(CFLAGS_KMD) -m32 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,_DriverEntry@8 -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c -lntoskrnl -lhal
 
 $(OUT_DIR)/nvx_umd64.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm_shim_abi.h | $(OUT_DIR)
 	$(CC64) $(CFLAGS_UMD) -m64 -o $@ umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c

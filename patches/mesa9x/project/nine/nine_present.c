@@ -480,7 +480,7 @@ static HRESULT WINAPI DRIPresent_PresentBuffer(ID3DPresentM99 *This, struct D3DW
 	 * failed Mesa/GDI present. Normal frame traffic is deliberately not logged. */
 	{
 		LONG seq = InterlockedIncrement(&present_diag_count);
-		if (seq <= 8 || (!present_ok && seq <= 32)) {
+		if (seq <= 8 || (seq % 60) == 0 || (!present_ok && seq <= 32)) {
 			RECT src = {0, 0, 0, 0};
 			RECT dst = {0, 0, 0, 0};
 			char msg[512];

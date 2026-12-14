@@ -71,3 +71,5 @@ autoretry.out
 !/dist_win98/GSPTU10X.BIN
 /dist_full/nvxgdi.dl
 /diagnostic_packages/
+*.cer
+*.pem

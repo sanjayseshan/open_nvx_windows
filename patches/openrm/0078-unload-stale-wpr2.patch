@@ -1,0 +1,20 @@
+--- a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
++++ b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
+@@ -2442,6 +2442,17 @@
+     threadStateResetTimeout(pGpu);
+     NV_CHECK_OK_OR_GOTO(status, LEVEL_ERROR, kgspWaitForGfwBootOk_HAL(pGpu, pKernelGsp), done);
+ 
++    // Tear down stale WPR2 left by an ungraceful prior VM exit if present
++    if (kgspIsWpr2Up_HAL(pGpu, pKernelGsp))
++    {
++        extern void LogStr(const char *);
++        extern void LogHex(unsigned long long);
++        NV_STATUS buSt = kgspExecuteBooterUnloadIfNeeded_HAL(pGpu, pKernelGsp, 0);
++        LogStr("NVX [NT4-WPR2]: BooterUnload status=");
++        LogHex(buSt);
++        LogStr("\n");
++    }
++
+     // Fail early if WPR2 is up
+     if (kgspIsWpr2Up_HAL(pGpu, pKernelGsp))
+     {

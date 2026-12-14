@@ -80,6 +80,7 @@ extern DWORD __far __cdecl nvx_pm_fill_call(WORD, WORD, WORD, WORD, DWORD);
 extern DWORD __far __cdecl nvx_pm_copy_call(WORD, WORD, WORD, WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_mode_call(WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_query_mode_call(void);
+extern DWORD __far __cdecl nvx_pm_enum_mode_call(WORD);
 extern DWORD __far __cdecl nvx_pm_attach_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_mapping_call(void);
@@ -111,6 +112,16 @@ BOOL nvx_get_native_display_mode(WORD *width, WORD *height)
     DWORD packed;
     if (!width || !height || !nvx_ensure_vxd_api()) return FALSE;
     packed = nvx_pm_query_mode_call();
+    *width = HIWORD(packed);
+    *height = LOWORD(packed);
+    return *width >= 640 && *height >= 480 && *width <= 4096 && *height <= 4096;
+}
+
+BOOL nvx_enum_native_display_mode(WORD index, WORD *width, WORD *height)
+{
+    DWORD packed;
+    if (!width || !height || !nvx_ensure_vxd_api()) return FALSE;
+    packed = nvx_pm_enum_mode_call(index);
     *width = HIWORD(packed);
     *height = LOWORD(packed);
     return *width >= 640 && *height >= 480 && *width <= 4096 && *height <= 4096;

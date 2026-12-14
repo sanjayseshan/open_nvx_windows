@@ -440,6 +440,10 @@ compile_arch() {
                 < "$ROOT/patches/openrm/0043-xp-trace-gsp-rm-ready-wait.patch" >/dev/null
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0049-xp-capture-gsp-startup-log-on-failure.patch" >/dev/null
+            if [[ "${NVX_OPENRM_UNLOAD_STALE_WPR2:-0}" == 1 ]]; then
+                patch -p1 -d "$OUT/openrm-patched" \
+                    < "$ROOT/patches/openrm/0078-unload-stale-wpr2.patch" >/dev/null
+            fi
             source_path="$kernel_gsp_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
@@ -1347,7 +1351,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             # The PE32 driver exports no user-mode API; avoid auto-exporting
             # every RM/NVOC symbol, which would keep Linux-only sections live.
             link_args+=(-Wl,--exclude-all-symbols
-                        -Wl,--subsystem,native:5.1)
+                        "-Wl,--subsystem,native:${NVX_SUBSYSTEM_VERSION:-5.1}")
             runtime_libraries+=(-lgcc)
         fi
 
@@ -1379,11 +1383,16 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             shader_objects+=("$shader_object")
         done
         "${cc%gcc}windres" -I"$ROOT/build" "$ROOT/build/nvx_version.rc" "$OUT/$arch-version.o"
+        extra_link_objs=()
+        if [[ -n "${NVX_EXTRA_LINK_OBJECTS:-}" ]]; then
+            read -r -a extra_link_objs <<< "$NVX_EXTRA_LINK_OBJECTS"
+        fi
         "$cc" "${driver_flags[@]}" "${driver_sources[@]}" \
             "${manifest_objects[@]}" "${adapter_objects[@]}" \
             "${dplib_objects[@]}" "${nvkms_objects[@]}" \
             "${shader_objects[@]}" "${firmware_objects[@]}" \
             "$OUT/$arch-version.o" "${definition_files[@]}" \
+            "${extra_link_objs[@]}" \
             "${link_args[@]}" \
             "${import_paths[@]}" "${runtime_libraries[@]}" \
             -o "$driver_output" >"$OUT/$arch-full-driver-link.log" 2>&1 || {

@@ -12,6 +12,7 @@
 #include "nvx_gsp.h"
 
 extern NVX_DEVICE_EXTENSION *g_pPrimaryDevExt;
+extern void NvxWin98VmmProbe(uint32_t failedPages);
 extern void * __attribute__((stdcall)) _PageAllocate(
     uint32_t nPages, uint32_t pType, uint32_t VM, uint32_t AlignMask,
     uint32_t minPhys, uint32_t maxPhys, uint32_t *PhysAddr,
@@ -102,6 +103,7 @@ int NvxMdlAllocateGartBacking(unsigned long bytes, void **mdlOut,
     if (!virtualAddress) {
         /* Stage 7 means both _PageAllocate flag variants failed. */
         if (failureStage) *failureStage = 7;
+        NvxWin98VmmProbe(pageCount);
         VideoPortFreePool(g_pPrimaryDevExt, backing);
         return 0;
     }

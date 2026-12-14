@@ -914,6 +914,71 @@ static BOOLEAN nvx_nvkms_resolve_mode(nvkms_per_open_handle_t *open,
     return found;
 }
 
+/* Enumerate NVKMS's validated modepool for the primary display: one entry
+ * per resolution (refresh closest to 60 Hz), so callers can advertise more
+ * than the EDID-native resolution. Returns the number of entries written. */
+ULONG nvx_nvkms_enum_modes(PNVX_DEVICE_EXTENSION owner,
+                           NVX_DISPLAY_TIMING *out, ULONG maxOut)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsValidateModeIndexParams *params;
+    ULONG count = 0, modeIndex, i;
+
+    if (!owner || !out || !maxOut || !owner->NvkmsModuleLoaded ||
+        !owner->NvkmsDeviceAllocated || !owner->NvkmsDpyIds[0] ||
+        !owner->NvkmsNumDisps)
+        return 0;
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    if (!open)
+        return 0;
+    params = nvx_nvkms_alloc(sizeof(*params), NV_TRUE);
+    if (!params)
+        return 0;
+    nvx_nvkms_lock_enter();
+    for (modeIndex = 0; modeIndex < 4096; ++modeIndex) {
+        NvModeTimings *t;
+        NvU32 w, h, rr;
+        RtlZeroMemory(params, sizeof(*params));
+        params->request.deviceHandle = owner->NvkmsDeviceHandle;
+        params->request.dispHandle = owner->NvkmsDispHandles[0];
+        params->request.dpyId = nvNvU32ToDpyId(owner->NvkmsDpyIds[0]);
+        params->request.modeValidation.overrides =
+            NVKMS_MODE_VALIDATION_NO_RRX1K_CHECK;
+        params->request.modeIndex = modeIndex;
+        if (!nvKmsIoctl(open, NVKMS_IOCTL_VALIDATE_MODE_INDEX,
+                        (NvU64)(ULONG_PTR)params, sizeof(*params)) ||
+            params->reply.end)
+            break;
+        t = &params->reply.mode.timings;
+        w = t->hVisible; h = t->vVisible; rr = t->RRx1k;
+        if (!params->reply.valid || w < 640 || h < 480 || w > 0x7fffU ||
+            h > 0x7fffU || !rr)
+            continue;
+        for (i = 0; i < count; ++i)
+            if (out[i].hActive == w && out[i].vActive == h)
+                break;
+        if (i == count) {
+            if (count >= maxOut)
+                continue;
+            ++count;
+        } else {
+            NvU32 oldD = out[i].refreshMilliHz > 60000U ?
+                out[i].refreshMilliHz - 60000U : 60000U - out[i].refreshMilliHz;
+            NvU32 newD = rr > 60000U ? rr - 60000U : 60000U - rr;
+            if (newD >= oldD)
+                continue;
+        }
+        RtlZeroMemory(&out[i], sizeof(out[i]));
+        out[i].hActive = w;
+        out[i].vActive = h;
+        out[i].refreshMilliHz = rr;
+        out[i].pixelClockHz = t->pixelClockHz;
+    }
+    nvx_nvkms_lock_leave();
+    nvx_nvkms_free(params);
+    return count;
+}
+
 #if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
 static BOOLEAN nvx_nvkms_set_mode_impl(PNVX_DEVICE_EXTENSION owner,
     NvU32 displayIndex, NvU32 head, const NVX_DISPLAY_TIMING *timing,

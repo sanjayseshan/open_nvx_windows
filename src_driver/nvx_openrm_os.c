@@ -2610,10 +2610,16 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
         }
         *address = NV_PTR_TO_NvP64((PUCHAR)mapped + (SIZE_T)offset);
         *priv = NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL;
-        LogStr("NVX [OPENRM-MAP-SYS]: scoped kernel alias pid=");
-        LogHex((ULONG64)(ULONG_PTR)PsGetCurrentProcessId());
-        LogStr(" bytes=");LogHex(length);
-        LogStr(" va=");LogHex((ULONG64)(ULONG_PTR)mapped);LogStr("\n");
+        {
+            static ULONG s_scopedAliasLogs = 0;
+            if (s_scopedAliasLogs < 8U) {
+                s_scopedAliasLogs++;
+                LogStr("NVX [OPENRM-MAP-SYS]: scoped kernel alias pid=");
+                LogHex((ULONG64)(ULONG_PTR)PsGetCurrentProcessId());
+                LogStr(" bytes=");LogHex(length);
+                LogStr(" va=");LogHex((ULONG64)(ULONG_PTR)mapped);LogStr("\n");
+            }
+        }
         return NV_OK;
     }
 #endif

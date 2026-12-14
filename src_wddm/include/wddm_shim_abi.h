@@ -18,7 +18,7 @@ typedef int32_t NTSTATUS;
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
 #endif
 
-#define DXGK_INTERFACE_VERSION_VISTA 0x1000
+#define DXGK_INTERFACE_VERSION_VISTA 0x1052
 
 typedef void *HANDLE;
 typedef uint32_t D3DDDI_VIDEO_PRESENT_SOURCE_ID;
@@ -274,6 +274,41 @@ typedef struct _DXGK_QUERYSEGMENTOUT {
     uint32_t PagingBufferSize;
     uint32_t PagingBufferPrivateDataSize;
 } DXGK_QUERYSEGMENTOUT;
+
+typedef struct _DXGK_CHILD_DESCRIPTOR {
+    uint32_t ChildDeviceType;
+    struct {
+        union {
+            struct {
+                uint32_t InterfaceTechnology;
+                uint32_t MonitorOrientationAwareness;
+                uint8_t SupportsSdtvModes;
+            } VideoOutput;
+            uint32_t Raw[4];
+        } Type;
+        uint32_t HpdAwareness;
+    } ChildCapabilities;
+    uint32_t AcpiUid;
+    uint32_t ChildUid;
+} DXGK_CHILD_DESCRIPTOR;
+
+typedef struct _DXGK_CHILD_STATUS {
+    uint32_t Type;
+    uint32_t ChildUid;
+    union {
+        struct {
+            uint8_t Connected;
+        } HotPlug;
+        struct {
+            uint8_t MiracastConnected;
+        } Miracast;
+    };
+} DXGK_CHILD_STATUS;
+
+typedef struct _DXGKARG_ISSUPPORTEDVIDPN {
+    void *hDesiredVidPn;
+    uint8_t IsVidPnSupported;
+} DXGKARG_ISSUPPORTEDVIDPN;
 
 /* UMD runtime callbacks (from d3d9.dll) */
 typedef struct _D3DDDI_DEVICECALLBACKS {

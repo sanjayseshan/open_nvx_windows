@@ -31,6 +31,36 @@ static NVX_POOLED_BO s_nvx_vram_pool[NVX_VRAM_BO_POOL_CAPACITY];
 static uint32_t s_nvx_vram_pool_count = 0;
 
 static int s_nvx_bo_pool_enabled = 0;
+/* Pooled buffers stay allocated in the kernel (GART is system RAM on Win98).
+ * Bound what the recycle pools may retain and drop them when allocation
+ * fails, so recycling cannot starve a real allocation. */
+static uint64_t s_nvx_gart_pool_bytes = 0;
+static uint64_t s_nvx_vram_pool_bytes = 0;
+#if defined(WIN9X)
+#define NVX_GART_POOL_MAX_BYTES (8ULL << 20)
+#define NVX_VRAM_POOL_MAX_BYTES (48ULL << 20)
+#else
+#define NVX_GART_POOL_MAX_BYTES (256ULL << 20)
+#define NVX_VRAM_POOL_MAX_BYTES (1024ULL << 20)
+#endif
+void NvxNouveauBoPoolFlush(NVX_WINSYS_DEVICE *device);
+/* CPU shadow accounting: every non-direct map holds two full-size copies. */
+static uint64_t s_nvx_shadow_live = 0, s_nvx_shadow_peak_logged = 0;
+static uint32_t s_nvx_shadow_maps = 0;
+static void
+nvx_shadow_account(int64_t delta, int maps)
+{
+   s_nvx_shadow_live = (uint64_t)((int64_t)s_nvx_shadow_live + delta);
+   s_nvx_shadow_maps = (uint32_t)((int32_t)s_nvx_shadow_maps + maps);
+#if defined(NVX_XP_WIN32_SHIMS) && (defined(_WIN32) || defined(_WIN64))
+   if (s_nvx_shadow_live > s_nvx_shadow_peak_logged + (16ULL << 20)) {
+      s_nvx_shadow_peak_logged = s_nvx_shadow_live;
+      NvxWglRecordNouveauPushbufItem(39U, s_nvx_shadow_maps,
+         (uint32_t)(s_nvx_shadow_live >> 20), (uint32_t)(s_nvx_gart_pool_bytes >> 20),
+         (uint32_t)(s_nvx_vram_pool_bytes >> 20), 0U, 0U, 0U);
+   }
+#endif
+}
 
 void
 NvxNouveauBoPoolEnable(int enable)
@@ -75,6 +105,7 @@ NvxNouveauBoCreate(NVX_WINSYS_DEVICE *device,
                if (align && (s_nvx_gart_pool[i - 1].allocation.GpuVa & (align - 1U)))
                   continue;
                bo->allocation = s_nvx_gart_pool[i - 1].allocation;
+               s_nvx_gart_pool_bytes -= bo->allocation.Bytes;
                s_nvx_gart_pool[i - 1] = s_nvx_gart_pool[s_nvx_gart_pool_count - 1];
                s_nvx_gart_pool_count--;
                bo->device = device;
@@ -95,6 +126,7 @@ NvxNouveauBoCreate(NVX_WINSYS_DEVICE *device,
                if (align && (s_nvx_vram_pool[i - 1].allocation.GpuVa & (align - 1U)))
                   continue;
                bo->allocation = s_nvx_vram_pool[i - 1].allocation;
+               s_nvx_vram_pool_bytes -= bo->allocation.Bytes;
                s_nvx_vram_pool[i - 1] = s_nvx_vram_pool[s_nvx_vram_pool_count - 1];
                s_nvx_vram_pool_count--;
                bo->device = device;
@@ -111,7 +143,10 @@ NvxNouveauBoCreate(NVX_WINSYS_DEVICE *device,
    request.BufferId = 0;
    request.GpuVa = 0;
    request.ClientToken = client_token;
-   if (!NvxWinsysAllocBuffer(device, &request, &bo->allocation)) {
+   if (!NvxWinsysAllocBuffer(device, &request, &bo->allocation) &&
+       !(s_nvx_gart_pool_count + s_nvx_vram_pool_count &&
+         (NvxNouveauBoPoolFlush(NULL), 1) &&
+         NvxWinsysAllocBuffer(device, &request, &bo->allocation))) {
 #if defined(NVX_XP_WIN32_SHIMS) && \
     (defined(_WIN32) || defined(_WIN64))
       NvxWglRecordNouveauPushbufItem(24U, 2U,
@@ -322,6 +357,7 @@ NvxNouveauBoMap(NVX_NOUVEAU_BO *bo, uint32_t access)
    bo->shadow = (uint8_t *)malloc(bo->allocation.Bytes);
    if (!bo->shadow)
       return NULL;
+   nvx_shadow_account((int64_t)bo->allocation.Bytes, 1);
 
    /* Nouveau BO allocation leaves contents undefined. A never-used BO has
     * nothing to preserve, so start its shadow at zero instead of forcing a
@@ -343,6 +379,7 @@ NvxNouveauBoMap(NVX_NOUVEAU_BO *bo, uint32_t access)
                access, 0U);
 #endif
          free(bo->shadow);
+         nvx_shadow_account(-(int64_t)bo->allocation.Bytes, -1);
          bo->shadow = NULL;
          return NULL;
       }
@@ -378,10 +415,12 @@ NvxNouveauBoMap(NVX_NOUVEAU_BO *bo, uint32_t access)
 
    bo->shadow_base = (uint8_t *)malloc(bo->allocation.Bytes);
    if (!bo->shadow_base) {
+      nvx_shadow_account(-(int64_t)bo->allocation.Bytes, -1);
       free(bo->shadow);
       bo->shadow = NULL;
       return NULL;
    }
+   nvx_shadow_account((int64_t)bo->allocation.Bytes, 0);
    memcpy(bo->shadow_base, bo->shadow, bo->allocation.Bytes);
    bo->shadow_base_valid = bo->contents_valid || bo->last_fence;
    bo->map_access = access;
@@ -592,6 +631,7 @@ NvxNouveauBoUnmap(NVX_NOUVEAU_BO *bo)
    }
    bo->map_count = 0;
 
+   nvx_shadow_account(-(int64_t)bo->allocation.Bytes * (bo->shadow_base ? 2 : 1), -1);
    free(bo->shadow);
    free(bo->shadow_base);
    bo->shadow_base = NULL;
@@ -623,15 +663,19 @@ NvxNouveauBoDestroy(NVX_NOUVEAU_BO *bo)
    }
    if (s_nvx_bo_pool_enabled) {
       if (bo->allocation.Usage == NVX_3D_USAGE_GART_BUFFER) {
-         if (s_nvx_gart_pool_count < NVX_GART_BO_POOL_CAPACITY) {
+         if (s_nvx_gart_pool_count < NVX_GART_BO_POOL_CAPACITY &&
+             s_nvx_gart_pool_bytes + bo->allocation.Bytes <= NVX_GART_POOL_MAX_BYTES) {
+            s_nvx_gart_pool_bytes += bo->allocation.Bytes;
             s_nvx_gart_pool[s_nvx_gart_pool_count].device = bo->device;
             s_nvx_gart_pool[s_nvx_gart_pool_count].allocation = bo->allocation;
             s_nvx_gart_pool_count++;
             memset(bo, 0, sizeof(*bo));
             return 1;
          }
-      } else if (s_nvx_vram_pool_count < NVX_VRAM_BO_POOL_CAPACITY) {
+      } else if (s_nvx_vram_pool_count < NVX_VRAM_BO_POOL_CAPACITY &&
+                 s_nvx_vram_pool_bytes + bo->allocation.Bytes <= NVX_VRAM_POOL_MAX_BYTES) {
          /* Recycle VRAM buffer */
+         s_nvx_vram_pool_bytes += bo->allocation.Bytes;
          s_nvx_vram_pool[s_nvx_vram_pool_count].device = bo->device;
          s_nvx_vram_pool[s_nvx_vram_pool_count].allocation = bo->allocation;
          s_nvx_vram_pool_count++;
@@ -655,6 +699,7 @@ NvxNouveauBoPoolFlush(NVX_WINSYS_DEVICE *device)
       if (!device || s_nvx_gart_pool[i].device == device) {
          (void)NvxWinsysFreeBuffer(s_nvx_gart_pool[i].device,
                                   s_nvx_gart_pool[i].allocation.BufferId);
+         s_nvx_gart_pool_bytes -= s_nvx_gart_pool[i].allocation.Bytes;
          s_nvx_gart_pool[i] = s_nvx_gart_pool[s_nvx_gart_pool_count - 1];
          s_nvx_gart_pool_count--;
       } else {
@@ -666,6 +711,7 @@ NvxNouveauBoPoolFlush(NVX_WINSYS_DEVICE *device)
       if (!device || s_nvx_vram_pool[i].device == device) {
          (void)NvxWinsysFreeBuffer(s_nvx_vram_pool[i].device,
                                   s_nvx_vram_pool[i].allocation.BufferId);
+         s_nvx_vram_pool_bytes -= s_nvx_vram_pool[i].allocation.Bytes;
          s_nvx_vram_pool[i] = s_nvx_vram_pool[s_nvx_vram_pool_count - 1];
          s_nvx_vram_pool_count--;
       } else {

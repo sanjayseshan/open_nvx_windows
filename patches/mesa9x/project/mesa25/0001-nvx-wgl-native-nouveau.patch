@@ -79,7 +79,7 @@ index 75ec547cfd79e..7e2403f5b937b 100644
 +       (res->format != PIPE_FORMAT_B8G8R8A8_UNORM && res->format != PIPE_FORMAT_B8G8R8X8_UNORM) || res->nr_samples > 1 ||
 +       !res->width0 || !res->height0 || res->width0 > 4096 ||
 +       res->height0 > 4096)
-+      return false;
++      { char m[200]; wsprintfA(m, "GPU present: reject scr=%p ctx=%p res=%p tgt=%d fmt=%d ns=%d size=%dx%d", (void*)screen, (void*)ctx, (void*)res, res ? (int)res->target : -1, res ? (int)res->format : -1, res ? (int)res->nr_samples : -1, res ? (int)res->width0 : 0, res ? (int)res->height0 : 0); nvx_present_trace(m); return false; }
 +
 +   if (InterlockedCompareExchange(&nvx_present_busy, 1, 0) != 0)
 +      return false;
@@ -195,17 +195,13 @@ index 75ec547cfd79e..7e2403f5b937b 100644
           return screen;
        }
        if (i == 0 && drivers[i][0] != '\0')
-@@ -160,6 +294,14 @@ wgl_present(struct pipe_screen *screen,
+@@ -160,6 +294,10 @@ wgl_present(struct pipe_screen *screen,
              struct pipe_resource *res,
              HDC hDC)
  {
-+#if defined(WIN9X)
-+   if (use_nouveau)
-+      nvx_present_trace("Win98 WGL uses mapped GDI present for client clipping");
-+#else
++   { static volatile LONG n; if (InterlockedIncrement(&n) <= 3) nvx_present_trace(use_nouveau ? "wgl_present: use_nouveau=1" : "wgl_present: use_nouveau=0"); }
 +   if (use_nouveau && nvx_wgl_present_gpu(screen, ctx, res, hDC))
 +      return;
-+#endif
 +
     /* This will fail if any interposing layer (trace, debug, etc) has
      * been introduced between the gallium frontends and the pipe driver.

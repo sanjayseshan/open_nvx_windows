@@ -784,6 +784,8 @@ NV_STATUS nvx_openrm_set_gc6_blocked(PNVX_DEVICE_EXTENSION owner,
 NvU32 nvx_openrm_get_gpu_id(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_nvkms_attach(PNVX_DEVICE_EXTENSION owner);
 void nvx_nvkms_detach(PNVX_DEVICE_EXTENSION owner);
+ULONG nvx_nvkms_enum_modes(PNVX_DEVICE_EXTENSION owner,
+                           NVX_DISPLAY_TIMING *out, ULONG maxOut);
 BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
                            NvU32 head, const NVX_DISPLAY_TIMING *timing,
                            NvU32 width, NvU32 height, NvU32 pitch,

@@ -2433,6 +2433,18 @@ NvxXf86DrmUnregisterDevice(int fd)
       if (nvx_drm_devices[i].fd == fd) {
          unsigned j;
          int all_freed = 1;
+#if defined(_WIN32) || defined(_WIN64)
+         {
+            uint32_t left = 0;
+            for (j = 0; j < NVX_DRM_BUFFER_SLOTS; j++)
+               if (nvx_drm_devices[i].buffers[j].handle)
+                  left++;
+            NvxWglRecordNouveauPushbufItem(40U, left,
+               nvx_drm_devices[i].live_bo_slots,
+               nvx_drm_devices[i].peak_live_bo_slots,
+               nvx_drm_devices[i].gem_new_count, 0U, 0U, 0U);
+         }
+#endif
          for (j = 0; j < NVX_DRM_BUFFER_SLOTS; j++) {
             struct nvx_drm_bo_slot *buffer = &nvx_drm_devices[i].buffers[j];
             if (!buffer->handle)

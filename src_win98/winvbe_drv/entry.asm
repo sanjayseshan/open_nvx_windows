@@ -116,6 +116,22 @@ _nvx_pm_query_mode_call:
         pop     bp
         retf
 
+; DWORD far cdecl nvx_pm_enum_mode_call(index)
+; EBX=9, ECX=index. EAX packs width (high) and height (low); 0 past the end.
+        global  _nvx_pm_enum_mode_call
+_nvx_pm_enum_mode_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        movzx   ecx,word [bp+6]
+        mov     ebx,9
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
 ; DWORD far cdecl nvx_pm_query_framebuffer_call()
 ; EBX=6. EAX returns the physical BAR1 address of the active RM scanout.
         global  _nvx_pm_query_framebuffer_call

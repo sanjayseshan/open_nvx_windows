@@ -1,7 +1,7 @@
 diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
 --- a/src/gallium/targets/wgl/wgl.c	2026-11-26 14:18:13.485307471 -0500
 +++ b/src/gallium/targets/wgl/wgl.c	2026-11-26 14:18:06.505330721 -0500
-@@ -503,12 +503,124 @@
+@@ -503,12 +503,128 @@
              struct pipe_resource *res, HDC dc,
              const RECT *pSrcRect, const RECT *pDstRect)
  {
@@ -10,6 +10,10 @@ diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
     if (!screen || !res || !dc)
        return FALSE;
 +#if defined(WIN9X)
++   /* Prefer the CE/scanout GPU copy; the CPU readback below is ~3 MB per
++    * frame at 1024x768 and is only a fallback. */
++   if (use_nouveau && !pSrcRect && !pDstRect && nvx_wgl_present_gpu(screen, ctx, res, dc))
++      return TRUE;
 +   if (ctx && ctx->texture_map && ctx->texture_unmap) {
 +      struct pipe_box box;
 +      struct pipe_transfer *transfer = NULL;

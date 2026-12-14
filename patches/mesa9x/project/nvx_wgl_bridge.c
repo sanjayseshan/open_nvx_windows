@@ -688,6 +688,24 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
          request.Height = (uint32_t)(bottom - top);
          batch.Copies[batch.Count++]=request;
       }
+      {
+         /* Bounded diagnostic: which rectangles does each present copy?
+          * Helps diagnose partial/top-left-only output in fullscreen apps. */
+         static volatile LONG diag_count;
+         LONG n = InterlockedIncrement(&diag_count);
+         if (n <= 6 || (n % 600) == 0) {
+            char msg[256];
+            wsprintfA(msg, "GPU present rects: n=%ld src=%lux%lu pitch=%lu org=%ld,%ld "
+                      "nvis=%lu r0=%ld,%ld,%ld,%ld batch=%lu",
+                      (long)n, (unsigned long)width, (unsigned long)height,
+                      (unsigned long)stride, (long)origin.x, (long)origin.y,
+                      (unsigned long)region_data->rdh.nCount,
+                      (long)rects[0].left, (long)rects[0].top,
+                      (long)rects[0].right, (long)rects[0].bottom,
+                      (unsigned long)batch.Count);
+            NvxWglRecordMesaInitStage(msg);
+         }
+      }
       if (batch.Count) {
          if (nvx_bridge_winsys.caps.Features & NVX_3D_FEATURE_PRESENT_BATCH) {
             result=NvxWinsysEscape(&nvx_bridge_winsys,
@@ -1687,10 +1705,11 @@ nvx_bridge_nouveau_trace(const char *message)
    DWORD written;
 
    file = CreateFileA("C:\\test_accel\\nvx_nouveau_trace.log",
-                      FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                       NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
    if (file == INVALID_HANDLE_VALUE)
       return;
+   SetFilePointer(file, 0, NULL, FILE_END); /* Win9x: no FILE_APPEND_DATA-only access */
    WriteFile(file, message, (DWORD)strlen(message), &written, NULL);
    WriteFile(file, "\r\n", 2, &written, NULL);
    CloseHandle(file);

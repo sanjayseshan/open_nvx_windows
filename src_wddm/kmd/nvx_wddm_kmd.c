@@ -23,6 +23,17 @@ static inline void nvx_outb(uint16_t port, uint8_t val)
     __asm__ __volatile__("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
+static void nvx_wddm_serial_init(void)
+{
+    nvx_outb(0x3F8 + 1, 0x00);
+    nvx_outb(0x3F8 + 3, 0x80);
+    nvx_outb(0x3F8 + 0, 0x01);
+    nvx_outb(0x3F8 + 1, 0x00);
+    nvx_outb(0x3F8 + 3, 0x03);
+    nvx_outb(0x3F8 + 2, 0xC7);
+    nvx_outb(0x3F8 + 4, 0x0B);
+}
+
 static void nvx_wddm_serial_putc(char c)
 {
     for (int i = 0; i < 64; ++i) {
@@ -47,9 +58,132 @@ void nvx_wddm_serial_puts(const char *s)
     }
 }
 
-/* Imported from dxgkrnl.sys via libdxgkrnl64.a / libdxgkrnl32.a */
-extern NTSTATUS NVX_API DxgkInitialize(void *DriverObject, void *RegistryPath,
-                                       DXGK_DRIVER_INITIALIZATION_DATA *DriverData);
+typedef struct _NVX_UNICODE_STRING {
+    uint16_t Length;
+    uint16_t MaximumLength;
+    uint16_t *Buffer;
+} NVX_UNICODE_STRING;
+
+typedef struct _NVX_IO_STATUS_BLOCK {
+    union {
+        NTSTATUS Status;
+        void *Pointer;
+    };
+    uintptr_t Information;
+} NVX_IO_STATUS_BLOCK;
+
+typedef struct _NVX_KEVENT {
+    uint8_t opaque[32];
+} NVX_KEVENT;
+
+extern void __stdcall RtlInitUnicodeString(NVX_UNICODE_STRING *DestinationString, const uint16_t *SourceString);
+extern NTSTATUS __stdcall IoGetDeviceObjectPointer(NVX_UNICODE_STRING *ObjectName, uint32_t DesiredAccess,
+                                                   void **FileObject, void **DeviceObject);
+extern void __stdcall KeInitializeEvent(NVX_KEVENT *Event, uint32_t Type, uint8_t State);
+extern void *__stdcall IoBuildDeviceIoControlRequest(uint32_t IoControlCode, void *DeviceObject,
+                                                     void *InputBuffer, uint32_t InputBufferLength,
+                                                     void *OutputBuffer, uint32_t OutputBufferLength,
+                                                     uint8_t InternalDeviceIoControl, NVX_KEVENT *Event,
+                                                     NVX_IO_STATUS_BLOCK *IoStatusBlock);
+#ifdef __i386__
+#define NVX_FASTCALL __attribute__((fastcall))
+#else
+#define NVX_FASTCALL __stdcall
+#endif
+
+extern NTSTATUS NVX_FASTCALL IofCallDriver(void *DeviceObject, void *Irp);
+extern NTSTATUS __stdcall KeWaitForSingleObject(void *Object, uint32_t WaitReason, uint32_t WaitMode,
+                                                uint8_t Alertable, int64_t *Timeout);
+extern void NVX_FASTCALL ObfDereferenceObject(void *Object);
+extern NTSTATUS __stdcall ZwLoadDriver(NVX_UNICODE_STRING *DriverServiceName);
+
+typedef NTSTATUS (NVX_API *PFN_DPI_INITIALIZE)(void *DriverObject, void *RegistryPath,
+                                                 DXGK_DRIVER_INITIALIZATION_DATA *DriverData);
+
+static void nvx_wddm_serial_hex(uint64_t val)
+{
+    char buf[19];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 0; i < 16; ++i) {
+        uint8_t nib = (uint8_t)((val >> ((15 - i) * 4)) & 0xF);
+        buf[2 + i] = (char)(nib < 10 ? ('0' + nib) : ('a' + nib - 10));
+    }
+    buf[18] = '\0';
+    nvx_wddm_serial_puts(buf);
+}
+
+static NTSTATUS NvxDxgkInitializeShim(void *DriverObject, void *RegistryPath,
+                                      DXGK_DRIVER_INITIALIZATION_DATA *DriverData)
+{
+    static const uint16_t dxgSvcPath[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\DXGKrnl";
+    static const uint16_t devPath[] = L"\\Device\\DxgKrnl";
+    NVX_UNICODE_STRING svcName;
+    NVX_UNICODE_STRING devName;
+    void *fileObj = NULL;
+    void *devObj = NULL;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&svcName, dxgSvcPath);
+    st = ZwLoadDriver(&svcName);
+    nvx_wddm_serial_puts("NVX-WDDM: ZwLoadDriver(DXGKrnl) st=");
+    nvx_wddm_serial_hex((uint32_t)st);
+    nvx_wddm_serial_puts("\n");
+
+    RtlInitUnicodeString(&devName, devPath);
+    st = IoGetDeviceObjectPointer(&devName, 0x001F01FF /* FILE_ALL_ACCESS */, &fileObj, &devObj);
+    nvx_wddm_serial_puts("NVX-WDDM: IoGetDeviceObjectPointer(\\Device\\DxgKrnl) st=");
+    nvx_wddm_serial_hex((uint32_t)st);
+    nvx_wddm_serial_puts("\n");
+    if (st < 0 || !devObj)
+        return st < 0 ? st : STATUS_INVALID_PARAMETER;
+
+    NVX_KEVENT event;
+    NVX_IO_STATUS_BLOCK iosb;
+    uint8_t inBuf[64];
+    uint8_t outBuf[64];
+    for (size_t i = 0; i < sizeof(inBuf); ++i) {
+        inBuf[i] = 0;
+        outBuf[i] = 0;
+    }
+    iosb.Status = 0;
+    iosb.Information = 0;
+    KeInitializeEvent(&event, 0, 0);
+
+    void *irp = IoBuildDeviceIoControlRequest(0x23003f, devObj, inBuf, sizeof(inBuf),
+                                              outBuf, sizeof(outBuf), 1, &event, &iosb);
+    if (!irp) {
+        if (fileObj)
+            ObfDereferenceObject(fileObj);
+        return (NTSTATUS)0xC000009AL;
+    }
+
+    st = IofCallDriver(devObj, irp);
+    if (st == 0x00000103L) {
+        KeWaitForSingleObject(&event, 0, 0, 0, NULL);
+        st = iosb.Status;
+    }
+
+    nvx_wddm_serial_puts("NVX-WDDM: IOCTL 0x23003f st=");
+    nvx_wddm_serial_hex((uint32_t)st);
+    nvx_wddm_serial_puts(" DpiInit=");
+    nvx_wddm_serial_hex(*(uint64_t *)outBuf);
+    nvx_wddm_serial_puts("\n");
+
+    if (fileObj)
+        ObfDereferenceObject(fileObj);
+
+    if (st >= 0 && *(void **)outBuf) {
+        PFN_DPI_INITIALIZE pfnDpiInit = *(PFN_DPI_INITIALIZE *)outBuf;
+        st = pfnDpiInit(DriverObject, RegistryPath, DriverData);
+        nvx_wddm_serial_puts("NVX-WDDM: DpiInitialize st=");
+        nvx_wddm_serial_hex((uint32_t)st);
+        nvx_wddm_serial_puts("\n");
+        return st;
+    }
+
+    return st < 0 ? st : (NTSTATUS)0xC0000010L;
+}
 
 /* OpenRM 535 + NVKMS lifecycle entry points from src_driver/nvx_openrm_lifecycle.c */
 extern uint32_t nvx_openrm_attach_gpu(void *owner) __attribute__((weak));
@@ -134,19 +268,32 @@ static NTSTATUS NVX_API NvxDxgkRemoveDevice(void *MiniportDeviceContext)
 
 static NTSTATUS NVX_API NvxDxgkQueryAdapterInfo(void *MiniportDeviceContext, void *QueryAdapterInfo)
 {
-    nvx_wddm_serial_puts("NVX-WDDM: QueryAdapterInfo\n");
     (void)MiniportDeviceContext;
     DXGKARG_QUERYADAPTERINFO *q = (DXGKARG_QUERYADAPTERINFO *)QueryAdapterInfo;
     if (!q || !q->pOutputData)
         return STATUS_INVALID_PARAMETER;
 
-    if (q->Type == DXGKQAITYPE_DRIVERCAPS && q->OutputDataSize >= sizeof(DXGK_DRIVERCAPS)) {
-        DXGK_DRIVERCAPS *caps = (DXGK_DRIVERCAPS *)q->pOutputData;
-        uint8_t *p = (uint8_t *)caps;
-        for (size_t i = 0; i < sizeof(*caps); ++i)
+    nvx_wddm_serial_puts("NVX-WDDM: QueryAdapterInfo type=");
+    nvx_wddm_serial_hex(q->Type);
+    nvx_wddm_serial_puts(" outSize=");
+    nvx_wddm_serial_hex(q->OutputDataSize);
+    nvx_wddm_serial_puts("\n");
+
+    if (q->Type == DXGKQAITYPE_UMDRIVERPRIVATE) {
+        uint8_t *p = (uint8_t *)q->pOutputData;
+        for (uint32_t i = 0; i < q->OutputDataSize; ++i)
             p[i] = 0;
-        caps->HighestAcceptableAddress = 0xFFFFFFFFULL;
-        caps->MaxAllocationListSlotId = 8192;
+        return STATUS_SUCCESS;
+    }
+
+    if (q->Type == DXGKQAITYPE_DRIVERCAPS && q->OutputDataSize >= sizeof(DXGK_DRIVERCAPS)) {
+        uint8_t *p = (uint8_t *)q->pOutputData;
+        for (uint32_t i = 0; i < q->OutputDataSize; ++i)
+            p[i] = 0;
+        DXGK_DRIVERCAPS *caps = (DXGK_DRIVERCAPS *)q->pOutputData;
+        caps->HighestAcceptableAddress = 0xFFFFFFFFFFFFFFFFULL;
+        caps->MaxAllocationListSlotId = 64;
+        caps->ApertureSegmentCommitLimit = 64U * 1024U * 1024U;
         caps->MaxPointerWidth = 64;
         caps->MaxPointerHeight = 64;
         caps->PointerCaps = 0x7; /* Monochrome | Color | MaskedColor */
@@ -156,19 +303,24 @@ static NTSTATUS NVX_API NvxDxgkQueryAdapterInfo(void *MiniportDeviceContext, voi
 
     if (q->Type == DXGKQAITYPE_QUERYSEGMENT && q->OutputDataSize >= sizeof(DXGK_QUERYSEGMENTOUT)) {
         DXGK_QUERYSEGMENTOUT *seg = (DXGK_QUERYSEGMENTOUT *)q->pOutputData;
-        seg->NbSegment = 2; /* Segment 1: VRAM, Segment 2: GART Aperture */
+        seg->NbSegment = 2;
         seg->PagingBufferSegmentId = 2;
         seg->PagingBufferSize = 65536;
         seg->PagingBufferPrivateDataSize = 0;
         if (seg->pSegmentDescriptor) {
-            /* Segment 0 (1-based ID 1): VRAM */
+            uint8_t *p = (uint8_t *)seg->pSegmentDescriptor;
+            for (size_t i = 0; i < 2 * sizeof(DXGK_SEGMENTDESCRIPTOR); ++i)
+                p[i] = 0;
+            /* Segment 0 (ID 1): PopulatedFromSystemMemory | CpuVisible */
             seg->pSegmentDescriptor[0].BaseAddress = 0;
-            seg->pSegmentDescriptor[0].Size = 256ULL * 1024 * 1024;
-            seg->pSegmentDescriptor[0].Flags = 0x1; /* CpuVisible */
-            /* Segment 1 (1-based ID 2): GART Aperture */
+            seg->pSegmentDescriptor[0].Size = 64ULL * 1024 * 1024;
+            seg->pSegmentDescriptor[0].CommitLimit = 64ULL * 1024 * 1024;
+            seg->pSegmentDescriptor[0].Flags = 0x44;
+            /* Segment 1 (ID 2): Aperture | CpuVisible | CacheCoherent */
             seg->pSegmentDescriptor[1].BaseAddress = 0;
-            seg->pSegmentDescriptor[1].Size = 256ULL * 1024 * 1024;
-            seg->pSegmentDescriptor[1].Flags = 0x3; /* Aperture | CpuVisible */
+            seg->pSegmentDescriptor[1].Size = 64ULL * 1024 * 1024;
+            seg->pSegmentDescriptor[1].CommitLimit = 64ULL * 1024 * 1024;
+            seg->pSegmentDescriptor[1].Flags = 0x15;
         }
         return STATUS_SUCCESS;
     }
@@ -328,8 +480,18 @@ static NTSTATUS NVX_API NvxDxgkQueryChildRelations(void *MiniportDeviceContext, 
 {
     nvx_wddm_serial_puts("NVX-WDDM: QueryChildRelations\n");
     (void)MiniportDeviceContext;
-    (void)ChildRelations;
-    (void)ChildRelationsSize;
+    if (!ChildRelations || ChildRelationsSize < sizeof(DXGK_CHILD_DESCRIPTOR))
+        return STATUS_INVALID_PARAMETER;
+    DXGK_CHILD_DESCRIPTOR *desc = (DXGK_CHILD_DESCRIPTOR *)ChildRelations;
+    uint8_t *p = (uint8_t *)desc;
+    for (size_t i = 0; i < sizeof(*desc); ++i)
+        p[i] = 0;
+    desc[0].ChildDeviceType = 1; /* TypeVideoOutput */
+    desc[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = 4; /* D3DKMDT_VOT_DVI */
+    desc[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = 1;
+    desc[0].ChildCapabilities.HpdAwareness = 1; /* HpdAwarenessAlwaysConnected */
+    desc[0].AcpiUid = 0;
+    desc[0].ChildUid = 0x100;
     return STATUS_SUCCESS;
 }
 
@@ -338,8 +500,10 @@ static NTSTATUS NVX_API NvxDxgkQueryChildStatus(void *MiniportDeviceContext, voi
 {
     nvx_wddm_serial_puts("NVX-WDDM: QueryChildStatus\n");
     (void)MiniportDeviceContext;
-    (void)ChildStatus;
     (void)NonDestructiveOnly;
+    DXGK_CHILD_STATUS *cs = (DXGK_CHILD_STATUS *)ChildStatus;
+    if (cs && cs->Type == 1 /* StatusConnection */)
+        cs->HotPlug.Connected = 0;
     return STATUS_SUCCESS;
 }
 
@@ -357,7 +521,9 @@ static NTSTATUS NVX_API NvxDxgkIsSupportedVidPn(void *MiniportDeviceContext, voi
 {
     nvx_wddm_serial_puts("NVX-WDDM: IsSupportedVidPn\n");
     (void)MiniportDeviceContext;
-    (void)IsSupportedVidPn;
+    DXGKARG_ISSUPPORTEDVIDPN *arg = (DXGKARG_ISSUPPORTEDVIDPN *)IsSupportedVidPn;
+    if (arg)
+        arg->IsVidPnSupported = 1;
     return STATUS_SUCCESS;
 }
 
@@ -461,6 +627,21 @@ static NTSTATUS NVX_API NvxDxgkSetPointerShape(void *MiniportDeviceContext, void
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS NVX_API NvxDxgkGenericStub(void)
+{
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NVX_API NvxDxgkNotSupported(void)
+{
+    return (NTSTATUS)0xC00000BBL; /* STATUS_NOT_SUPPORTED */
+}
+
+static void NVX_API NvxDxgkUnload(void)
+{
+    nvx_wddm_serial_puts("NVX-WDDM: Unload\n");
+}
+
 NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
 {
     DXGK_DRIVER_INITIALIZATION_DATA initData;
@@ -473,6 +654,13 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
     initData.DxgkDdiStartDevice = (void *)NvxDxgkStartDevice;
     initData.DxgkDdiStopDevice = (void *)NvxDxgkStopDevice;
     initData.DxgkDdiRemoveDevice = (void *)NvxDxgkRemoveDevice;
+    initData.DxgkDdiDispatchIoRequest = (void *)NvxDxgkNotSupported;
+    initData.DxgkDdiSetPowerState = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiNotifyAcpiEvent = (void *)NvxDxgkNotSupported;
+    initData.DxgkDdiResetDevice = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiUnload = (void *)NvxDxgkUnload;
+    initData.DxgkDdiQueryInterface = (void *)NvxDxgkNotSupported;
+    initData.DxgkDdiControlEtwLogging = (void *)NvxDxgkGenericStub;
     initData.DxgkDdiQueryAdapterInfo = (void *)NvxDxgkQueryAdapterInfo;
     initData.DxgkDdiCreateDevice = (void *)NvxDxgkCreateDevice;
     initData.DxgkDdiDestroyDevice = (void *)NvxDxgkDestroyDevice;
@@ -481,11 +669,19 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
     initData.DxgkDdiOpenAllocation = (void *)NvxDxgkOpenAllocation;
     initData.DxgkDdiCloseAllocation = (void *)NvxDxgkCloseAllocation;
     initData.DxgkDdiDescribeAllocation = (void *)NvxDxgkDescribeAllocation;
+    initData.DxgkDdiGetStandardAllocationDriverData = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiAcquireSwizzlingRange = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiReleaseSwizzlingRange = (void *)NvxDxgkGenericStub;
     initData.DxgkDdiPatch = (void *)NvxDxgkPatch;
     initData.DxgkDdiCreateContext = (void *)NvxDxgkCreateContext;
     initData.DxgkDdiDestroyContext = (void *)NvxDxgkDestroyContext;
     initData.DxgkDdiSubmitCommand = (void *)NvxDxgkSubmitCommand;
+    initData.DxgkDdiPreemptCommand = (void *)NvxDxgkGenericStub;
     initData.DxgkDdiBuildPagingBuffer = (void *)NvxDxgkBuildPagingBuffer;
+    initData.DxgkDdiSetPalette = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiResetFromTimeout = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiRestartFromTimeout = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiCollectDbgInfo = (void *)NvxDxgkGenericStub;
     initData.DxgkDdiQueryCurrentFence = (void *)NvxDxgkQueryCurrentFence;
     initData.DxgkDdiControlInterrupt = (void *)NvxDxgkControlInterrupt;
     initData.DxgkDdiEscape = (void *)NvxDxgkEscape;
@@ -504,9 +700,19 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
     initData.DxgkDdiRecommendMonitorModes = (void *)NvxDxgkRecommendMonitorModes;
     initData.DxgkDdiRecommendVidPnTopology = (void *)NvxDxgkRecommendVidPnTopology;
     initData.DxgkDdiGetScanLine = (void *)NvxDxgkGetScanLine;
+    initData.DxgkDdiStopCapture = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiCreateOverlay = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiUpdateOverlay = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiFlipOverlay = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiDestroyOverlay = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiRender = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiPresent = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiLinkDevice = (void *)NvxDxgkGenericStub;
+    initData.DxgkDdiSetDisplayPrivateDriverFormat = (void *)NvxDxgkGenericStub;
     initData.DxgkDdiSetPointerPosition = (void *)NvxDxgkSetPointerPosition;
     initData.DxgkDdiSetPointerShape = (void *)NvxDxgkSetPointerShape;
 
+    nvx_wddm_serial_init();
     nvx_wddm_serial_puts("NVX-WDDM: DriverEntry\n");
-    return DxgkInitialize(DriverObject, RegistryPath, &initData);
+    return NvxDxgkInitializeShim(DriverObject, RegistryPath, &initData);
 }

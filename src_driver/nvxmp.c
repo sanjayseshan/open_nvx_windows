@@ -1415,6 +1415,47 @@ BOOLEAN NvxOpenRmPostAttach(PVOID HwDeviceExtension) {
     devExt->NumModes = 0;
     devExt->CurrentModeIndex = 0;
     NvxInitPrimaryDisplayModes(devExt);
+#ifdef NVX_OPENRM_OS_WIN98
+    /* EDID DTDs alone usually give only the native resolution (often several
+     * refresh rates). Add NVKMS-validated lower resolutions so applications
+     * (3DMark, games) can pick 1024x768 etc. */
+    {
+        static NVX_DISPLAY_TIMING extra[MAX_NVX_MODES];
+        ULONG n = nvx_nvkms_enum_modes(devExt, extra, MAX_NVX_MODES), k, j;
+        for (k = 0; k < n && devExt->NumModes < MAX_NVX_MODES; ++k) {
+            VIDEO_MODE_INFORMATION *m;
+            ULONG idx = devExt->NumModes;
+            for (j = 0; j < devExt->NumModes; ++j)
+                if (devExt->Modes[j].VisScreenWidth == extra[k].hActive &&
+                    devExt->Modes[j].VisScreenHeight == extra[k].vActive)
+                    break;
+            if (j != devExt->NumModes)
+                continue;
+            m = &devExt->Modes[idx];
+            VideoPortZeroMemory(m, sizeof(*m));
+            devExt->ModeTimings[idx] = extra[k];
+            m->Length = sizeof(*m);
+            m->ModeIndex = idx;
+            m->VisScreenWidth = extra[k].hActive;
+            m->VisScreenHeight = extra[k].vActive;
+            m->ScreenStride = (extra[k].hActive * 4U + 63U) & ~63U;
+            m->NumberOfPlanes = 1;
+            m->BitsPerPlane = 32;
+            m->Frequency = (extra[k].refreshMilliHz + 500U) / 1000U;
+            m->NumberRedBits = m->NumberGreenBits = m->NumberBlueBits = 8;
+            m->RedMask = 0x00FF0000;
+            m->GreenMask = 0x0000FF00;
+            m->BlueMask = 0x000000FF;
+            m->AttributeFlags = VIDEO_MODE_COLOR | VIDEO_MODE_GRAPHICS;
+            m->VideoMemoryBitmapWidth = extra[k].hActive;
+            m->VideoMemoryBitmapHeight = extra[k].vActive;
+            devExt->ModeFramebuffer[idx].QuadPart = devExt->PhysicalBar1.QuadPart;
+            ++devExt->NumModes;
+        }
+        LogStr("NVX [OPENRM]: NVKMS modepool resolutions=");LogHex(n);
+        LogStr(" total modes=");LogHex(devExt->NumModes);LogStr("\n");
+    }
+#endif
     LogStr("NVX [OPENRM]: post-attach primary mode count=");
     LogHex(devExt->NumModes);
     if (devExt->NumModes)
@@ -1453,16 +1494,60 @@ VP_STATUS NTAPI HwVidFindAdapter(
 
     VideoPortZeroMemory(accessRanges, sizeof(accessRanges));
 
-    status = VideoPortGetAccessRanges(
-        HwDeviceExtension,
-        0,
-        NULL,
-        8,
-        accessRanges,
-        NULL,
-        NULL,
-        &devExt->PciSlot
-    );
+    {
+        ULONG ntMajor = 0, ntMinor = 0;
+        extern BOOLEAN NTAPI PsGetVersion(PULONG, PULONG, PULONG, PVOID);
+        (void)PsGetVersion(&ntMajor, &ntMinor, NULL, NULL);
+        if (ntMajor > 0 && ntMajor < 5) {
+            USHORT nt4Vendor = 0x10DE;
+            USHORT nt4Device = 0;
+            ULONG devNum;
+            for (devNum = 0; devNum < 32 && nt4Device == 0; ++devNum) {
+                USHORT ids[2] = {0, 0};
+                ULONG classRev = 0;
+                VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devNum,
+                                    ids, 0x00, sizeof(ids));
+                if (ids[0] == 0x10DE && ids[1] != 0xFFFF) {
+                    VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devNum,
+                                        &classRev, 0x08, sizeof(classRev));
+                    if (((classRev >> 24) & 0xFF) == 0x03) {
+                        nt4Device = ids[1];
+                        devExt->PciSlot = devNum;
+                    }
+                }
+            }
+            if (nt4Device == 0) {
+                LogStr("NVX: NT4 no NVIDIA display adapter found on PCI\n");
+                return ERROR_INVALID_PARAMETER;
+            }
+            LogStr("NVX: NT4 found PCI 10DE:");
+            LogHex(nt4Device);
+            LogStr(" slot=");
+            LogHex(devExt->PciSlot);
+            LogStr("\n");
+            status = VideoPortGetAccessRanges(
+                HwDeviceExtension,
+                0,
+                NULL,
+                8,
+                accessRanges,
+                &nt4Vendor,
+                &nt4Device,
+                &devExt->PciSlot
+            );
+        } else {
+            status = VideoPortGetAccessRanges(
+                HwDeviceExtension,
+                0,
+                NULL,
+                8,
+                accessRanges,
+                NULL,
+                NULL,
+                &devExt->PciSlot
+            );
+        }
+    }
     devExt->PciBusNumber=ConfigInfo->SystemIoBusNumber;
 
     LogStr("NVX: VideoPortGetAccessRanges status: ");
@@ -1893,17 +1978,59 @@ static BOOLEAN Nvx3dGetOpenRmClientLocked(PNVX_DEVICE_EXTENSION engine,
  * allocated it; map/unmap through that client, not the engine's boot client. */
 #if defined(NVX_OPENRM_OS_WIN98)
 static ULONG g_CopyN[3],g_CopyB[3],g_CopyTick;
+static ULONG g_BufAllocGart,g_BufAllocVram,g_BufFreeOk,g_BufFreeFail;
+static ULONGLONG g_BufAllocBytes[2];
 static VOID NvxCopyStat(ULONG k,ULONG bytes){
     g_CopyN[k]++;g_CopyB[k]+=bytes;
     if((++g_CopyTick&255)==0){
         LogStr("NVX [COPYSTAT]: spans n=");LogHex(g_CopyN[0]);LogStr(" B=");LogHex(g_CopyB[0]);
         LogStr(" up n=");LogHex(g_CopyN[1]);LogStr(" B=");LogHex(g_CopyB[1]);
         LogStr(" down n=");LogHex(g_CopyN[2]);LogStr(" B=");LogHex(g_CopyB[2]);LogStr("\n");
+        LogStr("NVX [BUFSTAT]: alloc gart n=");LogHex(g_BufAllocGart);
+        LogStr(" B=");LogHex(g_BufAllocBytes[0]);
+        LogStr(" vram n=");LogHex(g_BufAllocVram);
+        LogStr(" B=");LogHex(g_BufAllocBytes[1]);
+        LogStr(" free ok=");LogHex(g_BufFreeOk);
+        LogStr(" fail=");LogHex(g_BufFreeFail);LogStr("\n");
     }
 }
+static ULONG g_BufCensusTick;
+static VOID NvxBufCensus(PNVX_DEVICE_EXTENSION engine,const char *why){
+    ULONG j,live=0,pend=0,busy=0,infl=0,cop=0,gn=0,vn=0,clients=0,small=0;
+    ULONGLONG gb=0,vb=0;ULONG64 tok[8];ULONG nt=0,k;
+    if(!engine||!Nvx3dLockBuffers()) return;
+    for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++){
+        NVX_3D_USER_BUFFER_ENTRY *e=&engine->Nvx3dBuffers[j];
+        if(!e->Id) continue;
+        live++;
+        if(e->PendingFree) pend++;
+        if(e->Busy) busy++;
+        if(e->InFlightRefs) infl++;
+        if(e->CopyRefs) cop++;
+        if(e->Bytes<=0x1000) small++;
+        if(e->Usage&NVX_3D_USAGE_GART_BUFFER){gn++;gb+=e->Bytes;}else{vn++;vb+=e->Bytes;}
+        for(k=0;k<nt;k++) if(tok[k]==e->ClientToken) break;
+        if(k==nt){ if(nt<8) tok[nt++]=e->ClientToken; clients++; }
+    }
+    Nvx3dUnlockBuffers();
+    LogStr("NVX [BUFCENSUS]: ");LogStr(why);
+    LogStr(" live=");LogHex(live);LogStr(" gart n=");LogHex(gn);LogStr(" B=");LogHex((ULONG)(gb>>10));
+    LogStr("K vram n=");LogHex(vn);LogStr(" B=");LogHex((ULONG)(vb>>10));
+    LogStr("K pendfree=");LogHex(pend);LogStr(" busy=");LogHex(busy);
+    LogStr(" inflight=");LogHex(infl);LogStr(" copyrefs=");LogHex(cop);
+    LogStr(" le4k=");LogHex(small);LogStr(" clients=");LogHex(clients);LogStr("\n");
+}
 #define NVX_COPYSTAT(k,b) NvxCopyStat(k,b)
+#define NVX_BUFCENSUS(e,w) do{ if((++g_BufCensusTick&511)==0) NvxBufCensus(e,w); }while(0)
+#define NVX_BUFCENSUS_FAIL(e) do{ static ULONG f; if((f++&31)==0) NvxBufCensus(e,"allocfail"); }while(0)
+#define NVX_BUFSTAT_ALLOC(u,b) do{ if((u)&NVX_3D_USAGE_GART_BUFFER){g_BufAllocGart++;g_BufAllocBytes[0]+=(b);}else{g_BufAllocVram++;g_BufAllocBytes[1]+=(b);} }while(0)
+#define NVX_BUFSTAT_FREE(ok) do{ if(ok) g_BufFreeOk++; else g_BufFreeFail++; }while(0)
 #else
 #define NVX_COPYSTAT(k,b) ((void)0)
+#define NVX_BUFSTAT_ALLOC(u,b) ((void)0)
+#define NVX_BUFSTAT_FREE(ok) ((void)0)
+#define NVX_BUFCENSUS(e,w) ((void)0)
+#define NVX_BUFCENSUS_FAIL(e) ((void)0)
 #endif
 static VOID Nvx3dBufferRmHandles(PNVX_DEVICE_EXTENSION engine,
     ULONG64 token, ULONG *client, ULONG *subdevice)
@@ -4700,6 +4827,14 @@ BOOLEAN NTAPI HwVidStartIO(
                 status=ERROR_BUSY;break;
             }
             if(!Nvx3dLockBuffers()) {status=ERROR_BUSY;break;}
+            { ULONG own=0,tot=0;
+              for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
+                if(engine->Nvx3dBuffers[j].Id) {
+                    tot++;
+                    if(engine->Nvx3dBuffers[j].ClientToken==request.ClientToken) own++;
+                }
+              LogStr("NVX [CLIENT-LEAK]: close owned-live=");LogHex(own);
+              LogStr(" total-live=");LogHex(tot);LogStr("\n"); }
             for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
                 if(engine->Nvx3dBuffers[j].Id&&
                    engine->Nvx3dBuffers[j].ClientToken==request.ClientToken) {
@@ -6223,8 +6358,11 @@ BOOLEAN NTAPI HwVidStartIO(
             LogStr(" copy_verified=");LogHex(engine&&engine->GspCopyVerified);
             LogStr(" channel_faulted=");LogHex(engine&&engine->GspChannelFaulted);
             LogStr("\n");
+            NVX_BUFCENSUS_FAIL(engine);
             break;
         }
+        NVX_BUFSTAT_ALLOC(request.Usage,request.Bytes);
+        NVX_BUFCENSUS(engine,"alloc");
         VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
         statusBlock->Information=sizeof(request);status=NO_ERROR;
         break;
@@ -6240,8 +6378,8 @@ BOOLEAN NTAPI HwVidStartIO(
         }
         VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
         if(!Nvx3dValidateFree(&request)) {status=ERROR_INVALID_PARAMETER;break;}
-        if(Nvx3dFreeBuffer(engine,request.BufferId,request.ClientToken)) status=NO_ERROR;
-        else {
+        if(Nvx3dFreeBuffer(engine,request.BufferId,request.ClientToken)) {NVX_BUFSTAT_FREE(1);status=NO_ERROR;}
+        else {NVX_BUFSTAT_FREE(0);
             LogStr("NVX [3D-FREE]: failed buffer id=");LogHex(request.BufferId);
             LogStr("\n");status=ERROR_NOT_FOUND;
         }
@@ -7821,6 +7959,15 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
     hwInitData.HwGetVideoChildDescriptor = HwVidGetVideoChildDescriptor;
 
     status = VideoPortInitialize(Context1, Context2, &hwInitData, NULL);
+    if (status == 0xC0000059UL /* STATUS_REVISION_MISMATCH */) {
+        static const ULONG nt4Sizes[] = { 44, 40, 36, 32 };
+        for (ULONG si = 0; si < sizeof(nt4Sizes) / sizeof(nt4Sizes[0]); ++si) {
+            hwInitData.HwInitDataSize = nt4Sizes[si];
+            status = VideoPortInitialize(Context1, Context2, &hwInitData, NULL);
+            if (status != 0xC0000059UL)
+                break;
+        }
+    }
     LogStr("NVX: VideoPortInitialize returned: ");
     LogHex(status);
     LogStr("\n");
@@ -7830,6 +7977,12 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
     return status;
 #else
     if (status == 0) {
+        ULONG ntMajor = 0, ntMinor = 0;
+        extern BOOLEAN NTAPI PsGetVersion(PULONG, PULONG, PULONG, PVOID);
+        (void)PsGetVersion(&ntMajor, &ntMinor, NULL, NULL);
+        if (ntMajor > 0 && ntMajor < 5) {
+            LogStr("NVX: NT4 detected; skipping XP PnP/Power dispatch hooks\n");
+        } else {
         unsigned char *drvObj = (unsigned char *)Context1;
 #ifdef _WIN64
         unsigned char *drvExt = *(unsigned char **)(drvObj + 0x30);
@@ -7947,6 +8100,7 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
 
         RealPowerDispatch = *(PDRIVER_DISPATCH *)(drvObj + powerDispatchOffset);
         *(PDRIVER_DISPATCH *)(drvObj + powerDispatchOffset) = HookedPowerDispatch;
+        }
     }
 #endif
 
