@@ -4224,6 +4224,7 @@ static BOOLEAN NvxOpenRmSubmitUserClear(PNVX_DEVICE_EXTENSION dev,ULONG64 dstVa,
     userd[NVX_RM_USERD_GP_PUT_OFFSET/4]=dev->GspChannelPut;
     __sync_synchronize();
     *doorbell=dev->GspSubmitToken;
+    NVX_DOORBELL_FLUSH(doorbell);
     __sync_synchronize();
     for(wait=0;wait<500000U;wait++) {
         if(fence[0]>=(ULONG)fenceValue) break;
@@ -4453,6 +4454,7 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
         doorbell=(volatile ULONG *)((PUCHAR)channel->UsermodeMapping+
             NVX_RM_USERMODE_DOORBELL_OFFSET);
         *doorbell=submitToken;
+        NVX_DOORBELL_FLUSH(doorbell);
         __sync_synchronize();
     } else {
         if(nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,
@@ -4649,7 +4651,11 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     if(retiredSlotFence && retiredSlotFence!=fenceValue) {
         ULONG64 prevOwner=dev->Nvx3dFenceOwner[fenceSlot];
         NVX_GR_CLIENT_CHANNEL *prevChannel=NvxGspFindClientChannel(dev,prevOwner);
-        BOOLEAN prevDead=!prevChannel||!prevChannel->Virtual||prevChannel->Faulted;
+        /* Each channel writes fences into its own semaphore page, so a record
+         * owned by another client cannot be corrupted by this submit; only
+         * a same-channel reuse needs the retirement wait. */
+        BOOLEAN prevDead=!prevChannel||!prevChannel->Virtual||prevChannel->Faulted||
+                         prevOwner!=clientToken;
         if(prevDead) {
             dev->Nvx3dFenceOwner[fenceSlot]=0;
             dev->Nvx3dFenceSequence[fenceSlot]=0;
@@ -4768,10 +4774,45 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
         __asm__ __volatile__("clflush %0" : : "m"(*((PUCHAR)pushVirtual+flushOff)) : "memory");
     __sync_synchronize();
 
+    if(openRm) {
+        /* Never overwrite a GPFIFO entry the GPU has not fetched yet. */
+        ULONG entries=channel->GpfifoEntries,spins=0;
+        for(;;) {
+            ULONG gpGet=userd[NVX_RM_USERD_GP_GET_OFFSET/4]%entries;
+#ifdef NVX_OPENRM_OS_WIN98
+            if(spins==0U&&(fenceValue&63ULL)==1ULL) {
+                LogStr("NVX [NVC0-RING]: fence=");LogHex(fenceValue);
+                LogStr(" put=");LogHex(channel->Put);LogStr(" gpGet=");LogHex(gpGet);
+                LogStr(" f1=");LogHex(((volatile ULONG *)scratch)[0x5004/4]);
+                LogStr(" ch=");LogHex(channel->Channel);LogStr("\n");
+            }
+#endif
+            if(((channel->Put+1U)%entries)!=gpGet) break;
+            if(spins++>=3000U) {
+                LogStr("NVX [NVC0-BATCH]: GPFIFO ring full put=");
+                LogHex(channel->Put);LogStr(" get=");LogHex(gpGet);LogStr("\n");
+                __sync_lock_release(&NvxGrUserSubmitBusy);
+                return FALSE;
+            }
+            VideoPortStallExecution(100U);
+        }
+    }
     put=channel->Put%(openRm?channel->GpfifoEntries:512U);
     fifoEntry=(pushVa&0xfffffffcULL)|(((pushVa>>32)&0xffULL)<<32)|
               ((ULONG64)totalDwords<<42);
     fifo[put]=fifoEntry;
+#ifdef NVX_OPENRM_OS_WIN98
+    {
+        static ULONG submitLogN=0;
+        if(submitLogN++<24U) {
+            LogStr("NVX [NVC0-SUBMIT-SLOT]: ch=");LogHex(channel->Channel);
+            LogStr(" put=");LogHex(put);LogStr(" fence=");LogHex(fenceValue);
+            LogStr(" dwords=");LogHex(totalDwords);LogStr(" pushVa=");LogHex(pushVa);
+            LogStr(" fifo=");LogHex((ULONG64)(ULONG_PTR)fifo);
+            LogStr(" userd=");LogHex((ULONG64)(ULONG_PTR)userd);LogStr("\n");
+        }
+    }
+#endif
     __sync_synchronize();
     channel->Put=(put+1U)%(openRm?channel->GpfifoEntries:512U);
     dev->Nvx3dLastFence=fenceValue;
@@ -4782,6 +4823,7 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
             ((PUCHAR)channel->UsermodeMapping+
              NVX_RM_USERMODE_DOORBELL_OFFSET);
         *doorbell=channel->SubmitToken;
+        NVX_DOORBELL_FLUSH(doorbell);
         __sync_synchronize();
     } else {
         (void)nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,
@@ -5145,6 +5187,11 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
     ULONG64 ownerToken=0;
     ULONG fenceSlot,waitPolls=0;
     ULONG elapsed=0;
+#ifdef NVX_OPENRM_OS_WIN98
+    /* Win98 cannot schedule while this ring-0 busy-wait runs; a stalled
+     * fence otherwise freezes the whole OS for minutes. */
+    if(timeoutMs>5000U) timeoutMs=5000U;
+#endif
     if(!dev||!fenceValue||fenceValue>dev->Nvx3dLastFence||timeoutMs>30000)
         return FALSE;
     fenceSlot=(ULONG)(fenceValue%NVX_3D_FENCE_TRACK_SLOTS);
@@ -5250,6 +5297,21 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
         if(ownerChannel->OpenRmObjects) {
             NVB06F_CTRL_GET_CHANNEL_HW_STATE_PARAMS hwState={0};
             volatile ULONG *fences=(volatile ULONG *)((PUCHAR)ownerChannel->Virtual+0x5000);
+#ifdef NVX_OPENRM_OS_WIN98
+            {
+                ULONG i,nz=0,firstNz=0xFFFFFFFFUL,lastNz=0,firstMatch=0xFFFFFFFFUL;
+                for(i=0;i<NVX_3D_FENCE_TRACK_SLOTS;i++) {
+                    if(fences[i]) {
+                        nz++;if(firstNz==0xFFFFFFFFUL)firstNz=i;lastNz=i;
+                        if(fences[i]==i&&firstMatch==0xFFFFFFFFUL)firstMatch=i;
+                    }
+                }
+                LogStr("NVX [NVC0-FENCE-SCAN]: nonzero=");LogHex(nz);
+                LogStr(" first=");LogHex(firstNz);LogStr(" last=");LogHex(lastNz);
+                LogStr(" firstExact=");LogHex(firstMatch);
+                LogStr(" lastFence=");LogHex(dev->Nvx3dLastFence);LogStr("\n");
+            }
+#endif
             LogStr("NVX [NVC0-FENCE-SLOTS]: f1=");LogHex(fences[1]);
             LogStr(" f2=");LogHex(fences[2]);
             LogStr(" f3=");LogHex(fences[3]);
@@ -5362,7 +5424,6 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
                     ULONG entryDwords=(ULONG)(entry>>42);
                     ULONG pushOffset=0,pushBytes=0;
                     ULONG64 pushBufferVa=0,pushId=0;
-                    ULONG stuck=0;
                     ULONG pushWindow[65];
                     BOOLEAN pushValid=FALSE;
                     ULONG first=0,last=0;
@@ -5381,6 +5442,48 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
                     LogStr(" userdMap=");
                     LogHex((ULONG64)(ULONG_PTR)ownerChannel->UserdMapping);
                     LogStr(" putCpu=");LogHex(ownerChannel->Put);LogStr("\n");
+                    {
+                        volatile ULONG *ud=(volatile ULONG *)((PUCHAR)
+                            ownerChannel->Virtual+ownerChannel->UserdOffset);
+                        volatile ULONG64 *ring=(volatile ULONG64 *)((PUCHAR)
+                            ownerChannel->Virtual+0x9000);
+                        LogStr("NVX [NVC0-FENCE-USERD]: cpu GP_GET=");
+                        LogHex(ud[NVX_RM_USERD_GP_GET_OFFSET/4]);
+                        LogStr(" GP_PUT=");LogHex(ud[NVX_RM_USERD_GP_PUT_OFFSET/4]);
+                        LogStr(" ring[0]=");LogHex(ring[0]);
+                        LogStr(" ring[1]=");LogHex(ring[1]);
+                        LogStr(" ring[0x80]=");LogHex(ring[0x80]);
+                        LogStr(" ring[0x81]=");LogHex(ring[0x81]);
+                        LogStr(" ring[0x82]=");LogHex(ring[0x82]);
+                        LogStr(" ring[0x17f]=");LogHex(ring[0x17f]);
+                        LogStr(" ring[0x180]=");LogHex(ring[0x180]);
+                        LogStr("\n");
+#ifdef NVX_OPENRM_OS_WIN98
+                        {
+                            ULONG64 e0=ring[0]&0x000000FFFFFFFFFCULL;
+                            ULONG cpuW[16],gpuW[16],i,same=1;
+                            ULONG64 pid=0,pbv=0;ULONG pbb=0;
+                            volatile ULONG *dst=(volatile ULONG *)
+                                ((PUCHAR)dev->GspCeGpfifoVirtual+0x10F40UL);
+                            RtlZeroMemory(cpuW,sizeof(cpuW));
+                            for(i=0;i<16;i++) dst[i]=0xDEADBEEFUL;
+                            if(Nvx3dCopyUserBufferGpuRange(dev,ownerChannel->ClientToken,
+                                   e0,cpuW,sizeof(cpuW),&pid,&pbv,&pbb)&&
+                               NvxGspSubmitCopy(dev,dev->GspCeGpfifoGpuVa+0x10F40UL,
+                                   e0,sizeof(gpuW))) {
+                                for(i=0;i<16;i++){gpuW[i]=dst[i];if(gpuW[i]!=cpuW[i])same=0;}
+                                LogStr("NVX [NVC0-FENCE-GPUVIEW]: va=");LogHex(e0);
+                                LogStr(" same=");LogHex(same);LogStr(" cpu0=");LogHex(cpuW[0]);
+                                LogStr(" gpu0=");LogHex(gpuW[0]);LogStr(" cpu1=");LogHex(cpuW[1]);
+                                LogStr(" gpu1=");LogHex(gpuW[1]);LogStr(" cpu3=");LogHex(cpuW[3]);
+                                LogStr(" gpu3=");LogHex(gpuW[3]);LogStr("\n");
+                            } else {
+                                LogStr("NVX [NVC0-FENCE-GPUVIEW]: copy unavailable va=");
+                                LogHex(e0);LogStr("\n");
+                            }
+                        }
+#endif
+                    }
                     if(activePbdma!=0xffffffffU) {
                         LogStr("NVX [NVC0-FENCE-PBDMA-ACTIVE]: id=");
                         LogHex(activePbdma);LogStr(" gpGet=");

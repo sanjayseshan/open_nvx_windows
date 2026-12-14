@@ -556,6 +556,75 @@ static void launch_3dmark03_once(void)
     report_file("C:\\d9switch.log", 8192);
 }
 
+/* The Win98 VxD attaches OpenRM on the first INIT_GSP request so the multi-second
+   attach runs in a normal thread, not inside a VMM boot-time event. Do this
+   before any test so the adapter is fully initialized first. */
+static void __attribute__((unused)) attach_adapter(void)
+{
+    HANDLE vxd;
+    DWORD bytes = 0, start, status_ok;
+    char line[160];
+    vxd = CreateFileA("\\\\.\\NVX", 0, 0, NULL, 0, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (vxd == INVALID_HANDLE_VALUE) {
+        wsprintfA(line, "[WIN98-GFX-TEST] attach: open NVX VxD failed error=%lu\r\n",
+            GetLastError());
+        report(line);
+        return;
+    }
+    start = GetTickCount();
+    status_ok = DeviceIoControl(vxd, 0x0004, NULL, 0, NULL, 0, &bytes, NULL);
+    wsprintfA(line, "[WIN98-GFX-TEST] attach: INIT_GSP %s error=%lu elapsed_ms=%lu\r\n",
+        status_ok ? "ok" : "failed", status_ok ? 0UL : GetLastError(),
+        GetTickCount() - start);
+    report(line);
+    CloseHandle(vxd);
+}
+
+/* After the adapter attaches, switch to the monitor's native mode when the
+   display driver offers it. WINVBE commits it through the VxD native-mode
+   (OpenRM/NVKMS) path rather than a VBE mode set. */
+static void select_native_mode(void)
+{
+    DEVMODEA mode, current;
+    DWORD i, found = 0;
+    LONG status;
+    char line[200];
+    ZeroMemory(&mode, sizeof(mode));
+    mode.dmSize = sizeof(mode);
+    for (i = 0; EnumDisplaySettingsA(NULL, i, &mode); ++i) {
+        if (mode.dmPelsWidth == 2560 && mode.dmPelsHeight == 1440 &&
+            mode.dmBitsPerPel == 32) { found = 1; break; }
+    }
+    wsprintfA(line, "[WIN98-GFX-TEST] native mode: %lu modes listed, 2560x1440x32 %s\r\n",
+        i, found ? "present" : "absent");
+    report(line);
+    if (!found) {
+        /* The driver builds its mode list when it loads, before the adapter
+           attached. Ask Windows to reinitialize it, then look again. */
+        report("[WIN98-GFX-TEST] native mode: requesting display reinitialization\r\n");
+        recommit_current_display_mode();
+        ZeroMemory(&mode, sizeof(mode));
+        mode.dmSize = sizeof(mode);
+        for (i = 0; EnumDisplaySettingsA(NULL, i, &mode); ++i) {
+            if (mode.dmPelsWidth == 2560 && mode.dmPelsHeight == 1440 &&
+                mode.dmBitsPerPel == 32) { found = 1; break; }
+        }
+        wsprintfA(line, "[WIN98-GFX-TEST] native mode: after reset %lu modes, 2560x1440x32 %s\r\n",
+            i, found ? "present" : "absent");
+        report(line);
+    }
+    if (!found)
+        return;
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+    status = ChangeDisplaySettingsA(&mode, 0);
+    ZeroMemory(&current, sizeof(current));
+    current.dmSize = sizeof(current);
+    EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &current);
+    wsprintfA(line, "[WIN98-GFX-TEST] native mode: ChangeDisplaySettings status=%ld now %lux%lux%lu\r\n",
+        status, current.dmPelsWidth, current.dmPelsHeight, current.dmBitsPerPel);
+    report(line);
+}
+
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
                    LPSTR command_line, int show)
 {
@@ -574,6 +643,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
         return 0;
     }
     report("[WIN98-GFX-TEST] runner begin\r\n");
+    select_native_mode();   /* WINVBE attaches OpenRM on demand for the native mode */
     ensure_opengl_icd_registration();
     enable_winedd_for_tests();
     enable_nine_for_test();

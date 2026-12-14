@@ -28,6 +28,7 @@ NVX_ENABLE_GR_SUBMISSION_PROBE="${NVX_ENABLE_GR_SUBMISSION_PROBE:-0}"
 NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE="${NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE:-0}"
 CONTAINER_DIR="$OPEN_GPU_DIR/src/nvidia/src/libraries/containers"
 CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/common/shared/msgq/inc -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+CFLAGS="$CFLAGS ${NVX_WIN98_EXTRA_CFLAGS:-}"
 
 OPENRM_OBJECTS=()
 if [ "$WIN98_OPENRM" = "1" ]; then
@@ -209,7 +210,9 @@ $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_mmu.c" -o "$OBJ_DIR/nvx_mmu.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_vbios.c" -o "$OBJ_DIR/nvx_vbios.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_gr_context.c" -o "$OBJ_DIR/nvx_gr_context.o"
 $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_mdl_win98.c" -o "$OBJ_DIR/nvx_mdl_win98.o"
-$CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_nvkms_win98.c" -o "$OBJ_DIR/nvx_nvkms_win98.o"
+if [ "$WIN98_OPENRM" != "1" ]; then
+    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_nvkms_win98.c" -o "$OBJ_DIR/nvx_nvkms_win98.o"
+fi
 if [ "$WIN98_OPENRM" != "1" ]; then
     $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_openrm_disabled_win98.c" -o "$OBJ_DIR/nvx_openrm_disabled_win98.o"
 fi
@@ -266,9 +269,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     DPLIB_OBJECTS=()
     for source in "$ROOT_DIR/src_driver/nvx_dplib.cpp" \
                   "$ROOT_DIR/src_driver/nvx_dplib_host.cpp" \
-                  "$SCRIPT_DIR/shim/nvx_dplib_host_win98.cpp" \
-                  "$OPEN_GPU_DIR/src/common/displayport/src/dptestutil/dp_testmessage.cpp" \
-                  "$OPEN_GPU_DIR"/src/common/displayport/src/*.cpp; do
+                  "$SCRIPT_DIR/shim/nvx_dplib_host_win98.cpp"; do
         compile_source="$source"
         if [ "$source" = "$OPEN_GPU_DIR/src/common/displayport/src/dp_timer.cpp" ]; then
             compile_source="$DPLIB_PATCHED_TIMER"
@@ -280,10 +281,158 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     done
     $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_dplib_timer_win98.c" \
         -o "$OBJ_DIR/nvx_dplib_timer_win98.o"
-    $CC $CFLAGS -c \
-        "$OPEN_GPU_DIR/src/common/modeset/timing/nvt_dsc_pps.c" \
-        -o "$OBJ_DIR/nvt_dsc_pps.o"
-    DPLIB_OBJECTS+=("$OBJ_DIR/nvx_dplib_timer_win98.o" "$OBJ_DIR/nvt_dsc_pps.o")
+    DPLIB_OBJECTS+=("$OBJ_DIR/nvx_dplib_timer_win98.o")
+
+    # Compile upstream NVKMS for Win98 OpenRM
+    echo "==> Compiling upstream NVKMS for Win98..."
+    NVKMS_OUT_DIR="$OBJ_DIR/nvkms"
+    mkdir -p "$NVKMS_OUT_DIR/x86"
+    rm -f "$NVKMS_OUT_DIR/x86/"[0-9]*.o "$NVKMS_OUT_DIR/x86/nvkms-core.o"
+
+    # Patch NVKMS sources for XP/Win98 diagnostics (reuse XP patches)
+    PATCHED_NVKMS_DIR="$NVKMS_OUT_DIR/nvkms-patched"
+    rm -rf "$PATCHED_NVKMS_DIR"
+    mkdir -p "$PATCHED_NVKMS_DIR"
+    cp -a "$OPEN_GPU_DIR/src/nvidia-modeset/src" "$PATCHED_NVKMS_DIR/src"
+    for patch in "$ROOT_DIR/patches/nvkms/"*.patch; do
+        [ -f "$patch" ] && patch -p1 -d "$PATCHED_NVKMS_DIR" < "$patch" >/dev/null
+    done
+
+    NVKMS_INCLUDES=(
+        -I"$ROOT_DIR/src_driver" -I"$ROOT_DIR/src_driver/include"
+        -I"$SCRIPT_DIR/shim"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/hw"
+        -I"$OPEN_GPU_DIR/src/common/shared/inc"
+        -I"$OPEN_GPU_DIR/src/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/nvidia"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/source/include"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/source/8086-SSE"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/utils/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/modeset"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/os-interface/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/kapi/interface"
+        -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/unix/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/interface"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/kapi/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/generated"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc/dptestutil"
+        -I"$OPEN_GPU_DIR/src/common/inc/displayport"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-3d/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-push/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-3d/include"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-push/include"
+        -I"$OPEN_GPU_DIR/src/common/unix/xzminidec/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-headsurface"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/src/shaders"
+    )
+
+    NVKMS_CFLAGS=(-m32 -O2 -ffunction-sections -fdata-sections
+        -ffreestanding -fno-builtin -fno-stack-protector
+        -DNDEBUG -D_LANGUAGE_C -D__NO_CTYPE
+        -DNV_CPU_INTRINSICS_KERNEL -DNVKMS_INCLUDE_HEADSURFACE=1
+        -DNVT_USE_NVKMS -DSOFTFLOAT_ROUND_ODD
+        -DSOFTFLOAT_FAST_DIV32TO16 -DSOFTFLOAT_FAST_DIV64TO32
+        -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNV_PUSH_IN_KERNEL
+        -DNV_XZ_CUSTOM_MEM_HOOKS -DNV_XZ_USE_NVTYPES -DXZ_DEC_SINGLE
+        -DNV_VERSION_STRING='"535.113.01"'
+        -D__NV_UNIX_VERSION_H__
+        "${NVKMS_INCLUDES[@]}"
+        -include "$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/cpuopsys.h")
+
+    mapfile -t NVKMS_C_SOURCES < <(sed -nE 's/^SRCS[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.c)[[:space:]]*$/\1/p' "$OPEN_GPU_DIR/src/nvidia-modeset/srcs.mk")
+    mapfile -t NVKMS_CXX_SOURCES < <(sed -nE 's/^SRCS_CXX[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.cpp)[[:space:]]*$/\1/p' "$OPEN_GPU_DIR/src/nvidia-modeset/srcs.mk")
+
+    n=0
+    for src in "${NVKMS_C_SOURCES[@]}"; do
+        obj="$NVKMS_OUT_DIR/x86/$n.o"
+        source="$OPEN_GPU_DIR/src/nvidia-modeset/$src"
+        if [[ "$src" == src/nvkms-evo.c || "$src" == src/nvkms-rm.c ||
+              "$src" == src/nvkms-modeset.c || "$src" == src/nvkms-modepool.c ||
+              "$src" == src/nvkms-hdmi.c || "$src" == src/nvkms-hw-flip.c ||
+              "$src" == src/nvkms-dma.c || "$src" == src/nvkms-evo3.c ]]; then
+            source="$PATCHED_NVKMS_DIR/$src"
+        fi
+        $CC "${NVKMS_CFLAGS[@]}" -c "$source" -o "$obj"
+        n=$((n + 1))
+    done
+    for src in "${NVKMS_CXX_SOURCES[@]}"; do
+        obj="$NVKMS_OUT_DIR/x86/$n.o"
+        $CXX "${NVKMS_CFLAGS[@]}" -fno-rtti -fno-exceptions -fno-operator-names -fcheck-new \
+            -c "$OPEN_GPU_DIR/src/nvidia-modeset/$src" -o "$obj"
+        n=$((n + 1))
+    done
+
+    # Link NVKMS into a single relocatable object
+    NVKMS_OBJECTS=()
+    for ((i = 0; i < n; ++i)); do NVKMS_OBJECTS+=("$NVKMS_OUT_DIR/x86/$i.o"); done
+    $LD -r --gc-sections -u _nvKmsModuleLoad -u _nvKmsModuleUnload -u _nvKmsIoctl \
+        "${NVKMS_OBJECTS[@]}" -o "$NVKMS_OUT_DIR/x86/nvkms-core.o"
+
+    echo "==> Compiling Win98 NVKMS OS interface..."
+    NVKMS_OS_INCLUDES=(
+        -I"$ROOT_DIR/src_driver" -I"$ROOT_DIR/src_driver/include"
+        -I"$SCRIPT_DIR/shim"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc"
+        -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/hw"
+        -I"$OPEN_GPU_DIR/src/common/shared/inc"
+        -I"$OPEN_GPU_DIR/src/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/nvidia"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/source/include"
+        -I"$OPEN_GPU_DIR/src/common/softfloat/source/8086-SSE"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/utils/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/common/inc"
+        -I"$OPEN_GPU_DIR/src/common/modeset"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/os-interface/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/kapi/interface"
+        -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/unix/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/interface"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/kapi/include"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/generated"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc"
+        -I"$OPEN_GPU_DIR/src/common/displayport/inc/dptestutil"
+        -I"$OPEN_GPU_DIR/src/common/inc/displayport"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-3d/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-push/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-3d/include"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-push/include"
+        -I"$OPEN_GPU_DIR/src/common/unix/xzminidec/interface"
+        -I"$OPEN_GPU_DIR/src/common/unix/nvidia-headsurface"
+        -I"$OPEN_GPU_DIR/src/nvidia-modeset/src/shaders"
+    )
+    NVKMS_XP_FLAGS="-DNVX_OPENRM_OS_WIN98=1 -DNVX_OPENRM_FULL_RM=1 -DNVRM"
+    NVKMS_XP_INCLUDES=(
+        "${NVKMS_OS_INCLUDES[@]}"
+        -I"$OPEN_GPU_DIR/src/nvidia/inc/os"
+        -I"$OPEN_GPU_DIR/src/common/shared/msgq/inc"
+        -I"$OPEN_GPU_DIR/src/common/inc/swref"
+        -I"$OPEN_GPU_DIR/src/common/inc/swref/published"
+    )
+    # Shared XP adapter sources, built as-is (no Win98 copy of NVKMS OS code).
+    $CC $CFLAGS $NVKMS_XP_FLAGS "${NVKMS_XP_INCLUDES[@]}" -c "$ROOT_DIR/src_driver/nvx_nvkms_os.c" -o "$OBJ_DIR/nvx_nvkms_os.o"
+    $CC $CFLAGS $NVKMS_XP_FLAGS "${NVKMS_XP_INCLUDES[@]}" -c "$ROOT_DIR/src_driver/nvx_nvkms_rm.c" -o "$OBJ_DIR/nvx_nvkms_rm.o"
+    # NT kernel API compatibility shim over the Win98 import table.
+    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nt_kernel_win98.c" -o "$OBJ_DIR/nt_kernel_win98.o"
+
+    # Upstream NVKMS embeds compressed head-surface shaders as binary blobs; mirror
+    # the XP manifest build (src_driver/tools/compile_openrm_manifest.sh).
+    NVKMS_SHADER_OBJECTS=()
+    for shader in maxwell pascal volta turing ampere hopper; do
+        xz -ce -C none < "$OPEN_GPU_DIR/src/nvidia-modeset/src/shaders/g_${shader}_shaders" \
+            > "$NVKMS_OUT_DIR/x86/${shader}_shaders.xz"
+        (cd "$NVKMS_OUT_DIR/x86" && $OBJCOPY -I binary -O pe-i386 -B i386 \
+            "${shader}_shaders.xz" "${shader}-shaders.o")
+        $OBJCOPY \
+            --redefine-sym "_binary_${shader}_shaders_xz_start=__binary_${shader}_shaders_xz_start" \
+            --redefine-sym "_binary_${shader}_shaders_xz_end=__binary_${shader}_shaders_xz_end" \
+            "$NVKMS_OUT_DIR/x86/${shader}-shaders.o"
+        NVKMS_SHADER_OBJECTS+=("$NVKMS_OUT_DIR/x86/${shader}-shaders.o")
+    done
+
 fi
 
 cat << 'EOF' > "$OBJ_DIR/vxd0.ld"
@@ -317,6 +466,8 @@ SECTIONS
         *msgq.o(.text*)
         *eheap_old.o(.text*)
         *btree.o(.text*)
+        . = ALIGN(64);
+        *nvkms/x86/nvkms-core.o(.text*)
         . = ALIGN(64);
         *(.text*)
         . = ALIGN(4096);
@@ -367,6 +518,8 @@ SECTIONS
         *eheap_old.o(.text*)
         *btree.o(.text*)
         . = ALIGN(64);
+        *nvkms/x86/nvkms-core.o(.text*)
+        . = ALIGN(64);
         *(.text*)
         . = ALIGN(4096);
         *(.rdata*)
@@ -395,7 +548,9 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -Map="$OBJ_DIR/nvxrm.map" \
         "$OBJ_DIR/win98_rm_imports.o" \
         "$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \
-        "$OBJ_DIR/nvx_gr_context.o" "$OBJ_DIR/nvx_nvkms_win98.o" \
+        "$OBJ_DIR/nvx_gr_context.o" \
+        "$OBJ_DIR/nvx_nvkms_os.o" "$OBJ_DIR/nvx_nvkms_rm.o" \
+        "$OBJ_DIR/nt_kernel_win98.o" \
         "$OBJ_DIR/nvx_fw.o" "$OBJ_DIR/nvx_rpc.o" "$OBJ_DIR/nvx_seq.o" \
         "$OBJ_DIR/nvx_mmu.o" "$OBJ_DIR/nvx_vbios.o" \
         "$OBJ_DIR/nvx_openrm_shim.o" "$OBJ_DIR/nvx_openrm_policy.o" \
@@ -403,7 +558,10 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         "$OBJ_DIR/nvx_openrm_rmapi.o" \
         "${DPLIB_OBJECTS[@]}" \
         "$OBJ_DIR/eheap_old.o" "$OBJ_DIR/btree.o" "$OBJ_DIR/msgq.o" \
-        "${OPENRM_OBJECTS[@]}" "$LIBGCC" \
+        "${OPENRM_OBJECTS[@]}" \
+        "$OBJ_DIR/nvkms/x86/nvkms-core.o" \
+        "${NVKMS_SHADER_OBJECTS[@]}" \
+        "$LIBGCC" \
         -o "$ROOT_DIR/dist_win98/nvxrm.dll"
 else
     OBJECTS+=("$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \

@@ -86,6 +86,21 @@ _nvx_pm_mode_call:
         pop     bp
         retf
 
+; DWORD far cdecl nvx_pm_attach_call()
+; EBX=8. EAX=0 means the VxD has attached the adapter (OpenRM) in this call.
+        global  _nvx_pm_attach_call
+_nvx_pm_attach_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        mov     ebx,8
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
 ; DWORD far cdecl nvx_pm_query_mode_call()
 ; EBX=3. EAX packs native width in the high word and height in the low word.
         global  _nvx_pm_query_mode_call

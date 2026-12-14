@@ -51,6 +51,7 @@ typedef struct NVX_WIN98_SPINLOCK {
 extern ULONG __attribute__((stdcall)) _NvxVmmCreateSemaphore(ULONG);
 extern VOID __attribute__((stdcall)) _NvxVmmDestroySemaphore(ULONG);
 extern ULONG __attribute__((stdcall)) _NvxVmmWaitSemaphore(ULONG, ULONG);
+extern volatile int32_t g_NvxCritDepth, g_NvxCritMax, g_NvxCritUnderflow;
 extern ULONG __attribute__((stdcall)) _NvxVmmSignalSemaphore(ULONG);
 extern ULONG __attribute__((stdcall)) _NvxVmmScheduleGlobalEvent(
     PVOID callback, PVOID referenceData);
@@ -437,10 +438,46 @@ VOID VPAPI VideoPortWriteRegisterUshort(PUSHORT Register, USHORT Value) {
 }
 
 /* VideoPort Memory / Device Base */
+/* The VMM has no service to release a _MapPhysToLinear window, so every
+ * mapping is permanent. Reuse existing windows instead of exhausting the
+ * linear address space when RM maps the same range repeatedly. */
+#define NVX_PHYSMAP_CACHE 96
+static struct { uint32_t phys, bytes; void *virt; } g_NvxPhysMap[NVX_PHYSMAP_CACHE];
+static volatile LONG g_NvxPhysMapLock;
+
+static void *NvxMapPhysCached(uint32_t phys, uint32_t bytes)
+{
+    void *virt = (void *)0xFFFFFFFF;
+    int i, freeSlot = -1;
+#ifdef NVX_WIN98_NO_PHYSMAP_CACHE
+    return _MapPhysToLinear(phys, bytes, 0);
+#endif
+    while (__sync_lock_test_and_set(&g_NvxPhysMapLock, 1)) ;
+    for (i = 0; i < NVX_PHYSMAP_CACHE; ++i) {
+        if (g_NvxPhysMap[i].virt && phys >= g_NvxPhysMap[i].phys &&
+            (uint64_t)phys + bytes <=
+                (uint64_t)g_NvxPhysMap[i].phys + g_NvxPhysMap[i].bytes) {
+            virt = (void *)((uint8_t *)g_NvxPhysMap[i].virt +
+                            (phys - g_NvxPhysMap[i].phys));
+            __sync_lock_release(&g_NvxPhysMapLock);
+            return virt;
+        }
+        if (!g_NvxPhysMap[i].virt && freeSlot < 0) freeSlot = i;
+    }
+    virt = _MapPhysToLinear(phys, bytes, 0);
+    if (virt != (void *)0xFFFFFFFF && virt && freeSlot >= 0) {
+        g_NvxPhysMap[freeSlot].phys = phys;
+        g_NvxPhysMap[freeSlot].bytes = bytes;
+        g_NvxPhysMap[freeSlot].virt = virt;
+    }
+    __sync_lock_release(&g_NvxPhysMapLock);
+    return virt;
+}
+
 PVOID VPAPI VideoPortGetDeviceBase(PVOID HwDeviceExtension, PHYSICAL_ADDRESS IoAddress, ULONG NumberOfBytes, UCHAR InIoSpace) {
     (void)HwDeviceExtension; (void)InIoSpace;
     uint32_t phys = IoAddress.LowPart;
-    void *virt = _MapPhysToLinear(phys, NumberOfBytes, 0);
+    void *virt = NvxMapPhysCached(phys, NumberOfBytes);
     if (virt == (void *)0xFFFFFFFF) {
         NvxShimLog("NVX [SHIM]: _MapPhysToLinear failed for phys=0x");
         NvxShimLogHex(phys);
@@ -455,10 +492,16 @@ VOID VPAPI VideoPortFreeDeviceBase(PVOID HwDeviceExtension, PVOID MappedAddress)
 }
 
 VP_STATUS VPAPI VideoPortMapMemory(PVOID HwDeviceExtension, PHYSICAL_ADDRESS PhysicalAddress, PULONG Length, PULONG InIoSpace, PVOID *VirtualAddress) {
-    (void)HwDeviceExtension; (void)InIoSpace;
+    (void)HwDeviceExtension;
     if (!VirtualAddress || !Length) return ERROR_INVALID_PARAMETER;
+    /* _MapPhysToLinear yields ring-0 only addresses. A user-mode mapping
+     * request must fail rather than hand ring 3 a pointer it cannot use. */
+    if (InIoSpace && (*InIoSpace & 0x2UL /* VIDEO_MEMORY_SPACE_USER_MODE */)) {
+        *VirtualAddress = NULL;
+        return ERROR_NOT_SUPPORTED;
+    }
     uint32_t phys = PhysicalAddress.LowPart;
-    *VirtualAddress = _MapPhysToLinear(phys, *Length, 0);
+    *VirtualAddress = NvxMapPhysCached(phys, *Length);
     return (*VirtualAddress != (PVOID)-1 && *VirtualAddress != NULL) ? NO_ERROR : ERROR_INVALID_PARAMETER;
 }
 
@@ -542,7 +585,7 @@ BOOLEAN VPAPI VideoPortQueueDpc(PVOID HwDeviceExtension,
             slot->Owner = HwDeviceExtension;
             slot->Routine = CallbackRoutine;
             slot->Context = Context;
-            if (traceSlot < 8) {
+            if (traceSlot < 64) {
                 NvxShimLog("NVX [WIN98-DPC]: queue routine=");
                 NvxShimLogHex((uint32_t)(uintptr_t)CallbackRoutine);
                 NvxShimLog(" context=");
@@ -553,7 +596,7 @@ BOOLEAN VPAPI VideoPortQueueDpc(PVOID HwDeviceExtension,
             }
             if (_NvxVmmScheduleGlobalEvent(
                     (PVOID)NvxVmmGlobalDpcCallback, slot)) {
-                if (traceSlot < 8)
+                if (traceSlot < 64)
                     NvxShimLog("NVX [WIN98-DPC]: global event scheduled\n");
                 return TRUE;
             }
@@ -561,17 +604,33 @@ BOOLEAN VPAPI VideoPortQueueDpc(PVOID HwDeviceExtension,
             slot->Routine = NULL;
             slot->Context = NULL;
             __sync_lock_release(&slot->Busy);
-            if (traceSlot < 8)
+            if (traceSlot < 64)
                 NvxShimLog("NVX [WIN98-DPC]: global event scheduling failed\n");
             return FALSE;
         }
     }
-    if (traceSlot < 8)
+    if (traceSlot < 64)
         NvxShimLog("NVX [WIN98-DPC]: no free callback slot\n");
     return FALSE;
 }
 
+static void NvxEnsureLargeStack(void);
+static void NvxMaskGpuIntx(void);
+static uint32_t __cdecl NvxRunQueuedDpcBody(uint32_t slotArg, uint32_t unused);
+static uint32_t __cdecl NvxRunDplibTimeoutBody(uint32_t ctxArg, uint32_t unused);
+
+/* RM callbacks need the 64 KiB stack; VMM event/timer contexts are tiny. */
 VOID __attribute__((stdcall)) NvxVxDRunQueuedDpc(NVX_WIN98_DPC_SLOT *slot)
+{
+#if defined(NVX_WIN98_DIAG_NO_EVENT_STACK)
+    (void)NvxRunQueuedDpcBody((uint32_t)(uintptr_t)slot, 0);
+#else
+    NvxEnsureLargeStack();
+    (void)_NvxCallOnLargeStack((void *)NvxRunQueuedDpcBody, (uint32_t)(uintptr_t)slot, 0);
+#endif
+}
+
+static VOID NvxVxDRunQueuedDpcImpl(NVX_WIN98_DPC_SLOT *slot)
 {
     static volatile ULONG traceCount;
     PMINIPORT_DPC_ROUTINE routine;
@@ -586,7 +645,7 @@ VOID __attribute__((stdcall)) NvxVxDRunQueuedDpc(NVX_WIN98_DPC_SLOT *slot)
     slot->Routine = NULL;
     slot->Owner = NULL;
     slot->Context = NULL;
-    if (traceSlot < 8) {
+    if (traceSlot < 64) {
         NvxShimLog("NVX [WIN98-DPC]: running routine=");
         NvxShimLogHex((uint32_t)(uintptr_t)routine);
         NvxShimLog(" context=");
@@ -598,11 +657,24 @@ VOID __attribute__((stdcall)) NvxVxDRunQueuedDpc(NVX_WIN98_DPC_SLOT *slot)
     if (routine && owner)
         routine(owner, context);
     __sync_lock_release(&slot->Busy);
-    if (traceSlot < 8)
-        NvxShimLog("NVX [WIN98-DPC]: deferred callback returned\n");
+    if (traceSlot < 64) {
+        NvxShimLog("NVX [WIN98-DPC]: deferred callback returned crit=");
+        NvxShimLogHex((uint32_t)g_NvxCritDepth);
+        NvxShimLog("\n");
+    }
 }
 
 VOID __attribute__((stdcall)) NvxVxDRunDplibTimeout(PVOID context)
+{
+#if defined(NVX_WIN98_DIAG_NO_EVENT_STACK)
+    (void)NvxRunDplibTimeoutBody((uint32_t)(uintptr_t)context, 0);
+#else
+    NvxEnsureLargeStack();
+    (void)_NvxCallOnLargeStack((void *)NvxRunDplibTimeoutBody, (uint32_t)(uintptr_t)context, 0);
+#endif
+}
+
+static VOID NvxVxDRunDplibTimeoutImpl(PVOID context)
 {
 #if defined(NVX_WIN98_DIAG_SKIP_DPLIB_TIMEOUT_CALLBACK)
     static volatile ULONG traceCount;
@@ -617,6 +689,11 @@ VOID __attribute__((stdcall)) NvxVxDRunDplibTimeout(PVOID context)
         g_RmExports.NvxDplibTimeoutCallback(context);
 #endif
 }
+
+static uint32_t __cdecl NvxRunQueuedDpcBody(uint32_t slotArg, uint32_t unused)
+{ (void)unused; NvxVxDRunQueuedDpcImpl((NVX_WIN98_DPC_SLOT *)(uintptr_t)slotArg); return 0; }
+static uint32_t __cdecl NvxRunDplibTimeoutBody(uint32_t ctxArg, uint32_t unused)
+{ (void)unused; NvxVxDRunDplibTimeoutImpl((PVOID)(uintptr_t)ctxArg); return 0; }
 
 PVOID VPAPI VideoPortGetDmaAdapter(PVOID HwDeviceExtension, PVP_DEVICE_DESCRIPTION DeviceDescription) {
     (void)HwDeviceExtension; (void)DeviceDescription;
@@ -897,6 +974,102 @@ ULONG VPAPI VideoPortInitialize(PVOID Context1, PVOID Context2, PVIDEO_HW_INITIA
     return NO_ERROR;
 }
 
+
+/* Live-pool registry: catches double/false frees before touching memory
+ * (a free of an already-released page would fault in ring 0). */
+#define NVX_POOL_REG_SLOTS 8192U
+static void *g_NvxPoolReg[NVX_POOL_REG_SLOTS];
+static volatile uint32_t g_NvxPoolRegLock;
+static uint32_t g_NvxPoolRegLive, g_NvxPoolRegFull, g_NvxPoolBadFrees;
+#define NVX_POOL_TOMB ((void *)1)
+static void NvxPoolRegLock(void) { while (__sync_lock_test_and_set(&g_NvxPoolRegLock, 1)) ; }
+static void NvxPoolRegUnlock(void) { __sync_lock_release(&g_NvxPoolRegLock); }
+static uint32_t NvxPoolRegHash(void *p) { return (((uint32_t)(uintptr_t)p >> 4) * 2654435761U) % NVX_POOL_REG_SLOTS; }
+static void NvxPoolRegAdd(void *p) {
+    uint32_t i, n;
+    NvxPoolRegLock();
+    i = NvxPoolRegHash(p);
+    for (n = 0; n < NVX_POOL_REG_SLOTS; ++n, i = (i + 1) % NVX_POOL_REG_SLOTS) {
+        if (!g_NvxPoolReg[i] || g_NvxPoolReg[i] == NVX_POOL_TOMB) {
+            g_NvxPoolReg[i] = p; ++g_NvxPoolRegLive; NvxPoolRegUnlock(); return;
+        }
+    }
+    ++g_NvxPoolRegFull;
+    NvxPoolRegUnlock();
+}
+/* 1 = was live (removed), 0 = unknown/double/false free. */
+static int NvxPoolRegRemove(void *p) {
+    uint32_t i, n;
+    NvxPoolRegLock();
+    i = NvxPoolRegHash(p);
+    for (n = 0; n < NVX_POOL_REG_SLOTS; ++n, i = (i + 1) % NVX_POOL_REG_SLOTS) {
+        if (!g_NvxPoolReg[i]) break;
+        if (g_NvxPoolReg[i] == p) {
+            g_NvxPoolReg[i] = NVX_POOL_TOMB; --g_NvxPoolRegLive;
+            NvxPoolRegUnlock(); return 1;
+        }
+    }
+    NvxPoolRegUnlock();
+    return 0;
+}
+
+extern volatile uint32_t g_NvxGartLiveBytes, g_NvxGartLiveCount;
+
+/* Small-allocation slabs. RM issues tens of thousands of tiny allocations;
+ * giving each its own 4 KB VMM page consumed >200 MiB and starved the VMM
+ * (ERROR_NOT_ENOUGH_MEMORY for the next buffer). Carve small requests from
+ * 64 KiB chunks by size class; blocks carry the usual 8-byte header. */
+#define NVX_SLAB_CLASSES 6
+#define NVX_SLAB_CHUNK_PAGES 16U
+#define NVX_SLAB_FLAG 0x80000000U
+static const uint32_t g_NvxSlabBlock[NVX_SLAB_CLASSES] = {64, 128, 256, 512, 1024, 2048};
+static uint8_t *g_NvxSlabFree[NVX_SLAB_CLASSES];
+static volatile LONG g_NvxSlabLock;
+
+static void *NvxSlabAlloc(uint32_t bytesWithHeader, uint32_t *classOut)
+{
+    uint32_t cls;
+    uint8_t *block = NULL;
+    for (cls = 0; cls < NVX_SLAB_CLASSES; ++cls)
+        if (bytesWithHeader <= g_NvxSlabBlock[cls]) break;
+    if (cls == NVX_SLAB_CLASSES) return NULL;
+    while (__sync_lock_test_and_set(&g_NvxSlabLock, 1)) ;
+    if (!g_NvxSlabFree[cls]) {
+        uint32_t physical = 0, i, n;
+        uint8_t *chunk = (uint8_t *)_PageAllocate(NVX_SLAB_CHUNK_PAGES, 1, 0, 0, 0,
+            0xffffffffU, &physical, 0x00000009U);
+        if (chunk) {
+            n = (NVX_SLAB_CHUNK_PAGES * 4096U) / g_NvxSlabBlock[cls];
+            for (i = 0; i < n; ++i) {
+                uint8_t *b = chunk + (uint32_t)i * g_NvxSlabBlock[cls];
+                *(uint8_t **)(b + 8) = g_NvxSlabFree[cls];
+                g_NvxSlabFree[cls] = b;
+            }
+            g_NvxVxdPoolCurrentBytes += NVX_SLAB_CHUNK_PAGES * 4096U;
+            if (g_NvxVxdPoolCurrentBytes > g_NvxVxdPoolPeakBytes)
+                g_NvxVxdPoolPeakBytes = g_NvxVxdPoolCurrentBytes;
+        }
+    }
+    block = g_NvxSlabFree[cls];
+    if (block) g_NvxSlabFree[cls] = *(uint8_t **)(block + 8);
+    __sync_lock_release(&g_NvxSlabLock);
+    if (!block) return NULL;
+    {   /* fresh VMM pages were zeroed; recycled blocks must match. */
+        uint32_t k;
+        for (k = 0; k < g_NvxSlabBlock[cls]; ++k) block[k] = 0;
+    }
+    *classOut = cls;
+    return block;
+}
+
+static void NvxSlabFreeBlock(void *block, uint32_t cls)
+{
+    while (__sync_lock_test_and_set(&g_NvxSlabLock, 1)) ;
+    *(uint8_t **)((uint8_t *)block + 8) = g_NvxSlabFree[cls];
+    g_NvxSlabFree[cls] = (uint8_t *)block;
+    __sync_lock_release(&g_NvxSlabLock);
+}
+
 PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
                                   VP_POOL_TYPE PoolType,
                                   SIZE_T NumberOfBytes, ULONG Tag)
@@ -906,17 +1079,29 @@ PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
     (void)HwDeviceExtension; (void)Tag;
     if (!NumberOfBytes || NumberOfBytes > 0xffffffffU - sizeof(*header))
         return NULL;
+    if (NumberOfBytes + sizeof(*header) <= g_NvxSlabBlock[NVX_SLAB_CLASSES - 1]) {
+        uint32_t cls = 0;
+        header = (NVX_VXD_POOL_HEADER *)NvxSlabAlloc(
+            (uint32_t)(NumberOfBytes + sizeof(*header)), &cls);
+        if (header) {
+            header->signature = NVX_VXD_POOL_SIGNATURE;
+            header->pages = NVX_SLAB_FLAG | cls;
+            if ((uint32_t)NumberOfBytes > g_NvxVxdPoolLargestRequest)
+                g_NvxVxdPoolLargestRequest = (uint32_t)NumberOfBytes;
+            NvxPoolRegAdd(header + 1);
+            return header + 1;
+        }
+    }
     pages = (uint32_t)((NumberOfBytes + sizeof(*header) + 4095U) >> 12);
     /* Pool allocations need contiguous virtual addresses, not contiguous
        physical pages. XP's nonpaged pool has the same distinction. Requiring
        PAGECONTIG here fragmented scarce Win98 low memory under Nine's many
        small metadata allocations, even though GART backing maps PFNs one by
        one. Keep pages fixed/nonpageable but allow physical scatter. */
+    /* PAGEUSEALIGN (0x2) makes VMM treat the request as a physically
+       aligned allocation; drop it so pool pages stay plain fixed+zeroed. */
     header = (NVX_VXD_POOL_HEADER *)_PageAllocate(pages, 1, 0, 0, 0,
-        0xffffffffU, &physical, 0x0000000bU);
-    if (!header)
-        header = (NVX_VXD_POOL_HEADER *)_PageAllocate(pages, 1, 0, 0, 0,
-            0xffffffffU, &physical, 0x00000009U);
+        0xffffffffU, &physical, 0x00000009U);
     if (!header) {
         g_NvxVxdPoolAllocFailures++;
         NvxShimLog("NVX [WIN98-POOL]: allocation failed bytes=");
@@ -927,6 +1112,12 @@ PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
         NvxShimLogHex((uint32_t)PoolType);
         NvxShimLog(" failures=");
         NvxShimLogHex(g_NvxVxdPoolAllocFailures);
+        NvxShimLog(" poolLive=");
+        NvxShimLogHex(g_NvxVxdPoolCurrentBytes);
+        NvxShimLog(" gartLive=");
+        NvxShimLogHex(g_NvxGartLiveBytes);
+        NvxShimLog(" gartCount=");
+        NvxShimLogHex(g_NvxGartLiveCount);
         NvxShimLog("\n");
         return NULL;
     }
@@ -947,6 +1138,7 @@ PVOID NTAPI VideoPortAllocatePool(PVOID HwDeviceExtension,
         g_NvxVxdPoolPeakBytes = g_NvxVxdPoolCurrentBytes;
     if ((uint32_t)NumberOfBytes > g_NvxVxdPoolLargestRequest)
         g_NvxVxdPoolLargestRequest = (uint32_t)NumberOfBytes;
+    NvxPoolRegAdd(header + 1);
     return header + 1;
 }
 
@@ -955,6 +1147,16 @@ VOID NTAPI VideoPortFreePool(PVOID HwDeviceExtension, PVOID Ptr)
     NVX_VXD_POOL_HEADER *header;
     (void)HwDeviceExtension;
     if (!Ptr) return;
+    if (!g_NvxPoolRegFull && !NvxPoolRegRemove(Ptr)) {
+        if (g_NvxPoolBadFrees++ < 16) {
+            NvxShimLog("NVX [WIN98-POOL]: BAD FREE (double/false) ptr=");
+            NvxShimLogHex((uint32_t)(uintptr_t)Ptr);
+            NvxShimLog(" ret=");
+            NvxShimLogHex((uint32_t)(uintptr_t)__builtin_return_address(0));
+            NvxShimLog("\n");
+        }
+        return;
+    }
     header = ((NVX_VXD_POOL_HEADER *)Ptr) - 1;
     if (header->signature != NVX_VXD_POOL_SIGNATURE) return;
 #if defined(NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET)
@@ -965,6 +1167,12 @@ VOID NTAPI VideoPortFreePool(PVOID HwDeviceExtension, PVOID Ptr)
     NvxShimTraceVmmRangePool("FREE", (uint32_t)(uintptr_t)Ptr,
                              header->pages * 4096U - sizeof(*header), 0);
 #endif
+    if (header->pages & NVX_SLAB_FLAG) {
+        uint32_t cls = header->pages & ~NVX_SLAB_FLAG;
+        header->signature = 0;
+        if (cls < NVX_SLAB_CLASSES) NvxSlabFreeBlock(header, cls);
+        return;
+    }
     header->signature = 0;
     if (g_NvxVxdPoolCurrentBytes >= header->pages * 4096U)
         g_NvxVxdPoolCurrentBytes -= header->pages * 4096U;
@@ -1365,6 +1573,24 @@ static void NvxEnableWriteCombining(uint32_t base, uint32_t size) {
 
 extern void __stdcall _NvxVmmBeginCriticalSection(void);
 extern void __stdcall _NvxVmmEndCriticalSection(void);
+#if defined(NVX_WIN98_DIAG_NO_CRITSEC)
+static void __stdcall NvxDiagNoCritSec(void) {}
+#endif
+/* Count VMM critical-section nesting so an unbalanced Begin/End or a
+   callback that exits while holding the section shows up in the log. */
+volatile int32_t g_NvxCritDepth, g_NvxCritMax, g_NvxCritUnderflow;
+static void __stdcall NvxCountedBeginCritSec(void) {
+    int32_t d = __sync_add_and_fetch(&g_NvxCritDepth, 1);
+    if (d > g_NvxCritMax) g_NvxCritMax = d;
+    _NvxVmmBeginCriticalSection();
+}
+static void __stdcall NvxCountedEndCritSec(void) {
+    if (__sync_sub_and_fetch(&g_NvxCritDepth, 1) < 0) {
+        g_NvxCritDepth = 0;
+        g_NvxCritUnderflow++;
+    }
+    _NvxVmmEndCriticalSection();
+}
 extern uint32_t __stdcall _NvxVmmSetGlobalTimeout(uint32_t, void *, void *);
 extern void __stdcall _NvxVmmCancelGlobalTimeout(uint32_t);
 extern void __stdcall KeFlushWriteBuffer(void);
@@ -1406,10 +1632,23 @@ static int NvxVxDOpenRmGetPrimaryScanoutCpuMapping(
                                                           mappingAddress) : 0;
 }
 
+static uint32_t __cdecl NvxOpenRmTimeoutBody(uint32_t ctxArg, uint32_t unused) {
+    (void)unused;
+    if (g_RmExports.NvxOpenRmTimeoutCallback)
+        g_RmExports.NvxOpenRmTimeoutCallback((PVOID)(uintptr_t)ctxArg);
+    return 0;
+}
+
+/* RM timer callbacks are deep RM code; never run them on the small VMM
+   interrupt/timeout stack. */
 VOID __stdcall NvxOpenRmTimeoutCallback(PVOID ctx) {
-    if (g_RmExports.NvxOpenRmTimeoutCallback) {
-        g_RmExports.NvxOpenRmTimeoutCallback(ctx);
-    }
+#if defined(NVX_WIN98_DIAG_NO_EVENT_STACK)
+    (void)NvxOpenRmTimeoutBody((uint32_t)(uintptr_t)ctx, 0);
+#else
+    NvxEnsureLargeStack();
+    (void)_NvxCallOnLargeStack((void *)NvxOpenRmTimeoutBody,
+                               (uint32_t)(uintptr_t)ctx, 0);
+#endif
 }
 
 static BOOLEAN NvxLoadRmDll(VOID) {
@@ -1571,8 +1810,13 @@ static BOOLEAN NvxLoadRmDll(VOID) {
     imp.ObfReferenceObject = (void (__fastcall *)(void *))ObfReferenceObject;
     imp.PsGetCurrentProcessId = (void *(__stdcall *)(void))PsGetCurrentProcessId;
     imp.PsGetVersion = (uint32_t (__stdcall *)(void *, void *, void *, void *))PsGetVersion;
-    imp.NvxVmmBeginCriticalSection = _NvxVmmBeginCriticalSection;
-    imp.NvxVmmEndCriticalSection = _NvxVmmEndCriticalSection;
+#if defined(NVX_WIN98_DIAG_NO_CRITSEC)
+    imp.NvxVmmBeginCriticalSection = NvxDiagNoCritSec;
+    imp.NvxVmmEndCriticalSection = NvxDiagNoCritSec;
+#else
+    imp.NvxVmmBeginCriticalSection = NvxCountedBeginCritSec;
+    imp.NvxVmmEndCriticalSection = NvxCountedEndCritSec;
+#endif
     imp.NvxVmmSetGlobalTimeout = _NvxVmmSetGlobalTimeout;
     imp.NvxVmmCancelGlobalTimeout = _NvxVmmCancelGlobalTimeout;
     imp.NvxVmmDplibTimeoutCallback = (PVOID)NvxVmmDplibTimeoutCallback;
@@ -1592,7 +1836,7 @@ static BOOLEAN NvxLoadRmDll(VOID) {
     imp.VideoPortMapMemory = (void *(__stdcall *)(void *, uint64_t, uint32_t *, uint8_t *, void *))VideoPortMapMemory;
     imp.VideoPortMoveMemory = (void (__stdcall *)(void *, void *, uint32_t))VideoPortMoveMemory;
     imp.VideoPortPutDmaAdapter = (void (__stdcall *)(void *, void *))VideoPortPutDmaAdapter;
-    imp.VideoPortQueryPerformanceCounter = (void (__stdcall *)(void *, void *))VideoPortQueryPerformanceCounter;
+    imp.VideoPortQueryPerformanceCounter = (int64_t (__stdcall *)(void *, void *))VideoPortQueryPerformanceCounter;
     imp.VideoPortQuerySystemTime = (void (__stdcall *)(void *))VideoPortQuerySystemTime;
     imp.VideoPortReadRegisterUchar = (uint8_t (__stdcall *)(void *))VideoPortReadRegisterUchar;
     imp.VideoPortReadRegisterUlong = (uint32_t (__stdcall *)(void *))VideoPortReadRegisterUlong;
@@ -1641,6 +1885,13 @@ static BOOLEAN NvxLoadRmDll(VOID) {
 
 VOID NvxVxDLogControlMsg(uint32_t msg) {
     uint32_t *sp = (uint32_t *)&msg;
+    NvxShimLog("NVX [VMM-CTRL]: crit depth=");
+    NvxShimLogHex((uint32_t)g_NvxCritDepth);
+    NvxShimLog(" max=");
+    NvxShimLogHex((uint32_t)g_NvxCritMax);
+    NvxShimLog(" underflow=");
+    NvxShimLogHex((uint32_t)g_NvxCritUnderflow);
+    NvxShimLog("\n");
     NvxShimLog("NVX [VMM-CTRL]: msg=0x");
     NvxShimLogHex(msg);
     NvxShimLog(" stack=");
@@ -1776,23 +2027,81 @@ VOID NvxBootstrapGsp(VOID) {
     }
 }
 
+#define NVX_LARGE_STACK_SLOTS 4
+#define NVX_LARGE_STACK_PAGES 16U
+static uint32_t g_NvxStackBase[NVX_LARGE_STACK_SLOTS];
+static uint32_t g_NvxStackTopArr[NVX_LARGE_STACK_SLOTS];
+static volatile uint32_t g_NvxStackBusy[NVX_LARGE_STACK_SLOTS];
+static uint32_t g_NvxStackSavedEsp[NVX_LARGE_STACK_SLOTS];
+
+/* Called from the trampoline with the current ESP. Returns the top of a free
+   private stack (marked busy), or 0 when the caller is already on one of them
+   (nested entry) or none is available. */
+uint32_t __attribute__((cdecl)) NvxLargeStackAcquire(uint32_t curEsp)
+{
+    uint32_t i;
+    if (!g_NvxLargeStackTop)
+        return 0;
+    for (i = 0; i < NVX_LARGE_STACK_SLOTS; ++i)
+        if (curEsp >= g_NvxStackBase[i] && curEsp <= g_NvxStackTopArr[i])
+            return 0;
+    for (i = 0; i < NVX_LARGE_STACK_SLOTS; ++i)
+        if (__sync_bool_compare_and_swap(&g_NvxStackBusy[i], 0, 1)) {
+            g_NvxStackSavedEsp[i] = curEsp;
+            return g_NvxStackTopArr[i];
+        }
+    NvxShimLog("NVX [STACK]: no free private stack; staying on caller stack.\n");
+    return 0;
+}
+
+uint32_t __attribute__((cdecl)) NvxLargeStackRelease(uint32_t top, uint32_t espAtReturn)
+{
+    uint32_t i, saved = 0;
+    for (i = 0; i < NVX_LARGE_STACK_SLOTS; ++i)
+        if (g_NvxStackTopArr[i] == top) {
+            saved = g_NvxStackSavedEsp[i];
+            if (espAtReturn != top - 8U) {
+                NvxShimLog("NVX [STACK]: IMBALANCE slot top=");
+                NvxShimLogHex(top);
+                NvxShimLog(" espAtReturn=");
+                NvxShimLogHex(espAtReturn);
+                NvxShimLog(" expected=");
+                NvxShimLogHex(top - 8U);
+                NvxShimLog("\n");
+            }
+            __sync_lock_release(&g_NvxStackBusy[i]);
+            break;
+        }
+    return saved;
+}
+
 static void NvxEnsureLargeStack(void) {
+    uint32_t i;
     if (g_NvxLargeStackTop)
         return;
-    uint32_t phys = 0;
-    void *stackMem = _PageAllocate(16, 1 /* PG_SYS */, 0, 0, 0, 0x000FFFFF, &phys, 0x0000000B);
-    if (!stackMem)
-        stackMem = _PageAllocate(16, 1 /* PG_SYS */, 0, 0, 0, 0x000FFFFF, &phys, 0x00000009);
-    if (stackMem) {
-        g_NvxLargeStackBase = (uint32_t)(uintptr_t)stackMem;
-        g_NvxLargeStackTop = (g_NvxLargeStackBase + (16U * 4096U) - 16U) & ~15U;
+    for (i = 0; i < NVX_LARGE_STACK_SLOTS; ++i) {
+        uint32_t phys = 0;
+        void *mem = _PageAllocate(NVX_LARGE_STACK_PAGES, 1 /* PG_SYS */, 0, 0, 0,
+                                  0x000FFFFF, &phys, 0x0000000B);
+        if (!mem)
+            mem = _PageAllocate(NVX_LARGE_STACK_PAGES, 1, 0, 0, 0, 0x000FFFFF, &phys, 0x00000009);
+        if (!mem)
+            break;
+        g_NvxStackBase[i] = (uint32_t)(uintptr_t)mem;
+        g_NvxStackTopArr[i] = (g_NvxStackBase[i] + (NVX_LARGE_STACK_PAGES * 4096U) - 16U) & ~15U;
+        NvxShimLog("NVX [STACK]: private stack base=");
+        NvxShimLogHex(g_NvxStackBase[i]);
+        NvxShimLog(" top=");
+        NvxShimLogHex(g_NvxStackTopArr[i]);
+        NvxShimLog("\n");
+    }
+    if (i == NVX_LARGE_STACK_SLOTS) {
+        g_NvxLargeStackBase = g_NvxStackBase[0];
+        g_NvxLargeStackTop = g_NvxStackTopArr[0];   /* non-zero: pool ready */
     }
 }
 
-static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_t unused2) {
-    (void)unused1;
-    (void)unused2;
-    NvxShimLog("NVX: Init_Complete message received (64KB stack)!\n");
+static uint32_t NvxInitWork(void) {
     /* NVXRM.DLL snapshots the firmware pointers from the import table in its
        entry point, so load the GSP image before loading the DLL. */
     NvxShimLog("NVX [OPENRM]: Loading firmware before NVXRM.DLL.\n");
@@ -1810,6 +2119,10 @@ static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_
     NvxShimLog("NVX [SHIM]: DriverEntry returned: 0x");
     NvxShimLogHex(st);
     NvxShimLog("\n");
+#if defined(NVX_WIN98_DIAG_NO_ATTACH)
+    NvxShimLog("NVX [DIAG]: DLL loaded and DriverEntry done; skipping RM attach.\n");
+    return 0;
+#endif
 #if defined(NVX_OPENRM_FULL_RM)
     {
         NV_STATUS status = nvx_openrm_attach_gpu(&g_PrimaryDevExt);
@@ -1847,15 +2160,109 @@ static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_
 #else
     NvxBootstrapGsp();
 #endif
+#ifndef NVX_WIN98_NO_INTX_MASK
+    NvxMaskGpuIntx();
+#endif
     NvxShimLogPoolStats();
     NvxShimLog("NVX [SHIM]: Init_Complete returning to VMM.\n");
     return 0;
+}
+
+extern uint32_t __stdcall _NvxVmmSetGlobalTimeout(uint32_t, void *, void *);
+extern VOID NvxVmmDeferredAttachTimeoutCallback(VOID);
+
+static uint32_t __cdecl NvxInitWorkBody(uint32_t a, uint32_t b) { (void)a; (void)b; return NvxInitWork(); }
+
+#if defined(NVX_WIN98_DEFER_ATTACH_MS)
+/* Runs from a VMM global event once the system has finished booting. */
+static VOID NTAPI NvxDeferredAttachDpc(PVOID owner, PVOID context)
+{
+    (void)owner; (void)context;
+    NvxShimLog("NVX [DEFER]: running deferred firmware/DLL/RM attach.\n");
+    NvxEnsureLargeStack();
+    (void)_NvxCallOnLargeStack((void *)NvxInitWorkBody, 0, 0);
+    NvxShimLog("NVX [DEFER]: deferred attach finished.\n");
+}
+
+/* VMM timeout thunk target; keep it tiny and hand the work to an event. */
+VOID __stdcall NvxVxDDeferredAttachTimeout(PVOID ref)
+{
+    (void)ref;
+    (void)VideoPortQueueDpc(&g_PrimaryDevExt, NvxDeferredAttachDpc, NULL);
+}
+#else
+VOID __stdcall NvxVxDDeferredAttachTimeout(PVOID ref) { (void)ref; }
+#endif
+
+static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_t unused2) {
+    (void)unused1;
+    (void)unused2;
+    NvxShimLog("NVX: Init_Complete message received (64KB stack)!\n");
+#if defined(NVX_WIN98_DEFER_ATTACH_MS)
+    NvxShimLog("NVX [DEFER]: postponing firmware/DLL/RM attach until after boot.\n");
+    (void)_NvxVmmSetGlobalTimeout(NVX_WIN98_DEFER_ATTACH_MS,
+                                  (void *)NvxVmmDeferredAttachTimeoutCallback, NULL);
+    return 0;
+#elif defined(NVX_WIN98_ATTACH_IN_INIT_COMPLETE)
+    return NvxInitWork();
+#else
+    /* A synchronous RM attach takes tens of seconds. Running it inside the
+       Init_Complete control message, or in a VMM global event during boot,
+       stalls Windows startup and Windows exits (System_Exit). Wait for the
+       first IOCTL_NVX_INIT_GSP from a normal thread context instead. */
+    NvxShimLog("NVX [OPENRM]: RM attach waits for IOCTL_NVX_INIT_GSP.\n");
+    return 0;
+#endif
+}
+
+/* The Win98 VxD registers no GPU ISR. A live GSP raises INTx, which Windows
+   would deliver unhandled on a shared line. Set PCI COMMAND.InterruptDisable
+   (bit 10) on the NVIDIA display function so the line stays quiet. */
+static void NvxMaskGpuIntx(void)
+{
+    uint8_t dev, func;
+    for (dev = 0; dev < 32; ++dev) {
+        for (func = 0; func < 8; ++func) {
+            uint32_t id = PciReadConfig32(0, dev, func, 0x00);
+            uint32_t cls = PciReadConfig32(0, dev, func, 0x08);
+            if ((id & 0xffffU) == 0x10deU && ((cls >> 16) & 0xffffU) == 0x0300U) {
+                uint32_t cmd = PciReadConfig32(0, dev, func, 0x04);
+                #if defined(NVX_WIN98_DIAG_CLEAR_BUSMASTER)
+                cmd &= ~0x0004U;   /* diagnostic: stop all GPU DMA */
+#endif
+                PciWriteConfig32(0, dev, func, 0x04, cmd | 0x0400U);
+                NvxShimLog("NVX [SHIM]: GPU INTx masked via PCI command bit 10.\n");
+                return;
+            }
+        }
+    }
 }
 
 VOID NvxVxDInitComplete(VOID) {
     NvxEnsureLargeStack();
     (void)_NvxCallOnLargeStack((void *)NvxVxDInitCompleteOnLargeStack, 0, 0);
 }
+
+#if defined(NVX_OPENRM_FULL_RM)
+/* Attach OpenRM from a normal thread context (DIOC or the WINVBE PM API),
+   never from a boot-time VMM event: a multi-second attach there stalls
+   Windows startup and Windows exits. Returns 1 when attached. */
+static int NvxVxDEnsureAttached(void)
+{
+    static volatile uint32_t attachBusy;
+    if (g_NvxOpenRmAttached)
+        return 1;
+    if (!__sync_bool_compare_and_swap(&attachBusy, 0, 1))
+        return 0;   /* another caller is already attaching */
+    NvxShimLog("NVX [OPENRM]: firmware/DLL/RM attach in caller context.\n");
+    NvxEnsureLargeStack();
+    (void)_NvxCallOnLargeStack((void *)NvxInitWorkBody, 0, 0);
+    NvxMaskGpuIntx();
+    NvxShimLog("NVX [OPENRM]: attach in caller context finished.\n");
+    __sync_lock_release(&attachBusy);
+    return g_NvxOpenRmAttached ? 1 : 0;
+}
+#endif
 
 /* VxD DeviceIOControl Entry Point (called from vxd_entry.asm) */
 #define IOCTL_NVX_GET_HEAD0_INFO  0x0001
@@ -2225,12 +2632,22 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
         if (!NvxVxDOpenRmSetPrimaryMode(dev, width, height, bpp,
                                        &framebufferPhysical) ||
             !framebufferPhysical ||
+#ifdef NVX_WIN98_DIAG_FB_BAR1
+            !(scanoutCpuMapping = (uint32_t)(uintptr_t)_MapPhysToLinear(
+                  framebufferPhysical, 0x01000000, 0)) ||
+#else
             !NvxVxDOpenRmGetPrimaryScanoutCpuMapping(dev,
                                                        &scanoutCpuMapping) ||
+#endif
             !scanoutCpuMapping) {
             NvxShimLog("NVX [MODE]: OpenRM primary scanout commit failed\n");
             return -1;
         }
+#ifdef NVX_WIN98_DIAG_FAIL_AFTER_MODESET
+        NvxShimLog("NVX [MODE]: diag: modeset applied, reporting failure to WINVBE\n");
+        return -1;
+#endif
+        NvxMaskGpuIntx();
         dev->ModeFramebuffer[index].LowPart = framebufferPhysical;
         dev->ModeFramebuffer[index].HighPart = 0;
         dev->FramebufferVirtual = (PVOID)(uintptr_t)scanoutCpuMapping;
@@ -2294,6 +2711,10 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
     } else if (clientRegs && clientRegs->ebx == 3U) {
         NvxShimLog("NVX [PM]: QueryNativeMode\n");
         PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
+#if defined(NVX_OPENRM_FULL_RM) && !defined(NVX_WIN98_NO_ATTACH_ON_QUERY)
+        (void)NvxVxDEnsureAttached();   /* display driver's first query attaches */
+#endif
+
 #if defined(NVX_OPENRM_FULL_RM)
         if (g_pPrimaryDevExt &&
             (g_NvxOpenRmAttached || dev->GspInitialized) && dev->MonitorCount &&
@@ -2310,6 +2731,14 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
         } else {
             clientRegs->eax = 0;
         }
+    } else if (clientRegs && clientRegs->ebx == 8U) {
+#if defined(NVX_OPENRM_FULL_RM)
+        NvxShimLog("NVX [PM]: AttachAdapter\n");
+        clientRegs->eax = NvxVxDEnsureAttached() ? 0U : 1U;
+#else
+        clientRegs->eax = 0U;
+#endif
+        result = clientRegs->eax;
     } else if (clientRegs && clientRegs->ebx == 4U) {
         result = NvxVxDSubmitCopyRect(
             clientRegs->ecx & 0xffffU, clientRegs->ecx >> 16,
@@ -2410,13 +2839,8 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
 #if defined(NVX_OPENRM_FULL_RM)
             if (g_NvxOpenRmAttached)
                 return 0;
-            NvxShimLog("NVX [OPENRM]: init request received; retrying adapter attach.\n");
-            if (!NvxLoadFirmwareIntoMemory())
-                return -1;
-            if (nvx_openrm_attach_gpu(&g_PrimaryDevExt) != NV_OK)
-                return -1;
-            g_NvxOpenRmAttached = 1;
-            return 0;
+            (void)NvxVxDEnsureAttached();
+            return g_NvxOpenRmAttached ? 0 : -1;
 #else
             NvxBootstrapGsp();
             return 0;

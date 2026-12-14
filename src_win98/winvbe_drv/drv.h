@@ -677,6 +677,7 @@ BOOL nvx_accel_fill_rect(SHORT x, SHORT y, SHORT w, SHORT h, DWORD color);
 BOOL nvx_accel_copy_rect(SHORT sx, SHORT sy, SHORT dx, SHORT dy, SHORT w, SHORT h);
 BOOL nvx_readback_scanout_pixel(SHORT x, SHORT y, DWORD color);
 BOOL nvx_accel_copy_rect(SHORT sx, SHORT sy, SHORT dx, SHORT dy, SHORT w, SHORT h);
+BOOL nvx_attach_adapter(void);
 BOOL nvx_get_native_display_mode(WORD *width, WORD *height);
 BOOL nvx_set_native_display_mode(WORD width, WORD height, WORD bpp);
 DWORD nvx_query_native_framebuffer(void);

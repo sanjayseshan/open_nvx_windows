@@ -39,7 +39,7 @@ typedef struct _NVX_WIN98_IMPORT_TABLE {
     void *(__stdcall *VideoPortMapMemory)(void *, uint64_t, uint32_t *, uint8_t *, void *);
     void (__stdcall *VideoPortMoveMemory)(void *, void *, uint32_t);
     void (__stdcall *VideoPortPutDmaAdapter)(void *, void *);
-    void (__stdcall *VideoPortQueryPerformanceCounter)(void *, void *);
+    int64_t (__stdcall *VideoPortQueryPerformanceCounter)(void *, void *);
     void (__stdcall *VideoPortQuerySystemTime)(void *);
     uint8_t (__stdcall *VideoPortReadRegisterUchar)(void *);
     uint32_t (__stdcall *VideoPortReadRegisterUlong)(void *);

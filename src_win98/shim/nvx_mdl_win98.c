@@ -17,6 +17,8 @@ extern void * __attribute__((stdcall)) _PageAllocate(
     uint32_t minPhys, uint32_t maxPhys, uint32_t *PhysAddr,
     uint32_t flags);
 extern int __attribute__((stdcall)) _PageFree(void *hMem, uint32_t flags);
+/* Live GART backing (VMM pages) for out-of-memory diagnostics. */
+volatile uint32_t g_NvxGartLiveBytes, g_NvxGartLiveCount;
 extern uint32_t __attribute__((stdcall)) _CopyPageTable(
     uint32_t LinPgNum, uint32_t nPages, void *Buffer, uint32_t Flags);
 
@@ -121,6 +123,8 @@ int NvxMdlAllocateGartBacking(unsigned long bytes, void **mdlOut,
         pfns[i] = (ULONG_PTR)((ptes[i] & NVX_WIN98_PAGE_MASK) >> 12);
     }
 
+    __sync_fetch_and_add(&g_NvxGartLiveBytes, (uint32_t)bytes);
+    __sync_fetch_and_add(&g_NvxGartLiveCount, 1);
     backing->signature = NVX_WIN98_GART_SIGNATURE;
     backing->bytes = (uint32_t)bytes;
     backing->pages = pageCount;
@@ -138,8 +142,11 @@ void NvxMdlFreeGartBacking(void *mdlHandle, void *systemVirtual)
     NVX_WIN98_GART_BACKING *backing = (NVX_WIN98_GART_BACKING *)mdlHandle;
     if (!backing || backing->signature != NVX_WIN98_GART_SIGNATURE)
         return;
-    if (systemVirtual == backing->virtualAddress)
+    if (systemVirtual == backing->virtualAddress) {
+        __sync_fetch_and_sub(&g_NvxGartLiveBytes, backing->bytes);
+        __sync_fetch_and_sub(&g_NvxGartLiveCount, 1);
         _PageFree(backing->virtualAddress, 0);
+    }
     backing->signature = 0;
     VideoPortFreePool(g_pPrimaryDevExt, backing);
 }

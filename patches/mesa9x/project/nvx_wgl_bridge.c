@@ -884,6 +884,17 @@ nvx_wgl_create_native_nouveau_screen(void)
       nvx_bridge_nouveau_trace(message);
       return NULL;
    }
+#if defined(NVX_WIN98_DIOC)
+   /* Win98 GUI processes have no console: keep Mesa/winsys diagnostics. */
+   {
+      static int redirected;
+      if (!redirected) {
+         redirected = 1;
+         (void)freopen("C:\\nvx_icd.log", "a", stderr);
+         setvbuf(stderr, NULL, _IONBF, 0);
+      }
+   }
+#endif
    NvxNouveauBoPoolEnable(1);
    screen = nouveau_drm_screen_create(fd);
    fprintf(stderr, "[NVX_WGL] nouveau_drm_screen_create(fd=%d) -> %p\n",

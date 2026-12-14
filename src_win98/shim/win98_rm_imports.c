@@ -76,16 +76,33 @@ int _vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap) {
 
 uint32_t os_semaphore_may_sleep(void) { return 0; }
 int NvxGspCopySmokeTest(void *a) { (void)a; return 1; }
+extern void *nvx_rm_port_get_owner(void);
+/* WORK_QUEUE_ITEM (x86): LIST_ENTRY, routine, parameter. Win98 has no worker
+ * thread, so run the routine from the VMM event that backs VideoPortQueueDpc. */
+static uint8_t __stdcall NvxWorkItemThunk(void *hwExt, void *item)
+{
+    void (__stdcall *routine)(void *) = (void (__stdcall *)(void *))((void **)item)[2];
+    (void)hwExt;
+    if (routine) routine(((void **)item)[3]);
+    return 1;
+}
 void __stdcall ExQueueWorkItem(void *a, uint32_t b) {
     static volatile uint32_t calls;
     uint32_t slot = __sync_fetch_and_add(&calls, 1);
-    (void)a;
     (void)b;
-    /* Win98 currently has no NT worker-thread implementation. Don't silently
-       hide RM work scheduling during bring-up: a dropped callback can leave
-       the live RM instance partially initialized. Keep this trace bounded. */
+    if (!a) return;
+#ifndef NVX_WIN98_RUN_WORK_ITEMS
+    /* Running RM work items from the VMM event breaks RmInitNvDevice
+     * (initStatus 0x24); keep them undispatched until that is understood. */
     if (slot < 8)
         NvxOpenRmTrace("NVX [WIN98-WORK]: ExQueueWorkItem called; callback not dispatched\r\n");
+    return;
+#endif
+    if (!g_Imp || !g_Imp->VideoPortQueueDpc ||
+        !g_Imp->VideoPortQueueDpc(nvx_rm_port_get_owner(), (void *)NvxWorkItemThunk, a)) {
+        if (slot < 8)
+            NvxOpenRmTrace("NVX [WIN98-WORK]: ExQueueWorkItem could not queue; callback dropped\r\n");
+    }
 }
 uint8_t KdDebuggerEnabled = 0;
 void NvxVmmGlobalTimeoutCallback(void) {}
@@ -106,6 +123,10 @@ void __stdcall _NvxVmmEndCriticalSection(void) { if (g_Imp) g_Imp->NvxVmmEndCrit
 uint32_t __stdcall _NvxVmmSetGlobalTimeout(uint32_t a, void *b, void *c) { return g_Imp ? g_Imp->NvxVmmSetGlobalTimeout(a, b, c) : 0; }
 void __stdcall _NvxVmmCancelGlobalTimeout(uint32_t a) { if (g_Imp) g_Imp->NvxVmmCancelGlobalTimeout(a); }
 uint32_t __stdcall _NvxVmmSetDplibTimeout(uint32_t delayMs, void *context) {
+#if defined(NVX_WIN98_DIAG_NO_DPLIB_TIMERS)
+    (void)delayMs; (void)context;
+    return 0;
+#endif
     if (!g_Imp || !g_Imp->NvxVmmSetGlobalTimeout ||
         !g_Imp->NvxVmmDplibTimeoutCallback) return 0;
     return g_Imp->NvxVmmSetGlobalTimeout(delayMs,
@@ -128,7 +149,7 @@ uint32_t __stdcall VideoPortInitialize(void *a, void *b, void *c, void *d) { ret
 void *__stdcall VideoPortMapMemory(void *a, uint64_t b, uint32_t *c, uint8_t *d, void *e) { return g_Imp ? g_Imp->VideoPortMapMemory(a, b, c, d, e) : NULL; }
 void __stdcall VideoPortMoveMemory(void *a, void *b, uint32_t c) { if (g_Imp) g_Imp->VideoPortMoveMemory(a, b, c); }
 void __stdcall VideoPortPutDmaAdapter(void *a, void *b) { if (g_Imp) g_Imp->VideoPortPutDmaAdapter(a, b); }
-void __stdcall VideoPortQueryPerformanceCounter(void *a, void *b) { if (g_Imp) g_Imp->VideoPortQueryPerformanceCounter(a, b); }
+int64_t __stdcall VideoPortQueryPerformanceCounter(void *a, void *b) { return g_Imp ? g_Imp->VideoPortQueryPerformanceCounter(a, b) : -1; }
 void __stdcall VideoPortQuerySystemTime(void *a) { if (g_Imp) g_Imp->VideoPortQuerySystemTime(a); }
 uint8_t __stdcall VideoPortReadRegisterUchar(void *a) { return g_Imp ? g_Imp->VideoPortReadRegisterUchar(a) : 0; }
 uint32_t __stdcall VideoPortReadRegisterUlong(void *a) { return g_Imp ? g_Imp->VideoPortReadRegisterUlong(a) : 0; }

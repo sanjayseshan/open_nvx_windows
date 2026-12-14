@@ -80,6 +80,7 @@ extern DWORD __far __cdecl nvx_pm_fill_call(WORD, WORD, WORD, WORD, DWORD);
 extern DWORD __far __cdecl nvx_pm_copy_call(WORD, WORD, WORD, WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_mode_call(WORD, WORD, WORD);
 extern DWORD __far __cdecl nvx_pm_query_mode_call(void);
+extern DWORD __far __cdecl nvx_pm_attach_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_mapping_call(void);
 extern DWORD __far __cdecl nvx_pm_readback_call(WORD, WORD, DWORD);
@@ -95,6 +96,14 @@ static BOOL nvx_ensure_vxd_api(void)
             DBG("NVX [MODE]: Win98 VxD API lookup failed (ID=7D00)\n");
     }
     return nvx_vxd_api_entry_asm != 0;
+}
+
+/* Ask the VxD to attach OpenRM now (blocks for a few seconds). Only call this
+   from an explicit mode change after the desktop is up. */
+BOOL nvx_attach_adapter(void)
+{
+    if (!nvx_ensure_vxd_api()) return FALSE;
+    return nvx_pm_attach_call() == 0;
 }
 
 BOOL nvx_get_native_display_mode(WORD *width, WORD *height)

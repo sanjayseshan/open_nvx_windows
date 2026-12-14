@@ -473,7 +473,18 @@ compile_arch() {
             cp "$source_path" "$gsp_falcon_ga102_copy"
             patch -p1 -d "$OUT/openrm-patched" \
                 < "$ROOT/patches/openrm/0087-xp-trace-ga102-hs-falcon.patch" >/dev/null
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0093-xp-diag-falcon-poll-limit-gsp.patch" >/dev/null
             source_path="$gsp_falcon_ga102_copy"
+        fi
+        if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
+              "$source" == "src/kernel/gpu/falcon/arch/turing/kernel_falcon_tu102.c" ]]; then
+            local falcon_turing_copy="$OUT/openrm-patched/src/nvidia/$source"
+            mkdir -p "$(dirname "$falcon_turing_copy")"
+            cp "$source_path" "$falcon_turing_copy"
+            patch -p1 -d "$OUT/openrm-patched" \
+                < "$ROOT/patches/openrm/0093-xp-diag-falcon-poll-limit-turing.patch" >/dev/null
+            source_path="$falcon_turing_copy"
         fi
         if [[ "${NVX_OPENRM_INCLUDE_OSINIT:-0}" == 1 &&
               "$source" == "src/kernel/gpu/gsp/kernel_gsp_fwsec.c" ]]; then

@@ -466,11 +466,11 @@ main(void)
          assert(drmCommandWriteRead(fd, DRM_NOUVEAU_NVIF, &query,
                                     sizeof(query)) == 0);
          assert(query.sclass.count == 5);
-         assert(query.classes[0].oclass == 0xa140);
-         assert(query.classes[1].oclass == 0xc7b5);
+         assert(query.classes[0].oclass == 0x9039);
+         assert(query.classes[1].oclass == 0xc6b5);
          assert(query.classes[2].oclass == 0x902d);
-         assert(query.classes[3].oclass == 0xc7c0);
-         assert(query.classes[4].oclass == 0xc797);
+         assert(query.classes[3].oclass == 0xc6c0);
+         assert(query.classes[4].oclass == 0xc697);
       }
       {
          struct {

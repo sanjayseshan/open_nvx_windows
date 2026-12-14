@@ -46,6 +46,7 @@ static VOID NvxOpenRmCeKick(PNVX_DEVICE_EXTENSION dev, ULONG64 pushVa, ULONG nDw
     userd[NVX_RM_USERD_GP_PUT_OFFSET / 4] = dev->GspCePut;
     __sync_synchronize();
     *doorbell = dev->GspCeSubmitToken;
+    NVX_DOORBELL_FLUSH(doorbell);
     __sync_synchronize();
 }
 

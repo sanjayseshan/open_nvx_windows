@@ -57,6 +57,8 @@ extern uint32_t nvx_openrm_detach_gpu(void *owner) __attribute__((weak));
 extern uint8_t nvx_openrm_program_scanout(void *owner, uint32_t head, uint32_t width, uint32_t height, uint32_t pitch, uint64_t address) __attribute__((weak));
 extern uint8_t nvx_openrm_alloc_scanout(void *owner, uint32_t slot, uint32_t width, uint32_t height, uint32_t pitch) __attribute__((weak));
 extern uint8_t nvx_openrm_alloc_cursor_surface(void *owner, uint32_t width, uint32_t height) __attribute__((weak));
+extern uint8_t nvx_openrm_isr(void *owner, uint8_t *queueDpc) __attribute__((weak));
+extern void nvx_openrm_isr_dpc(void *owner) __attribute__((weak));
 
 typedef struct _NVX_WDDM_DEVICE {
     void *PhysicalDeviceObject;
@@ -114,6 +116,7 @@ static NTSTATUS NVX_API NvxDxgkStartDevice(void *MiniportDeviceContext, void *Dx
 
 static NTSTATUS NVX_API NvxDxgkStopDevice(void *MiniportDeviceContext)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: StopDevice\n");
     NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
     if (dev && dev->OpenRmInitialized && nvx_openrm_detach_gpu)
         nvx_openrm_detach_gpu(dev->XddmExt);
@@ -124,12 +127,14 @@ static NTSTATUS NVX_API NvxDxgkStopDevice(void *MiniportDeviceContext)
 
 static NTSTATUS NVX_API NvxDxgkRemoveDevice(void *MiniportDeviceContext)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: RemoveDevice\n");
     (void)MiniportDeviceContext;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS NVX_API NvxDxgkQueryAdapterInfo(void *MiniportDeviceContext, void *QueryAdapterInfo)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: QueryAdapterInfo\n");
     (void)MiniportDeviceContext;
     DXGKARG_QUERYADAPTERINFO *q = (DXGKARG_QUERYADAPTERINFO *)QueryAdapterInfo;
     if (!q || !q->pOutputData)
@@ -175,6 +180,7 @@ static uint32_t g_NvxWddmFence = 0;
 
 static NTSTATUS NVX_API NvxDxgkCreateAllocation(void *MiniportDeviceContext, void *CreateAllocation)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: CreateAllocation\n");
     NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
     (void)CreateAllocation;
     if (dev && dev->OpenRmInitialized && nvx_openrm_alloc_scanout)
@@ -186,6 +192,7 @@ static NTSTATUS NVX_API NvxDxgkCreateAllocation(void *MiniportDeviceContext, voi
 
 static NTSTATUS NVX_API NvxDxgkDestroyAllocation(void *MiniportDeviceContext, void *DestroyAllocation)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: DestroyAllocation\n");
     (void)MiniportDeviceContext;
     (void)DestroyAllocation;
     return STATUS_SUCCESS;
@@ -193,6 +200,7 @@ static NTSTATUS NVX_API NvxDxgkDestroyAllocation(void *MiniportDeviceContext, vo
 
 static NTSTATUS NVX_API NvxDxgkCreateContext(void *Device, void *CreateContext)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: CreateContext\n");
     (void)Device;
     (void)CreateContext;
     return STATUS_SUCCESS;
@@ -200,12 +208,14 @@ static NTSTATUS NVX_API NvxDxgkCreateContext(void *Device, void *CreateContext)
 
 static NTSTATUS NVX_API NvxDxgkDestroyContext(void *Context)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: DestroyContext\n");
     (void)Context;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS NVX_API NvxDxgkSubmitCommand(void *MiniportDeviceContext, void *SubmitCommand)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: SubmitCommand\n");
     (void)MiniportDeviceContext;
     (void)SubmitCommand;
     g_NvxWddmFence++;
@@ -214,6 +224,7 @@ static NTSTATUS NVX_API NvxDxgkSubmitCommand(void *MiniportDeviceContext, void *
 
 static NTSTATUS NVX_API NvxDxgkBuildPagingBuffer(void *MiniportDeviceContext, void *BuildPagingBuffer)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: BuildPagingBuffer\n");
     (void)MiniportDeviceContext;
     (void)BuildPagingBuffer;
     return STATUS_SUCCESS;
@@ -221,6 +232,7 @@ static NTSTATUS NVX_API NvxDxgkBuildPagingBuffer(void *MiniportDeviceContext, vo
 
 static NTSTATUS NVX_API NvxDxgkCreateDevice(void *MiniportDeviceContext, void *CreateDevice)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: CreateDevice\n");
     (void)MiniportDeviceContext;
     (void)CreateDevice;
     return STATUS_SUCCESS;
@@ -228,12 +240,14 @@ static NTSTATUS NVX_API NvxDxgkCreateDevice(void *MiniportDeviceContext, void *C
 
 static NTSTATUS NVX_API NvxDxgkDestroyDevice(void *Device)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: DestroyDevice\n");
     (void)Device;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS NVX_API NvxDxgkOpenAllocation(void *Device, void *OpenAllocation)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: OpenAllocation\n");
     (void)Device;
     (void)OpenAllocation;
     return STATUS_SUCCESS;
@@ -241,6 +255,7 @@ static NTSTATUS NVX_API NvxDxgkOpenAllocation(void *Device, void *OpenAllocation
 
 static NTSTATUS NVX_API NvxDxgkCloseAllocation(void *Device, void *CloseAllocation)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: CloseAllocation\n");
     (void)Device;
     (void)CloseAllocation;
     return STATUS_SUCCESS;
@@ -248,6 +263,7 @@ static NTSTATUS NVX_API NvxDxgkCloseAllocation(void *Device, void *CloseAllocati
 
 static NTSTATUS NVX_API NvxDxgkDescribeAllocation(void *MiniportDeviceContext, void *DescribeAllocation)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: DescribeAllocation\n");
     (void)MiniportDeviceContext;
     (void)DescribeAllocation;
     return STATUS_SUCCESS;
@@ -255,6 +271,7 @@ static NTSTATUS NVX_API NvxDxgkDescribeAllocation(void *MiniportDeviceContext, v
 
 static NTSTATUS NVX_API NvxDxgkPatch(void *MiniportDeviceContext, void *Patch)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: Patch\n");
     (void)MiniportDeviceContext;
     (void)Patch;
     return STATUS_SUCCESS;
@@ -262,6 +279,7 @@ static NTSTATUS NVX_API NvxDxgkPatch(void *MiniportDeviceContext, void *Patch)
 
 static NTSTATUS NVX_API NvxDxgkQueryCurrentFence(void *MiniportDeviceContext, uint32_t *CurrentFence)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: QueryCurrentFence\n");
     (void)MiniportDeviceContext;
     if (CurrentFence)
         *CurrentFence = g_NvxWddmFence;
@@ -279,6 +297,7 @@ static NTSTATUS NVX_API NvxDxgkControlInterrupt(void *MiniportDeviceContext, uin
 
 static NTSTATUS NVX_API NvxDxgkEscape(void *MiniportDeviceContext, void *Escape)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: Escape\n");
     (void)MiniportDeviceContext;
     (void)Escape;
     return STATUS_SUCCESS;
@@ -286,20 +305,28 @@ static NTSTATUS NVX_API NvxDxgkEscape(void *MiniportDeviceContext, void *Escape)
 
 static uint8_t NVX_API NvxDxgkInterruptRoutine(void *MiniportDeviceContext, uint32_t MessageNumber)
 {
-    (void)MiniportDeviceContext;
+    nvx_wddm_serial_puts("NVX-WDDM: InterruptRoutine\n");
+    NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
+    uint8_t queueDpc = 0;
     (void)MessageNumber;
+    if (dev && dev->OpenRmInitialized && nvx_openrm_isr)
+        return nvx_openrm_isr(dev->XddmExt, &queueDpc);
     return 0;
 }
 
 static void NVX_API NvxDxgkDpcForIsr(void *MiniportDeviceContext)
 {
-    (void)MiniportDeviceContext;
+    nvx_wddm_serial_puts("NVX-WDDM: DpcForIsr\n");
+    NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
+    if (dev && dev->OpenRmInitialized && nvx_openrm_isr_dpc)
+        nvx_openrm_isr_dpc(dev->XddmExt);
 }
 
 /* VidPN, Scanout & Cursor DDIs (to be wired to NVKMS) */
 static NTSTATUS NVX_API NvxDxgkQueryChildRelations(void *MiniportDeviceContext, void *ChildRelations,
                                                    uint32_t ChildRelationsSize)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: QueryChildRelations\n");
     (void)MiniportDeviceContext;
     (void)ChildRelations;
     (void)ChildRelationsSize;
@@ -309,6 +336,7 @@ static NTSTATUS NVX_API NvxDxgkQueryChildRelations(void *MiniportDeviceContext, 
 static NTSTATUS NVX_API NvxDxgkQueryChildStatus(void *MiniportDeviceContext, void *ChildStatus,
                                                 uint8_t NonDestructiveOnly)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: QueryChildStatus\n");
     (void)MiniportDeviceContext;
     (void)ChildStatus;
     (void)NonDestructiveOnly;
@@ -318,6 +346,7 @@ static NTSTATUS NVX_API NvxDxgkQueryChildStatus(void *MiniportDeviceContext, voi
 static NTSTATUS NVX_API NvxDxgkQueryDeviceDescriptor(void *MiniportDeviceContext, uint32_t ChildUid,
                                                       void *DeviceDescriptor)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: QueryDeviceDescriptor\n");
     (void)MiniportDeviceContext;
     (void)ChildUid;
     (void)DeviceDescriptor;
@@ -326,6 +355,7 @@ static NTSTATUS NVX_API NvxDxgkQueryDeviceDescriptor(void *MiniportDeviceContext
 
 static NTSTATUS NVX_API NvxDxgkIsSupportedVidPn(void *MiniportDeviceContext, void *IsSupportedVidPn)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: IsSupportedVidPn\n");
     (void)MiniportDeviceContext;
     (void)IsSupportedVidPn;
     return STATUS_SUCCESS;
@@ -333,6 +363,7 @@ static NTSTATUS NVX_API NvxDxgkIsSupportedVidPn(void *MiniportDeviceContext, voi
 
 static NTSTATUS NVX_API NvxDxgkRecommendFunctionalVidPn(void *MiniportDeviceContext, void *RecommendFunctionalVidPn)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: RecommendFunctionalVidPn\n");
     (void)MiniportDeviceContext;
     (void)RecommendFunctionalVidPn;
     return STATUS_SUCCESS;
@@ -340,6 +371,7 @@ static NTSTATUS NVX_API NvxDxgkRecommendFunctionalVidPn(void *MiniportDeviceCont
 
 static NTSTATUS NVX_API NvxDxgkEnumVidPnCofuncModality(void *MiniportDeviceContext, void *EnumCofuncModality)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: EnumVidPnCofuncModality\n");
     (void)MiniportDeviceContext;
     (void)EnumCofuncModality;
     return STATUS_SUCCESS;
@@ -347,6 +379,7 @@ static NTSTATUS NVX_API NvxDxgkEnumVidPnCofuncModality(void *MiniportDeviceConte
 
 static NTSTATUS NVX_API NvxDxgkSetVidPnSourceAddress(void *MiniportDeviceContext, void *SetVidPnSourceAddress)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: SetVidPnSourceAddress\n");
     NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
     (void)SetVidPnSourceAddress;
     if (dev && dev->OpenRmInitialized && nvx_openrm_program_scanout)
@@ -359,6 +392,7 @@ static NTSTATUS NVX_API NvxDxgkSetVidPnSourceAddress(void *MiniportDeviceContext
 
 static NTSTATUS NVX_API NvxDxgkSetVidPnSourceVisibility(void *MiniportDeviceContext, void *SetVidPnSourceVisibility)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: SetVidPnSourceVisibility\n");
     (void)MiniportDeviceContext;
     (void)SetVidPnSourceVisibility;
     return STATUS_SUCCESS;
@@ -366,6 +400,7 @@ static NTSTATUS NVX_API NvxDxgkSetVidPnSourceVisibility(void *MiniportDeviceCont
 
 static NTSTATUS NVX_API NvxDxgkCommitVidPn(void *MiniportDeviceContext, void *CommitVidPn)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: CommitVidPn\n");
     NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
     (void)CommitVidPn;
     if (dev && dev->OpenRmInitialized && nvx_openrm_program_scanout)
@@ -378,6 +413,7 @@ static NTSTATUS NVX_API NvxDxgkCommitVidPn(void *MiniportDeviceContext, void *Co
 
 static NTSTATUS NVX_API NvxDxgkUpdateActiveVidPnPresentPath(void *MiniportDeviceContext, void *UpdateActiveVidPnPresentPath)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: UpdateActiveVidPnPresentPath\n");
     (void)MiniportDeviceContext;
     (void)UpdateActiveVidPnPresentPath;
     return STATUS_SUCCESS;
@@ -385,6 +421,7 @@ static NTSTATUS NVX_API NvxDxgkUpdateActiveVidPnPresentPath(void *MiniportDevice
 
 static NTSTATUS NVX_API NvxDxgkRecommendMonitorModes(void *MiniportDeviceContext, void *RecommendMonitorModes)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: RecommendMonitorModes\n");
     (void)MiniportDeviceContext;
     (void)RecommendMonitorModes;
     return STATUS_SUCCESS;
@@ -392,6 +429,7 @@ static NTSTATUS NVX_API NvxDxgkRecommendMonitorModes(void *MiniportDeviceContext
 
 static NTSTATUS NVX_API NvxDxgkRecommendVidPnTopology(void *MiniportDeviceContext, void *RecommendVidPnTopology)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: RecommendVidPnTopology\n");
     (void)MiniportDeviceContext;
     (void)RecommendVidPnTopology;
     return STATUS_SUCCESS;
@@ -399,6 +437,7 @@ static NTSTATUS NVX_API NvxDxgkRecommendVidPnTopology(void *MiniportDeviceContex
 
 static NTSTATUS NVX_API NvxDxgkGetScanLine(void *MiniportDeviceContext, void *GetScanLine)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: GetScanLine\n");
     (void)MiniportDeviceContext;
     (void)GetScanLine;
     return STATUS_SUCCESS;
@@ -406,6 +445,7 @@ static NTSTATUS NVX_API NvxDxgkGetScanLine(void *MiniportDeviceContext, void *Ge
 
 static NTSTATUS NVX_API NvxDxgkSetPointerPosition(void *MiniportDeviceContext, void *SetPointerPosition)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: SetPointerPosition\n");
     (void)MiniportDeviceContext;
     (void)SetPointerPosition;
     return STATUS_SUCCESS;
@@ -413,6 +453,7 @@ static NTSTATUS NVX_API NvxDxgkSetPointerPosition(void *MiniportDeviceContext, v
 
 static NTSTATUS NVX_API NvxDxgkSetPointerShape(void *MiniportDeviceContext, void *SetPointerShape)
 {
+    nvx_wddm_serial_puts("NVX-WDDM: SetPointerShape\n");
     NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
     (void)SetPointerShape;
     if (dev && dev->OpenRmInitialized && nvx_openrm_alloc_cursor_surface)

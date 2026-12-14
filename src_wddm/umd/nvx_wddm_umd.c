@@ -36,6 +36,7 @@ extern int32_t nvx_wddm_winsys_alloc(HANDLE hRtDevice, const D3DDDI_DEVICECALLBA
 extern int32_t nvx_wddm_winsys_lock(HANDLE hRtDevice, const D3DDDI_DEVICECALLBACKS *cb, void *pLockData);
 extern int32_t nvx_wddm_winsys_unlock(HANDLE hRtDevice, const D3DDDI_DEVICECALLBACKS *cb, const void *pUnlockData);
 extern int32_t nvx_wddm_winsys_present(HANDLE hRtDevice, const D3DDDI_DEVICECALLBACKS *cb, const void *pPresentData);
+extern int32_t nvx_wddm_winsys_submit(HANDLE hRtDevice, const D3DDDI_DEVICECALLBACKS *cb, void *pRenderData);
 
 static int32_t __stdcall NvxUmdCreateResource(HANDLE hDevice, void *pResource)
 {
@@ -47,8 +48,9 @@ static int32_t __stdcall NvxUmdCreateResource(HANDLE hDevice, void *pResource)
 
 static int32_t __stdcall NvxUmdOpenResource(HANDLE hDevice, void *pResource)
 {
-    (void)hDevice;
-    (void)pResource;
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (dev && dev->pCallbacks && dev->pCallbacks->pfnAllocateCb)
+        return nvx_wddm_winsys_alloc(dev->hRtDevice, dev->pCallbacks, pResource);
     return S_OK;
 }
 
@@ -85,15 +87,17 @@ static int32_t __stdcall NvxUmdPresent(HANDLE hDevice, const void *pData)
 
 static int32_t __stdcall NvxUmdBlt(HANDLE hDevice, const void *pData)
 {
-    (void)hDevice;
-    (void)pData;
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (dev && dev->pCallbacks && dev->pCallbacks->pfnRenderCb)
+        return nvx_wddm_winsys_submit(dev->hRtDevice, dev->pCallbacks, (void *)pData);
     return S_OK;
 }
 
 static int32_t __stdcall NvxUmdColorFill(HANDLE hDevice, const void *pData)
 {
-    (void)hDevice;
-    (void)pData;
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (dev && dev->pCallbacks && dev->pCallbacks->pfnRenderCb)
+        return nvx_wddm_winsys_submit(dev->hRtDevice, dev->pCallbacks, (void *)pData);
     return S_OK;
 }
 
@@ -103,8 +107,6 @@ static int32_t __stdcall NvxUmdSetRenderTarget(HANDLE hDevice, const void *pData
     (void)pData;
     return S_OK;
 }
-
-extern int32_t nvx_wddm_winsys_submit(HANDLE hRtDevice, const D3DDDI_DEVICECALLBACKS *cb, void *pRenderData);
 
 static int32_t __stdcall NvxUmdDrawPrimitive(HANDLE hDevice, const void *pData, const void *pFlagUM)
 {

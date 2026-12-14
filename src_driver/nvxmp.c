@@ -1407,6 +1407,10 @@ BOOLEAN NvxOpenRmPostAttach(PVOID HwDeviceExtension) {
     PNVX_DEVICE_EXTENSION devExt = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     if (!devExt || !devExt->OpenRmLifecycleState)
         return FALSE;
+#ifdef NVX_OPENRM_OS_WIN98
+    if (!nvx_nvkms_attach(devExt))
+        LogStr("NVX [NVKMS]: upstream display attach unavailable on Win98.\n");
+#endif
     NvxOpenRmDiscoverDisplays(devExt);
     devExt->NumModes = 0;
     devExt->CurrentModeIndex = 0;
@@ -1885,6 +1889,36 @@ static BOOLEAN Nvx3dGetOpenRmClientLocked(PNVX_DEVICE_EXTENSION engine,
     return FALSE;
 }
 
+/* A buffer's RM memory handle belongs to the RM client of the session that
+ * allocated it; map/unmap through that client, not the engine's boot client. */
+#if defined(NVX_OPENRM_OS_WIN98)
+static ULONG g_CopyN[3],g_CopyB[3],g_CopyTick;
+static VOID NvxCopyStat(ULONG k,ULONG bytes){
+    g_CopyN[k]++;g_CopyB[k]+=bytes;
+    if((++g_CopyTick&255)==0){
+        LogStr("NVX [COPYSTAT]: spans n=");LogHex(g_CopyN[0]);LogStr(" B=");LogHex(g_CopyB[0]);
+        LogStr(" up n=");LogHex(g_CopyN[1]);LogStr(" B=");LogHex(g_CopyB[1]);
+        LogStr(" down n=");LogHex(g_CopyN[2]);LogStr(" B=");LogHex(g_CopyB[2]);LogStr("\n");
+    }
+}
+#define NVX_COPYSTAT(k,b) NvxCopyStat(k,b)
+#else
+#define NVX_COPYSTAT(k,b) ((void)0)
+#endif
+static VOID Nvx3dBufferRmHandles(PNVX_DEVICE_EXTENSION engine,
+    ULONG64 token, ULONG *client, ULONG *subdevice)
+{
+    NVX_OPENRM_CLIENT_HANDLES h;
+    *client=engine->GspClientHandle;
+    *subdevice=engine->GspSubdeviceHandle;
+    if(Nvx3dLockBuffers()) {
+        if(Nvx3dGetOpenRmClientLocked(engine,token,&h)) {
+            *client=h.Client;*subdevice=h.Subdevice;
+        }
+        Nvx3dUnlockBuffers();
+    }
+}
+
 BOOLEAN Nvx3dOpenRmGetSessionHandles(PVOID HwDeviceExtension,
     ULONG64 token, ULONG *clientHandle, ULONG *deviceHandle,
     ULONG *subdeviceHandle, ULONG *vaSpaceHandle)
@@ -2168,7 +2202,7 @@ static BOOLEAN Nvx3dOpenRmMapUserMemory(ULONG client, ULONG device,
     Nv04MapMemoryKernel(&api);
     if (api.status || !api.pLinearAddress) {
         static ULONG s_mapUserFailCount = 0;
-        if (s_mapUserFailCount < 5U) {
+        if (s_mapUserFailCount < 64U) {
             s_mapUserFailCount++;
             LogStr("NVX [OPENRM-MAPUSER]: failed st="); LogHex(api.status);
             LogStr(" dev="); LogHex(device); LogStr(" mem="); LogHex(memory);
@@ -3721,7 +3755,6 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
             VideoPortZeroMemory((PVOID)(ULONG_PTR)mapCpu.pLinearAddress, request->Bytes);
             VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
             unmapCpu.hClient = engine->GspClientHandle;
-            unmapCpu.hDevice = engine->GspSubdeviceHandle;
             unmapCpu.hMemory = memoryHandle;
             unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
             Nv04UnmapMemoryKernel(&unmapCpu);
@@ -6080,6 +6113,12 @@ BOOLEAN NTAPI HwVidStartIO(
             if(engine->GspGraphicsUserAllocReady&&engine->GspGartReady)
                 caps->Features|=NVX_3D_FEATURE_USER_ALLOC|NVX_3D_FEATURE_UPLOAD|
                                 NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
+#ifdef NVX_OPENRM_OS_WIN98
+            /* No ring-3 buffer mappings on Win98: Mesa's shadow path needs
+               DOWNLOAD (served by the RM-mapped copy in the IOCTL handler). */
+            if(engine->GspGraphicsUserAllocReady&&engine->GspGartReady)
+                caps->Features|=NVX_3D_FEATURE_DOWNLOAD;
+#endif
         }
 #endif
         if(engine&&
@@ -6093,11 +6132,15 @@ BOOLEAN NTAPI HwVidStartIO(
             caps->Features|=NVX_3D_FEATURE_NVC0_2D_OBJECT;
         if(engine&&engine->GspCopyVerified)
             caps->Features|=NVX_3D_FEATURE_UPLOAD_SPANS|NVX_3D_FEATURE_PRESENT_BATCH;
-#if !defined(NVX_WIN98)
+#if !defined(NVX_WIN98) && !defined(NVX_OPENRM_OS_WIN98)
         /* The Win98 VxD currently has no per-process GART mapping. Never
            advertise direct map until NvxMdlMapUser can provide one. */
         if(engine&&engine->GspCopyVerified)
             caps->Features|=NVX_3D_FEATURE_DIRECT_MAP;
+#else
+        /* Nvx3dInitCaps defaults DIRECT_MAP on; Win98 cannot map buffers
+           into ring 3, so withdraw it and let the ICD use its shadow path. */
+        caps->Features&=~NVX_3D_FEATURE_DIRECT_MAP;
 #endif
         if(engine&&
            engine->GspGraphicsUserAllocReady&&
@@ -6267,6 +6310,12 @@ BOOLEAN NTAPI HwVidStartIO(
             }
         }
         if(!userVa) {
+#ifdef NVX_OPENRM_OS_WIN98
+            LogStr("NVX [3D-MAP-FAIL]: id=");LogHex(request.BufferId);
+            LogStr(" usage=");LogHex(saved.Usage);LogStr(" rmOwned=");
+            LogHex(saved.RmApiOwned?1U:0U);LogStr(" bytes=");LogHex(saved.Bytes);
+            LogStr(" rmHandle=");LogHex(saved.RmMemoryHandle);LogStr("\n");
+#endif
             status=ERROR_NOT_ENOUGH_MEMORY;break;
         }
         if(!Nvx3dLockBuffers()) {
@@ -6327,6 +6376,7 @@ BOOLEAN NTAPI HwVidStartIO(
                                      NVX_3D_MAX_BUFFER_BYTES)) {
             status=ERROR_INVALID_PARAMETER;break;
         }
+        NVX_COPYSTAT(0,RequestPacket->InputBufferLength);
         if(!Nvx3dWaitBufferCopy(engine,r->BufferId,r->ClientToken)) {
             status=ERROR_DEVICE_NOT_READY;break;
         }
@@ -6353,9 +6403,9 @@ BOOLEAN NTAPI HwVidStartIO(
             NVOS33_PARAMETERS mapCpu;
             NVOS34_PARAMETERS unmapCpu;
             VideoPortZeroMemory(&mapCpu, sizeof(mapCpu));
-            mapCpu.hClient = engine->GspClientHandle;
-            mapCpu.hDevice = engine->GspSubdeviceHandle;
-            mapCpu.hMemory = saved.RmMemoryHandle;
+            {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            mapCpu.hClient = rmCli; mapCpu.hDevice = rmSub;}
+                        mapCpu.hMemory = saved.RmMemoryHandle;
             mapCpu.offset = 0;
             mapCpu.length = saved.Bytes;
             (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
@@ -6367,8 +6417,8 @@ BOOLEAN NTAPI HwVidStartIO(
                 }
                 __sync_synchronize();
                 VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
-                unmapCpu.hClient = engine->GspClientHandle;
-                unmapCpu.hDevice = engine->GspSubdeviceHandle;
+                {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            unmapCpu.hClient = rmCli; unmapCpu.hDevice = rmSub;}
                 unmapCpu.hMemory = saved.RmMemoryHandle;
                 unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
                 Nv04UnmapMemoryKernel(&unmapCpu);
@@ -6405,6 +6455,7 @@ BOOLEAN NTAPI HwVidStartIO(
            inputBytes!=headerBytes+upload.Bytes) {
             status=ERROR_INVALID_PARAMETER;break;
         }
+        NVX_COPYSTAT(1,upload.Bytes);
         if(!Nvx3dWaitBufferCopy(engine,upload.BufferId,upload.ClientToken)) {
             status=ERROR_DEVICE_NOT_READY;break;
         }
@@ -6436,9 +6487,9 @@ BOOLEAN NTAPI HwVidStartIO(
             NVOS33_PARAMETERS mapCpu;
             NVOS34_PARAMETERS unmapCpu;
             VideoPortZeroMemory(&mapCpu, sizeof(mapCpu));
-            mapCpu.hClient = engine->GspClientHandle;
-            mapCpu.hDevice = engine->GspSubdeviceHandle;
-            mapCpu.hMemory = saved.RmMemoryHandle;
+            {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            mapCpu.hClient = rmCli; mapCpu.hDevice = rmSub;}
+                        mapCpu.hMemory = saved.RmMemoryHandle;
             mapCpu.offset = upload.Offset;
             mapCpu.length = upload.Bytes;
             (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
@@ -6447,8 +6498,8 @@ BOOLEAN NTAPI HwVidStartIO(
                     (PUCHAR)RequestPacket->InputBuffer + headerBytes, upload.Bytes);
                 __sync_synchronize();
                 VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
-                unmapCpu.hClient = engine->GspClientHandle;
-                unmapCpu.hDevice = engine->GspSubdeviceHandle;
+                {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            unmapCpu.hClient = rmCli; unmapCpu.hDevice = rmSub;}
                 unmapCpu.hMemory = saved.RmMemoryHandle;
                 unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
                 Nv04UnmapMemoryKernel(&unmapCpu);
@@ -6486,6 +6537,7 @@ BOOLEAN NTAPI HwVidStartIO(
             status=ERROR_INVALID_PARAMETER;break;
         }
         VideoPortMoveMemory(&download,RequestPacket->InputBuffer,headerBytes);
+        NVX_COPYSTAT(2,download.Bytes);
         if(!Nvx3dLockBuffers()) {
             status=ERROR_DEVICE_NOT_READY;break;
         }
@@ -6517,9 +6569,9 @@ BOOLEAN NTAPI HwVidStartIO(
             NVOS33_PARAMETERS mapCpu;
             NVOS34_PARAMETERS unmapCpu;
             VideoPortZeroMemory(&mapCpu, sizeof(mapCpu));
-            mapCpu.hClient = engine->GspClientHandle;
-            mapCpu.hDevice = engine->GspSubdeviceHandle;
-            mapCpu.hMemory = saved.RmMemoryHandle;
+            {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            mapCpu.hClient = rmCli; mapCpu.hDevice = rmSub;}
+                        mapCpu.hMemory = saved.RmMemoryHandle;
             mapCpu.offset = download.Offset;
             mapCpu.length = download.Bytes;
             (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
@@ -6527,8 +6579,8 @@ BOOLEAN NTAPI HwVidStartIO(
                 VideoPortMoveMemory(RequestPacket->OutputBuffer,
                     (PVOID)(ULONG_PTR)mapCpu.pLinearAddress, download.Bytes);
                 VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
-                unmapCpu.hClient = engine->GspClientHandle;
-                unmapCpu.hDevice = engine->GspSubdeviceHandle;
+                {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            unmapCpu.hClient = rmCli; unmapCpu.hDevice = rmSub;}
                 unmapCpu.hMemory = saved.RmMemoryHandle;
                 unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
                 Nv04UnmapMemoryKernel(&unmapCpu);
@@ -6545,6 +6597,24 @@ BOOLEAN NTAPI HwVidStartIO(
         } else {
             status=ERROR_DEVICE_NOT_READY;
         }
+#ifdef NVX_OPENRM_OS_WIN98
+        {
+            static ULONG dlLog=0;
+            if(status!=NO_ERROR||dlLog<6U) {
+                if(dlLog<40U) {
+                    dlLog++;
+                    LogStr("NVX [3D-DOWNLOAD]: id=");LogHex(saved.Id);
+                    LogStr(" off=");LogHex(download.Offset);
+                    LogStr(" bytes=");LogHex(download.Bytes);
+                    LogStr(" usage=");LogHex(saved.Usage);
+                    LogStr(" sysVa=");LogHex((ULONG64)(ULONG_PTR)saved.SystemVirtual);
+                    LogStr(" rmOwned=");LogHex(saved.RmApiOwned?1U:0U);
+                    LogStr(" rmH=");LogHex(saved.RmMemoryHandle);
+                    LogStr(" status=");LogHex(status);LogStr("\n");
+                }
+            }
+        }
+#endif
         if(Nvx3dLockBuffers()) {
             entry=Nvx3dFindBuffer(engine,saved.Id);
             if(entry) entry->Busy=FALSE;
@@ -6598,17 +6668,17 @@ BOOLEAN NTAPI HwVidStartIO(
             NVOS33_PARAMETERS mapCpu;
             NVOS34_PARAMETERS unmapCpu;
             VideoPortZeroMemory(&mapCpu, sizeof(mapCpu));
-            mapCpu.hClient = engine->GspClientHandle;
-            mapCpu.hDevice = engine->GspSubdeviceHandle;
-            mapCpu.hMemory = saved.RmMemoryHandle;
+            {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            mapCpu.hClient = rmCli; mapCpu.hDevice = rmSub;}
+                        mapCpu.hMemory = saved.RmMemoryHandle;
             mapCpu.length = saved.Bytes;
             (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
             if (!mapCpu.status && mapCpu.pLinearAddress) {
                 VideoPortMoveMemory(RequestPacket->OutputBuffer,
                     (PVOID)(ULONG_PTR)mapCpu.pLinearAddress, NVX_3D_READBACK_BYTES);
                 VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
-                unmapCpu.hClient = engine->GspClientHandle;
-                unmapCpu.hDevice = engine->GspSubdeviceHandle;
+                {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
+            unmapCpu.hClient = rmCli; unmapCpu.hDevice = rmSub;}
                 unmapCpu.hMemory = saved.RmMemoryHandle;
                 unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
                 Nv04UnmapMemoryKernel(&unmapCpu);
@@ -7492,6 +7562,20 @@ submit_batch_done:
         VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
         if(!Nvx3dValidateWait(&request)) {status=ERROR_INVALID_PARAMETER;break;}
         if(!NvxGspWaitUserFence(engine,request.FenceValue,request.TimeoutMs)) {
+#ifdef NVX_OPENRM_OS_WIN98
+            {
+                static ULONG wfLog=0;
+                if(request.TimeoutMs&&wfLog++<40U&&engine) {
+                    ULONG sl=(ULONG)(request.FenceValue%NVX_3D_FENCE_TRACK_SLOTS);
+                    LogStr("NVX [WAITFENCE-FAIL]: fence=");LogHex(request.FenceValue);
+                    LogStr(" timeout=");LogHex(request.TimeoutMs);
+                    LogStr(" last=");LogHex(engine->Nvx3dLastFence);
+                    LogStr(" slotSeq=");LogHex(engine->Nvx3dFenceSequence[sl]);
+                    LogStr(" slotOwner=");LogHex(engine->Nvx3dFenceOwner[sl]);
+                    LogStr("\n");
+                }
+            }
+#endif
             status=ERROR_DEVICE_NOT_READY;break;
         }
         Nvx3dReapPendingBatches(engine);
@@ -7613,6 +7697,17 @@ submit_batch_done:
     if (status != NO_ERROR) {
         NvxDumpFunctionTrace();
         NvxLogFlush();
+    }
+#endif
+#ifdef NVX_OPENRM_OS_WIN98
+    if (status != NO_ERROR && RequestPacket->IoControlCode != IOCTL_NVX_3D_WAIT_FENCE) {
+        static ULONG ioFailLog=0;
+        if (ioFailLog++ < 80U) {
+            LogStr("NVX [IOCTL-FAIL]: code=");LogHex(RequestPacket->IoControlCode);
+            LogStr(" status=");LogHex(status);
+            LogStr(" in=");LogHex(RequestPacket->InputBufferLength);
+            LogStr(" out=");LogHex(RequestPacket->OutputBufferLength);LogStr("\n");
+        }
     }
 #endif
     statusBlock->Status = status;

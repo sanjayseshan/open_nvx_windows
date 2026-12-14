@@ -256,8 +256,14 @@ WORD vxd_wc(DWORD lin, DWORD size, DWORD phys)
 
 /* ---------------- interrupt 10h --------------------------------------- */
 
+/* Once NVKMS owns scanout the VBE BIOS no longer controls the GPU: never
+   issue INT 10h/VBE calls (V86 BIOS code on a taken-over GPU hangs). */
+static int nvx_native_scanout;
+
 int int10(RMREGS *r)
 {
+    if (nvx_native_scanout)
+        return 0;
     if (g.pmode) {
         r->ss = rm_stack_seg;
         r->sp = rm_stack_top;
@@ -1079,6 +1085,23 @@ int vbe_probe(void)
 
     nmodes = 0;
     g.vbever = 0;
+#ifndef SECONDARY_HEAD
+    /* Once the VxD has attached OpenRM, the card's VBE BIOS no longer works
+       (the GPU was reinitialized), so INT10 must not be used. Offer only the
+       monitor's native mode and commit it through the VxD native-mode path. */
+    {
+        WORD nw = 0, nh = 0;
+        if (nvx_get_native_display_mode(&nw, &nh)) {
+            g.vbever = 0x300;
+            g.totalmem64k = 4096;
+            far_memset(g.oemstr, 0, sizeof(g.oemstr));
+            g.oemstr[0]='N'; g.oemstr[1]='V'; g.oemstr[2]='X'; g.oemstr[3]=0;
+            nvx_add_mode(nw, nh, 32);
+            DBG("NVX [MODE]: adapter attached; native-only mode list %ux%u@32\n", nw, nh);
+            return 1;
+        }
+    }
+#endif
     dispi_probe();
     svga_probe();
     if (!g.dosbuf_seg)
@@ -1173,6 +1196,11 @@ int vbe_probe(void)
             nvx_add_mode(native_w, native_h, 32);
             DBG("NVX [MODE]: added GSP-confirmed native primary %ux%u@32\n",
                 native_w, native_h);
+        } else if (g.have_edid && g.edid_w == 2560 && g.edid_h == 1440) {
+            /* Not attached yet: offer the EDID-native mode anyway. Selecting
+               it later (after the desktop is up) attaches OpenRM on demand. */
+            nvx_add_mode(2560, 1440, 32);
+            DBG("NVX [MODE]: added EDID-native primary 2560x1440@32 (attach on demand)\n");
         }
     }
 #endif
@@ -1739,6 +1767,12 @@ int vbe_set_mode(void)
             else if (g.xres == 640 && g.yres == 480 && g.bpp == 16) vbe_cand = 0x111;
             {
                 WORD native_w = 0, native_h = 0;
+                if (g.bpp == 32 && g.xres == 2560 && g.yres == 1440 &&
+                    !nvx_get_native_display_mode(&native_w, &native_h)) {
+                    /* EDID-native mode chosen before the adapter attached. */
+                    DBG("NVX: attaching adapter for native mode change\n");
+                    nvx_attach_adapter();
+                }
                 if (g.bpp == 32 &&
                     nvx_get_native_display_mode(&native_w, &native_h) &&
                     native_w == g.xres && native_h == g.yres) {
@@ -1764,6 +1798,7 @@ int vbe_set_mode(void)
                             g.mi.physbase);
                         return 0;
                     }
+                    nvx_native_scanout = 1;
                     DBG("NVX: OpenRM native primary modeset committed %ux%ux%u fb=%lx\n",
                         g.xres, g.yres, g.bpp, g.mi.physbase);
                 } else if (vbe_cand) {

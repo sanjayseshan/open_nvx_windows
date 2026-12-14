@@ -2304,6 +2304,10 @@ BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
  * detailed timing through RM-owned EVO channels, and return the RM-selected
  * BAR1 address so WINVBE maps and draws into the same allocation that EVO
  * scans out. */
+extern BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
+    NvU32 head, const NVX_DISPLAY_TIMING *timing, NvU32 width, NvU32 height,
+    NvU32 pitch, NvU64 framebufferAddress);
+
 int NvxOpenRmSetPrimaryMode(PVOID HwDeviceExtension, NvU32 width,
                                NvU32 height, NvU32 bpp,
                                NvU32 *framebufferPhysical)
@@ -2348,6 +2352,25 @@ int NvxOpenRmSetPrimaryMode(PVOID HwDeviceExtension, NvU32 width,
     LogStr(" refresh-mHz="); LogHex(timing->refreshMilliHz);
     LogStr(" pixel-clock-Hz="); LogHex(timing->pixelClockHz);
     LogStr(" allocation-bytes="); LogHex(maxBytes); LogStr("\n");
+#ifdef NVX_OPENRM_OS_WIN98
+    if (owner->NvkmsDeviceAllocated) {
+        /* Same upstream NVKMS modeset the XP miniport uses. */
+        if (!nvx_nvkms_set_mode(owner, 0, 0, timing, width, height,
+                                owner->Modes[selected].ScreenStride, 0)) {
+            LogStr("NVX [OPENRM-MODE]: upstream NVKMS modeset failed.\n");
+            return FALSE;
+        }
+        if (!nvx_openrm_alloc_scanout(owner, 0, maxBytes, &memory, &context,
+                                      &offset)) {
+            LogStr("NVX [OPENRM-MODE]: scanout lookup failed.\n");
+            return FALSE;
+        }
+        if (offset > owner->Bar1Length || bytes > owner->Bar1Length - offset ||
+            owner->PhysicalBar1.QuadPart > 0xffffffffULL - offset)
+            return FALSE;
+    } else
+#endif
+    {
     if (!nvx_openrm_create_evo_channels(owner)) {
         LogStr("NVX [OPENRM-MODE]: EVO channel initialization failed.\n");
         return FALSE;
@@ -2368,6 +2391,7 @@ int NvxOpenRmSetPrimaryMode(PVOID HwDeviceExtension, NvU32 width,
                                     timing)) {
         LogStr("NVX [OPENRM-MODE]: EVO modeset transaction failed.\n");
         return FALSE;
+    }
     }
     physical = owner->PhysicalBar1.QuadPart + offset;
     owner->ModeFramebuffer[selected].QuadPart = physical;
@@ -2520,6 +2544,20 @@ static NvBool nvx_openrm_alloc_evo_channel(
     if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
             state->RmDispApi, state->Evo[index].Channel, classId,
             &channelParams, sizeof(channelParams)) != NV_OK) {
+        if (owner->Bar0MmioVirtual) {
+            PUCHAR b = (PUCHAR)owner->Bar0MmioVirtual;
+            LogStr("NVX [OPENRM-EVO]: alloc-fail DISP intr=");
+            LogHex(VideoPortReadRegisterUlong((PULONG)(b + 0x611ec0)));
+            LogStr(" coreStat=");
+            LogHex(VideoPortReadRegisterUlong((PULONG)(b + 0x611020)));
+            LogStr(" data=");
+            LogHex(VideoPortReadRegisterUlong((PULONG)(b + 0x611024)));
+            LogStr(" code=");
+            LogHex(VideoPortReadRegisterUlong((PULONG)(b + 0x611028)));
+            LogStr(" mcIntr=");
+            LogHex(VideoPortReadRegisterUlong((PULONG)(b + 0x000100)));
+            LogStr("\n");
+        }
         state->Evo[index].Channel = 0;
         return NV_FALSE;
     }

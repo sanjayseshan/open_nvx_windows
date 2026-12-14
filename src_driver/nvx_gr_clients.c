@@ -301,6 +301,7 @@ static BOOLEAN NvxGrVerifyClientQueue(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CH
         doorbell=(volatile ULONG *)((PUCHAR)c->UsermodeMapping+
             NVX_RM_USERMODE_DOORBELL_OFFSET);
         *doorbell=c->SubmitToken;
+        NVX_DOORBELL_FLUSH(doorbell);
         __sync_synchronize();
     } else if(nvx_openrm_kick(dev->Bar0MmioVirtual,dev->Bar0Length,
             c->RunlistBase,c->HardwareChannelId,c->SubmitToken)!=NV_OK) {

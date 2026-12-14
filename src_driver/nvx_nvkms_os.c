@@ -223,7 +223,7 @@ void nvx_nvkms_diag_evo_fault(const NvU32 *words, NvU32 count,
 NVX_FAST_MUTEX g_NvxNvkmsMutex;
 static volatile LONG g_NvxNvkmsMutexReady;
 
-#if defined(__i386__)
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
 typedef VOID (NTAPI *NVX_BUGCHECK_CB)(PVOID, ULONG);
 extern BOOLEAN NTAPI KeRegisterBugCheckCallback(PVOID, NVX_BUGCHECK_CB, PVOID, ULONG, PUCHAR);
 __declspec(dllimport) extern ULONG_PTR KiBugCheckData[5];
@@ -251,7 +251,7 @@ BOOLEAN nvx_nvkms_lock_initialize(void)
         g_NvxNvkmsMutex.Contention = 0;
         KeInitializeEvent(&g_NvxNvkmsMutex.Event, SynchronizationEvent, FALSE);
         g_NvxNvkmsMutex.OldIrql = 0;
-#if defined(__i386__)
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
         VideoPortZeroMemory(&g_NvxBugcheckRecord, sizeof(g_NvxBugcheckRecord));
         KeRegisterBugCheckCallback(&g_NvxBugcheckRecord, nvx_bugcheck_callback,
                                    NULL, 0, g_NvxBugcheckComponent);
@@ -914,7 +914,7 @@ static BOOLEAN nvx_nvkms_resolve_mode(nvkms_per_open_handle_t *open,
     return found;
 }
 
-#if defined(__i386__)
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
 static BOOLEAN nvx_nvkms_set_mode_impl(PNVX_DEVICE_EXTENSION owner,
     NvU32 displayIndex, NvU32 head, const NVX_DISPLAY_TIMING *timing,
     NvU32 width, NvU32 height, NvU32 pitch, NvU64 framebufferAddress);

@@ -1618,6 +1618,43 @@ static volatile NvU64 g_nvxRmLastMonotonicNs;
 static volatile NvU64 g_nvxRmMonotonicFreq;
 static volatile LONG g_nvxRmQpcFallbackActive;
 
+/* Diagnostic: report raw counter steps that look like a clock problem.
+ * Reads from different CPUs may differ slightly; only large steps are logged,
+ * and at most 16 per boot. */
+static volatile NvU64 g_nvxRmRawLastNs;
+static volatile LONG g_nvxRmClockStepLogs;
+
+static void nvx_rm_log_clock_step(NvU64 rawNs, NvU64 hz)
+{
+    NvU64 prev = g_nvxRmRawLastNs;
+    NvU64 delta;
+    NvU32 cpu;
+
+    g_nvxRmRawLastNs = rawNs;
+    if (prev == 0 || g_nvxRmClockStepLogs >= 16)
+        return;
+    if (rawNs >= prev) {
+        delta = rawNs - prev;
+        if (delta < 50000000ULL)            /* 50 ms forward */
+            return;
+    } else {
+        delta = prev - rawNs;
+        if (delta < 1000000ULL)             /* 1 ms backward */
+            return;
+    }
+    if (__sync_add_and_fetch(&g_nvxRmClockStepLogs, 1) > 16)
+        return;
+    cpu = osGetCurrentProcessorNumber();
+    LogStr(rawNs >= prev ? "NVX [OPENRM-TIME]: counter step forward ns=" :
+                           "NVX [OPENRM-TIME]: counter step backward ns=");
+    LogHex(delta);
+    LogStr(" cpu=");
+    LogHex(cpu);
+    LogStr(" hz=");
+    LogHex(hz);
+    LogStr("\n");
+}
+
 static NvU64 nvx_rm_clamp_monotonic_ns(NvU64 candidate)
 {
     for (;;) {
@@ -1652,6 +1689,7 @@ static NV_STATUS nvx_rm_query_monotonic_ns(NvU64 *nanoseconds,
         ticks = (NvU64)counter;
         hz = (NvU64)frequency;
         ns = nvx_rm_mul_div_u64(ticks, 1000000000ULL, hz);
+        nvx_rm_log_clock_step(ns, hz);
         g_nvxRmMonotonicFreq = hz;
         g_nvxRmQpcFallbackActive = 0;
         if (__sync_lock_test_and_set(&qpcInfoLogged, 1) == 0) {

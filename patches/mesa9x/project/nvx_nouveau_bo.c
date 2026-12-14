@@ -169,6 +169,19 @@ NvxNouveauBoRefreshRead(NVX_NOUVEAU_BO *bo)
    if (bo->last_fence &&
        !NvxWinsysWaitFence(bo->device, bo->last_fence, 5000))
       return 0;
+   /* Fast path: CPU copy has no unpublished words, so download straight
+    * into the baseline and mirror it once (no temp buffer, no merge loop). */
+   if (!memcmp(bo->shadow, bo->shadow_base, bo->allocation.Bytes)) {
+      if (!NvxWinsysDownloadBuffer(bo->device, bo->allocation.BufferId,
+                                  bo->allocation.Bytes, 0, bo->shadow_base,
+                                  bo->allocation.Bytes))
+         return 0;
+      memcpy(bo->shadow, bo->shadow_base, bo->allocation.Bytes);
+      bo->shadow_base_valid = 1U;
+      bo->shadow_fence = bo->last_fence;
+      bo->contents_valid = 1;
+      return 1;
+   }
    gpu = (uint8_t *)malloc(bo->allocation.Bytes);
    if (!gpu)
       return 0;
@@ -181,8 +194,9 @@ NvxNouveauBoRefreshRead(NVX_NOUVEAU_BO *bo)
    /* Preserve unpublished CPU words while refreshing words owned by the GPU.
     * Nouveau can write a cached mapping without issuing another CPU_PREP. */
    for (offset = 0; offset < bo->allocation.Bytes; offset += 4U) {
-      if (!memcmp(bo->shadow + offset, bo->shadow_base + offset, 4U))
-         memcpy(bo->shadow + offset, gpu + offset, 4U);
+      if (*(const uint32_t *)(bo->shadow + offset) ==
+          *(const uint32_t *)(bo->shadow_base + offset))
+         *(uint32_t *)(bo->shadow + offset) = *(const uint32_t *)(gpu + offset);
    }
    memcpy(bo->shadow_base, gpu, bo->allocation.Bytes);
    bo->shadow_base_valid = 1U;

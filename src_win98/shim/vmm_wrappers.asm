@@ -22,10 +22,12 @@ global __NvxCallOnLargeStack@12
 global _NvxVmmGlobalDpcCallback
 global _NvxVmmGlobalTimeoutCallback
 global _NvxVmmDplibTimeoutCallback
-extern _g_NvxLargeStackBase
-extern _g_NvxLargeStackTop
+global _NvxVmmDeferredAttachTimeoutCallback
+extern _NvxLargeStackAcquire
+extern _NvxLargeStackRelease
 extern _NvxVxDRunQueuedDpc@4
 extern _NvxVxDRunDplibTimeout@4
+extern _NvxVxDDeferredAttachTimeout@4
 extern _NvxOpenRmTimeoutCallback@4
 %ifdef NVX_WIN98_DIAG_TRACE_VMM_PAGE_TARGET
 %define NVX_WIN98_DIAG_TRACE_VMM_PAGES 1
@@ -248,6 +250,7 @@ __NvxVmmBeginCriticalSection@0:
     push ebx
     push esi
     push edi
+    xor ecx, ecx            ; Begin_Critical_Section takes flags in ECX; 0 = none
     int 0x20
     dd 0x0001001F
     pop edi
@@ -355,6 +358,13 @@ _NvxVmmDplibTimeoutCallback:
     popad
     ret
 
+_NvxVmmDeferredAttachTimeoutCallback:
+    pushad
+    push edx
+    call _NvxVxDDeferredAttachTimeout@4
+    popad
+    ret
+
 global __R0_OpenFile@8
 global __R0_ReadFile@16
 global __R0_CloseFile@4
@@ -457,38 +467,45 @@ __R0_CloseFile@4:
     ret 4
 
 ; uint32_t __attribute__((stdcall)) _NvxCallOnLargeStack(void *fn, uint32_t arg1, uint32_t arg2);
+; Runs fn(arg1, arg2) (cdecl) on one of several private 64 KiB stacks. Each
+; entry acquires its own stack atomically, so a call preempted by a VMM thread
+; switch cannot have its frames overwritten by another entry. Nested entries
+; already running on one of those stacks stay on it.
 __NvxCallOnLargeStack@12:
     push ebp
     mov ebp, esp
     push ebx
-    mov eax, [ebp + 8]    ; fn
-    mov ecx, [ebp + 12]   ; arg1
-    mov edx, [ebp + 16]   ; arg2
-    mov ebx, [_g_NvxLargeStackTop]
+    push esi
+    push edi
+    push esp                       ; arg: current ESP (also saved by Acquire)
+    call _NvxLargeStackAcquire     ; EAX = new stack top, or 0 = stay put
+    add esp, 4
+    mov ebx, eax
+    mov eax, [ebp + 8]             ; fn
+    mov ecx, [ebp + 12]            ; arg1
+    mov edx, [ebp + 16]            ; arg2
     test ebx, ebx
     jz .same_stack
-    cmp esp, [_g_NvxLargeStackBase]
-    jb .switch_stack
-    cmp esp, ebx
-    ja .switch_stack
+    mov esp, ebx
+    push edx
+    push ecx
+    call eax                       ; ESP must be top-8 again here
+    mov ecx, esp                   ; ESP actually seen at return
+    push eax                       ; result
+    push ecx
+    push ebx
+    call _NvxLargeStackRelease     ; cdecl: release(top, espAtReturn) -> old ESP
+    mov edx, [esp + 8]             ; result
+    mov esp, eax                   ; back on the caller's stack (from memory)
+    mov eax, edx
+    jmp .done
 .same_stack:
     push edx
     push ecx
     call eax
     add esp, 8
-    pop ebx
-    pop ebp
-    ret 12
-.switch_stack:
-    push esi
-    mov esi, esp
-    mov esp, ebx
-    push esi
-    push edx
-    push ecx
-    call eax
-    add esp, 8
-    pop esp
+.done:
+    pop edi
     pop esi
     pop ebx
     pop ebp

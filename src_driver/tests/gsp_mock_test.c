@@ -740,6 +740,19 @@ static void test_upstream_channel_ids(void)
     puts("Upstream channel-ID tests passed: private USERD pages, slots, owner checks and reuse.");
 }
 
+
+/* The production definition lives in nvxmp.c; the hosted GSP test only needs
+ * the symbol that nvx_gsp.c's fence diagnostics reference. */
+BOOLEAN Nvx3dCopyUserBufferGpuRange(PVOID HwDeviceExtension,
+    ULONG64 clientToken, ULONG64 gpuVa, PVOID destination, ULONG bytes,
+    ULONG64 *bufferId, ULONG64 *bufferGpuVa, ULONG *bufferBytes)
+{
+    (void)HwDeviceExtension; (void)clientToken; (void)gpuVa;
+    (void)destination; (void)bytes; (void)bufferId; (void)bufferGpuVa;
+    (void)bufferBytes;
+    return FALSE;
+}
+
 int main(void)
 {
     test_upstream_channel_ids();

@@ -991,4 +991,13 @@ VOID NvxGspShutdown(PVOID HwDeviceExtension);
 BOOLEAN NvxGspUnregisterFaultShadow(PNVX_DEVICE_EXTENSION dev);
 int NvxGspSequencerCore(void *context,unsigned int opcode);
 
+/* Win98 maps device memory with default (cacheable) attributes. After a
+ * doorbell store, flush the line so the write reaches the device. No-op
+ * elsewhere. */
+#if defined(NVX_OPENRM_OS_WIN98) && defined(__i386__)
+#define NVX_DOORBELL_FLUSH(p) \
+    __asm__ __volatile__("clflush (%0)\n\tmfence" :: "r"((volatile void *)(p)) : "memory")
+#else
+#define NVX_DOORBELL_FLUSH(p) ((void)(p))
+#endif
 #endif /* _NVX_GSP_H_ */
