@@ -53,7 +53,7 @@ extern VOID NTAPI VideoPortReleaseSpinLock(PVOID, PVOID, UCHAR);
 
 NvLength portSyncRwLockSize;
 
-#if defined(NVX_OPENRM_FULL_RM)
+#if !defined(NVX_OPENRM_HOSTED)
 /* Windows NvPort marks CPUID as an OS-supplied extension, but this XP port
  * does not link NVIDIA's closed Windows NvPort object. Implement the same
  * architectural instruction locally for OpenRM's CPU feature discovery. */
@@ -1021,7 +1021,7 @@ NV_STATUS portCpuExFreeImcBarDesc(PORT_CPU_BAR_DESC *descriptor)
     return NV_ERR_NOT_SUPPORTED;
 }
 
-#if defined(NVX_OPENRM_FULL_RM) && !defined(__VXDKERNEL__)
+#if !defined(NVX_OPENRM_HOSTED) && !defined(__VXDKERNEL__)
 /* Linux OS-interface entrypoints reuse the XP NvPort implementation. */
 NV_STATUS NV_API_CALL os_alloc_mutex(void **mutex)
 {
@@ -1108,7 +1108,7 @@ NV_STATUS NV_API_CALL os_get_current_thread(NvU64 *thread)
 }
 #endif
 
-#if defined(NVX_OPENRM_FULL_RM)
+#if !defined(NVX_OPENRM_HOSTED)
 extern int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
 NvS32 NV_API_CALL os_vsnprintf(char *buffer, NvU32 bytes,
                                const char *format, va_list args)

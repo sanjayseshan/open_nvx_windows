@@ -19,7 +19,6 @@ extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
 #endif
 #include <os/os.h>
 #include <kernel/os/nv_memory_type.h>
-#if defined(NVX_OPENRM_FULL_RM)
 #include <nv.h>
 #include <nv-priv.h>
 #include <nv-reg.h>
@@ -1313,7 +1312,6 @@ NV_STATUS NV_API_CALL os_get_acpi_rsdp_from_uefi(NvU32 *rsdpAddress)
     if (rsdpAddress) *rsdpAddress = 0;
     return NV_ERR_NOT_SUPPORTED;
 }
-#endif
 
 extern VOID NTAPI VideoPortQuerySystemTime(PLARGE_INTEGER systemTime);
 extern LONGLONG NTAPI VideoPortQueryPerformanceCounter(
@@ -1351,7 +1349,6 @@ extern VP_STATUS NTAPI VideoPortSetRegistryParameters(PVOID, PWSTR,
 #define NVX_WDM_CACHE_NONCACHED 0U
 #define NVX_WDM_CACHE_CACHED 1U
 #define NVX_WDM_CACHE_WRITECOMBINED 2U
-#if defined(NVX_OPENRM_FULL_RM)
 typedef struct _NVX_RM_PAGE_BACKING {
     ULONG Magic;
     PVOID Owner;
@@ -1420,7 +1417,6 @@ static NVX_RM_PAGE_BACKING *nvx_rm_page_backing(MEMORY_DESCRIPTOR *memDesc)
         return NULL;
     return backing;
 }
-#endif
 
 static NvBool nvx_rm_mapping_contains(const DEVICE_MAPPING *mapping,
                                       NvU32 offset, NvU32 width)
@@ -1435,17 +1431,11 @@ static NvBool nvx_rm_mapping_contains(const DEVICE_MAPPING *mapping,
 static PNVX_DEVICE_EXTENSION nvx_rm_extension_from_os_info(
     OS_GPU_INFO *osGpuInfo)
 {
-#if defined(NVX_OPENRM_FULL_RM)
     nv_state_t *nv = (nv_state_t *)osGpuInfo;
     PVOID owner = nvx_rm_port_get_owner();
     if (!nv || !owner || nv->os_state != owner)
         return NULL;
     return (PNVX_DEVICE_EXTENSION)nv->os_state;
-#else
-    PVOID owner = nvx_rm_port_get_owner();
-    return osGpuInfo && osGpuInfo == (OS_GPU_INFO *)owner ?
-           (PNVX_DEVICE_EXTENSION)owner : NULL;
-#endif
 }
 
 static PNVX_DEVICE_EXTENSION nvx_rm_extension_from_gpu(OBJGPU *gpu)
@@ -1804,7 +1794,6 @@ NvU32 osGetCpuCount(void)
     return KeNumberProcessors > 0 ? (NvU32)KeNumberProcessors : 1U;
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 NV_STATUS osCreateNanoTimer(OS_GPU_INFO *osGpuInfo, void *timerEvent,
                             void **timer)
 {
@@ -1843,7 +1832,6 @@ NV_STATUS osDestroyNanoTimer(OS_GPU_INFO *osGpuInfo, void *timer)
                           (nv_nano_timer_t *)timer);
     return NV_OK;
 }
-#endif
 
 /* XP may wait on kernel synchronization objects through APC_LEVEL. */
 NvBool osIsRaisedIRQL(void)
@@ -1874,7 +1862,6 @@ void osAssertFailed(void)
 
 /* Keep the existing BAR0 mapping for register accesses. Other OpenRM PCI
  * mappings reuse the VideoPort physical-map service with its cache flags. */
-#if defined(NVX_OPENRM_FULL_RM)
 void *osMapKernelSpace(RmPhysAddr start, NvU64 size, NvU32 mode, NvU32 protect)
 {
     PNVX_DEVICE_EXTENSION owner =
@@ -1934,22 +1921,6 @@ void osUnmapKernelSpace(void *address, NvU64 size)
     pageBase = (PVOID)(requestedAddress & ~(NvUPtr)NVX_OPENRM_PAGE_MASK);
     (void)services->UnmapPhysicalMemory(owner, pageBase);
 }
-#else
-void *osMapKernelSpace(NvU64 start, NvU64 size, NvU32 mode, NvU32 protect)
-{
-    (void)start;
-    (void)size;
-    (void)mode;
-    (void)protect;
-    return NULL;
-}
-
-void osUnmapKernelSpace(void *address, NvU64 size)
-{
-    (void)address;
-    (void)size;
-}
-#endif
 
 NV_STATUS osMapGPU(OBJGPU *gpu, RS_PRIV_LEVEL privilege, NvU64 offset,
                    NvU64 length, NvU32 protect, NvP64 *address, NvP64 *priv)
@@ -1985,7 +1956,6 @@ NV_STATUS osMapGPU(OBJGPU *gpu, RS_PRIV_LEVEL privilege, NvU64 offset,
             length > 0xffffffffULL ||
             gpu->busInfo.gpuPhysAddr > ~(NvU64)0 - (end - 1))
             return NV_ERR_INVALID_LIMIT;
-#if defined(NVX_OPENRM_FULL_RM)
         {
             PVOID mapping = NULL;
             if (!priv)
@@ -2001,22 +1971,6 @@ NV_STATUS osMapGPU(OBJGPU *gpu, RS_PRIV_LEVEL privilege, NvU64 offset,
             *priv = NV_PTR_TO_NvP64(mapping);
             return NV_OK;
         }
-#else
-        {
-            PHYSICAL_ADDRESS physical;
-            ULONG mappedLength = (ULONG)length;
-            ULONG inIoSpace = VIDEO_MEMORY_SPACE_MEMORY |
-                              VIDEO_MEMORY_SPACE_USER_MODE;
-            mappedAddress = (PVOID)(LONG_PTR)-1;
-            physical.QuadPart = (LONGLONG)(gpu->busInfo.gpuPhysAddr + offset);
-            if (VideoPortMapMemory(owner, physical, &mappedLength,
-                                   &inIoSpace, &mappedAddress) != NO_ERROR ||
-                !mappedAddress ||
-                mappedAddress == (PVOID)(LONG_PTR)-1 ||
-                mappedLength < length)
-                return NV_ERR_OPERATING_SYSTEM;
-        }
-#endif
         if (!mappedAddress)
             return NV_ERR_OPERATING_SYSTEM;
         *address = NV_PTR_TO_NvP64(mappedAddress);
@@ -2031,15 +1985,9 @@ void osUnmapGPU(OS_GPU_INFO *osGpuInfo, RS_PRIV_LEVEL privilege,
     if (privilege < RS_PRIV_LEVEL_KERNEL && owner &&
         nvx_rm_extension_from_os_info(osGpuInfo) == owner &&
         address != NvP64_NULL) {
-#if defined(NVX_OPENRM_FULL_RM)
         if (priv != NvP64_NULL)
             os_unmap_user_space(NvP64_VALUE(address), length,
                                 NvP64_VALUE(priv));
-#else
-        (void)length;
-        (void)priv;
-        (void)VideoPortUnmapMemory(owner, NvP64_VALUE(address), NULL);
-#endif
     }
 }
 
@@ -2080,7 +2028,6 @@ static NvU32 nvx_rm_write_pci(PNVX_DEVICE_EXTENSION adapter, NvU32 offset,
     return services->WritePciConfig(adapter, offset, buffer, bytes);
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 /* Port of OpenRM Unix osInitMapping(): retain its PCI setup and x86 core
  * logic initialization while using the PCI and state ownership already
  * provided by the XDDM miniport. */
@@ -2130,7 +2077,6 @@ NV_STATUS osInitMapping(OBJGPU *gpu)
 #endif
     return NV_OK;
 }
-#endif
 
 void *osPciInitHandle(NvU32 domain, NvU8 bus, NvU8 slot, NvU8 function,
                       NvU16 *vendor, NvU16 *device)
@@ -2216,7 +2162,6 @@ void osPciWriteDword(void *handle, NvU32 offset, NvU32 value)
         (void)nvx_rm_write_pci(adapter, offset, &value, sizeof(value));
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 /* Linux-facing PCI calls share the exact VideoPort transactions used above. */
 void *NV_API_CALL os_pci_init_handle(NvU32 domain, NvU8 bus, NvU8 slot,
                                      NvU8 function, NvU16 *vendor, NvU16 *device)
@@ -2224,9 +2169,7 @@ void *NV_API_CALL os_pci_init_handle(NvU32 domain, NvU8 bus, NvU8 slot,
     return osPciInitHandle(domain, bus, slot, function, vendor, device);
 }
 
-#endif
 
-#if defined(NVX_OPENRM_FULL_RM)
 NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
 {
     PVOID owner = nvx_rm_port_get_owner();
@@ -2838,7 +2781,6 @@ void NV_API_CALL nv_set_dma_address_size(nv_state_t *nv, NvU32 bits)
     osDmaSetAddressSize((OS_GPU_INFO *)nv, bits);
 }
 
-#endif
 
 typedef struct _NVX_REGISTRY_READ {
     NvU8 *Buffer;
@@ -3019,7 +2961,6 @@ void osInitObjOS(OBJOS *pOS)
     pOS->setProperty(pOS, PDB_PROP_OS_LIMIT_GPU_RESET, NV_TRUE);
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 /*
  * OpenRM calls this after constructing the system child objects and before
  * allocating RMAPI state. This mirrors the lifecycle-critical parts of
@@ -3070,7 +3011,6 @@ NvBool osRmInitRm(OBJOS *pOS)
     LogStr("NVX [OPENRM-INIT]: osRmInitRm complete.\n");
     return NV_TRUE;
 }
-#endif
 
 /* OpenRM receives nv_state_t; os_state links it to this miniport extension. */
 NV_STATUS osAttachGpu(OBJGPU *pGpu, void *pOsGpuInfo)
@@ -3080,12 +3020,10 @@ NV_STATUS osAttachGpu(OBJGPU *pGpu, void *pOsGpuInfo)
     if (!pGpu || !owner)
         return NV_ERR_INVALID_ARGUMENT;
     pGpu->pOsGpuInfo = (OS_GPU_INFO *)pOsGpuInfo;
-#if defined(NVX_OPENRM_FULL_RM)
     /* Upstream RmInitAdapter retrieves pGpu through nv_priv_t after attach. */
     if (!NV_GET_NV_PRIV((nv_state_t *)pOsGpuInfo))
         return NV_ERR_INVALID_STATE;
     ((nv_priv_t *)NV_GET_NV_PRIV((nv_state_t *)pOsGpuInfo))->pGpu = pGpu;
-#endif
     return NV_OK;
 }
 
@@ -3160,7 +3098,6 @@ void osInitSystemStaticConfig(SYS_STATIC_CONFIG *config)
     config->bOsCCTdxEnabled = NV_FALSE;
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 
 NV_STATUS NV_API_CALL os_pci_read_byte(void *handle, NvU32 offset, NvU8 *value)
 {
@@ -3210,9 +3147,7 @@ NV_STATUS NV_API_CALL os_pci_write_dword(void *handle, NvU32 offset, NvU32 value
            NV_OK : NV_ERR_OPERATING_SYSTEM;
 }
 
-#endif
 
-#if defined(NVX_OPENRM_FULL_RM)
 void *NV_API_CALL os_mem_copy(void *to, const void *from, NvU32 bytes)
 {
     VideoPortMoveMemory(to, (PVOID)from, bytes);
@@ -3664,4 +3599,3 @@ void NV_API_CALL os_io_write_dword(NvU32 port, NvU32 value)
 {
     __asm__ __volatile__("outl %0, %w1" :: "a"(value), "Nd"((NvU16)port));
 }
-#endif

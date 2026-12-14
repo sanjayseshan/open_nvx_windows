@@ -61,9 +61,13 @@ echo "==> Staging Win9x payload (dist_win98/)"
 for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN; do
     copy "$ROOT/dist_win98/$f" "$STAGE/win9x/$f"
 done
+optional "$ROOT/dist_win98/nvxogl32.dll" "$STAGE/win9x/nvxogl32.dll"
 optional "$ROOT/dist_win98/README.txt" "$STAGE/win9x/README.txt"
 for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
     optional "$ROOT/dist_win98/nine/$f" "$STAGE/win9x/nine/$f"
+done
+for f in ddraw.dll winedd.dll wined3d.dll legacy_ddraw.exe nine_d3d9.exe README.txt; do
+    optional "$ROOT/dist_win98/legacy/$f" "$STAGE/win9x/legacy/$f"
 done
 set_inf_version "$STAGE/win9x/nvx.inf"
 
@@ -105,7 +109,18 @@ echo "==> Staging WDDM x86/x64 payload (dist_wddm/)"
 for f in nvx_wddm.inf nvx_wddm32.sys nvx_wddm64.sys nvx_umd32.dll nvx_umd64.dll; do
     copy "$ROOT/dist_wddm/$f" "$STAGE/wddm/$f"
 done
+optional "$ROOT/src_wddm/nvx_test.cer" "$STAGE/wddm/nvx_test.cer"
 set_inf_version "$STAGE/wddm/nvx_wddm.inf"
+
+if [[ "${NVX_STRIP_DEBUG:-0}" == "1" ]]; then
+    echo "==> Stripping debug sections from staged PE binaries"
+    while IFS= read -r -d '' f; do
+        case "$(file -b "$f")" in
+            PE32+*) x86_64-w64-mingw32-strip --strip-debug "$f" 2>/dev/null || true ;;
+            PE32*)  i686-w64-mingw32-strip --strip-debug "$f" 2>/dev/null || true ;;
+        esac
+    done < <(find "$STAGE" -type f \( -iname '*.dll' -o -iname '*.sys' -o -iname '*.exe' \) -print0)
+fi
 
 OUT_EXE="$OUT/NVX-Setup-Universal-v$VERSION.exe"
 echo "==> Building $OUT_EXE (solid LZMA)"

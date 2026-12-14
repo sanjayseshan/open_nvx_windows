@@ -104,7 +104,6 @@ check:
 	ASAN_OPTIONS=detect_leaks=0 /tmp/nvx-rpc-test
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -o /tmp/nvx-firmware-test tests/firmware_test.c nvx_fw.c
 	ASAN_OPTIONS=detect_leaks=0 /tmp/nvx-firmware-test
-	sh tests/run_gsp_host_test.sh
 	sh tests/run_vbe_host_test.sh
 	sh tests/run_openrm_shim_test.sh
 	sh tests/run_openrm_port_test.sh

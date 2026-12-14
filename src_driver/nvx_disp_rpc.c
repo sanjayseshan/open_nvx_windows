@@ -32,10 +32,8 @@ static BOOLEAN NvxNativeFreeObject(PNVX_DEVICE_EXTENSION dev,ULONG parent,ULONG 
 {
     ULONG release[4]={dev->GspClientHandle,parent,handle,0};
     const ULONG *reply=(const ULONG *)dev->RpcRxRecord;
-#if defined(NVX_OPENRM_FULL_RM)
     if(dev && dev->OpenRmLifecycleState)
         return nvx_openrm_core_free(dev,parent,handle);
-#endif
     return NvxGspCall(dev,10,release,sizeof(release)) && reply[14]>=48 &&
         reply[20]==release[0] && reply[21]==parent && reply[22]==handle && !reply[23];
 }
@@ -49,7 +47,6 @@ BOOLEAN NvxGspReleaseDisplayChannels(PVOID extension)
     if(!dev) return FALSE;
     if(dev->IsSecondaryDisplay) dev=dev->PrimaryDeviceExtension;
     if(!dev) return FALSE;
-#if defined(NVX_OPENRM_FULL_RM)
     if(dev->OpenRmLifecycleState) {
         BOOLEAN released=nvx_openrm_release_evo_channels(dev);
         dev->NativeDisplayChannelsReady=FALSE;
@@ -57,7 +54,6 @@ BOOLEAN NvxGspReleaseDisplayChannels(PVOID extension)
         dev->NativeDualActive=FALSE;
         return released;
     }
-#endif
     if(dev->GspRpcFaulted) {
         dev->NativeDisplayAttempted=TRUE;
         dev->NativeDisplayFaulted=TRUE;
@@ -325,16 +321,6 @@ static BOOLEAN NvxGspWakeDpSink(PNVX_DEVICE_EXTENSION dev, ULONG displayId)
     }
 }
 
-VOID NvxGspWakeSecondaryDpSink(PVOID HwDeviceExtension)
-{
-    PNVX_DEVICE_EXTENSION dev = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
-    ULONG displayId;
-    if (!dev) return;
-    displayId = dev->SecondaryDpDisplayId;
-    if (!displayId && dev->MonitorCount > 1)
-        displayId = dev->MonitorIds[1];
-    (void)NvxGspWakeDpSink(dev, displayId);
-}
 
 /* Check actual RM routing and sink link lock, not just pushbuffer fetch. */
 BOOLEAN NvxGspVerifyDisplays(PNVX_DEVICE_EXTENSION dev)
@@ -1548,7 +1534,6 @@ VOID NvxOpenRmDiscoverDisplays(PVOID extension)
     PNVX_DEVICE_EXTENSION dev=extension;
     if(!dev || !dev->OpenRmLifecycleState) return;
     NvxGspDiscoverDisplays(dev);
-#if defined(NVX_OPENRM_FULL_RM)
 #if defined(NVX_WIN98_DIAG_SKIP_DPLIB)
     if (dev->OpenRmDisplayCoreClass && !dev->NvkmsDeviceAllocated)
         LogStr("NVX [DPLIB-DIAG]: connector initialization skipped by diagnostic.\n");
@@ -1560,63 +1545,6 @@ VOID NvxOpenRmDiscoverDisplays(PVOID extension)
         !nvx_dplib_initialize(dev))
         LogStr("NVX [DPLIB]: upstream DP connector initialization failed.\n");
 #endif
-#endif
 }
 
-static BOOLEAN NvxGspCreateObjects(PNVX_DEVICE_EXTENSION dev,ULONG rxSequence)
-{
-    ULONG client[27]={0xc1d00001,0,0x0078766e};
-    ULONG device[14]={0},subdevice=0;
-    NVX_VASPACE_535 va={0};
-    dev->RpcTxSequence=2;dev->RpcRxSequence=rxSequence;
-    /* A new RM client must publish its own display instance registration. */
-    dev->NativeDisplayInstanceReady=FALSE;
-    if(!NvxGspAlloc(dev,0,0xc1d00001,0,client,sizeof(client))) return FALSE;
-    dev->GspClientHandle=0xc1d00001;
-    device[1]=dev->GspClientHandle; /* hClientShare = client handle (Nouveau r535_gsp_device_ctor) */
-    if(!NvxGspAlloc(dev,dev->GspClientHandle,0x80000001,0x80,device,sizeof(device))) return FALSE;
-    dev->GspDeviceHandle=0x80000001;
-    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,0x20800001,0x2080,&subdevice,4)) return FALSE;
-    dev->GspSubdeviceHandle=0x20800001;
-    if(!NvxGspGetName(dev)) return FALSE;
-    /* Connector and EDID discovery does not depend on CE execution. */
-    NvxGspDiscoverDisplays(dev);
-    /* gvaspaceExternalRootDirCommit accepts externally-owned OR shared
-       management. This VASpace has no RM-managed region or page tables. */
-    va.flags=NV_VASPACE_ALLOCATION_FLAGS_IS_EXTERNALLY_OWNED;
-    if(!NvxGspAlloc(dev,dev->GspDeviceHandle,0x90f10001,0x90f1,&va,sizeof(va))) return FALSE;
-    dev->GspVaSpaceHandle=0x90f10001;
-    LogStr("NVX [RM]: private GPU virtual address space allocated.\n");
-    if(!NvxGspRegisterScratch(dev)) return FALSE;
-    if(!NvxGspGetFbLayout(dev)) LogStr("NVX [FB]: static VRAM layout unavailable; retaining system-memory copy probe.\n");
-#if NVX_ENABLE_GR_CHANNEL_PROBE
-    if(!NvxGspAllocateGrBacking(dev))
-        LogStr("NVX [GR]: continuing display bring-up without context backing.\n");
-#endif
-    if(!NvxGspMapScratch(dev)) return FALSE;
-    if(!NvxGspSelectCopyEngine(dev)) return FALSE;
-    if(!NvxGspAllocChannel(dev)) return FALSE;
-    LogStr("NVX [RM]: dedicated channel and copy engine allocated; testing GPU execution.\n");
-    if(!NvxGspCopySmokeTest(dev)) return FALSE;
-#if NVX_ENABLE_GR_CHANNEL_PROBE
-    if(dev->GspGrContextVirtual&&!NvxGspVerifyGrBacking(dev)) {
-        LogStr("NVX [GR-MAP]: context mapping is unverified; GR promotion remains disabled.\n");
-        if(dev->GspChannelFaulted) return FALSE;
-    }
-    LogStr("NVX [GR]: isolated RM graphics channel initialization enabled.\n");
-    /* GR setup is isolated from the known-good CE/display path. A setup
-       failure leaves graphics unavailable while preserving display/copy. */
-    if(!NvxGspCreateGraphicsProbe(dev))
-        LogStr("NVX [GR]: bring-up probe incomplete; display remains enabled.\n");
-    LogStr("NVX [GR]: startup context setup returned ready=");
-    LogHex(dev->GspGraphicsChannelReady);
-    LogStr(" promoted=");LogHex(dev->GspGrPromotionAccepted);
-    LogStr(" client-layout-buffers=");LogHex(dev->GspClientGrLayout.count);
-    LogStr("\n");
-#else
-    LogStr("NVX [GR]: isolated RM graphics channel initialization disabled.\n");
-#endif
-    LogStr("NVX [RM]: base objects, CE, and optional GR setup complete; returning.\n");
-    return TRUE;
-}
 

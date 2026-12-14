@@ -11,7 +11,6 @@ extern void nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner,
 #include "nvx_mdl.h"
 #include "nvx_openrm_os_services.h"
 
-#if defined(NVX_OPENRM_FULL_RM)
 #include <nv.h>
 #include <nv-priv.h>
 #include <nv_ref.h>
@@ -3736,17 +3735,3 @@ VOID nvx_openrm_isr_dpc(PNVX_DEVICE_EXTENSION owner)
         }
     }
 }
-#else
-BOOLEAN nvx_openrm_isr(PNVX_DEVICE_EXTENSION owner, PBOOLEAN queueDpc)
-{
-    (void)owner;
-    if (queueDpc)
-        *queueDpc = FALSE;
-    return FALSE;
-}
-
-VOID nvx_openrm_isr_dpc(PNVX_DEVICE_EXTENSION owner)
-{
-    (void)owner;
-}
-#endif

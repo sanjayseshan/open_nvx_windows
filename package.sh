@@ -1,13 +1,134 @@
 #!/usr/bin/env bash
-# Build and assemble release ZIPs for XP x64, native XP x86, and Win98 SE.
+# Build and assemble release packages for all supported OS/arch targets:
+#   xp-x64, xp-x86, 9x, nt4, vista-x64, vista-x86 (and optional universal installer).
+# Pass target names or --targets=... to prune which packages are built.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION="$(sed -n 's/^#define NVX_VERSION_STRING "\(.*\)"/\1/p' "$ROOT/build/nvx_version.h")"
-TARGETS="${NVX_PACKAGE_TARGETS:-all}"
-case "$TARGETS" in all|xp) ;; *) echo "NVX_PACKAGE_TARGETS must be all or xp" >&2; exit 1 ;; esac
 OUT="${NVX_RELEASE_DIR:-$ROOT/release_packages}"
 DATE="${NVX_PACKAGE_DATE:-$(date +%m/%d/%Y)}"
+SKIP_BUILD=0
+WANT_INSTALLER=0
+
+usage() {
+    cat <<'EOF'
+Usage: ./package.sh [options] [target ...]
+
+Targets (default: all, or NVX_PACKAGE_TARGETS=all|xp):
+  all                 Build all OS/arch release ZIPs
+  xp | 2k             Build both xp-x64 and xp-x86
+  xp-x64 | 2k-x64     Build Windows 2000/XP/2003 x64 (XDDM + WoW64) ZIP
+  xp-x86 | 2k-x86     Build Windows 2000/XP/2003 x86 (XDDM) ZIP
+  9x | win98          Build Windows 98 SE (experimental) ZIP
+  nt4                 Build Windows NT 4.0 x86 (experimental) ZIP
+  vista | wddm        Build both vista-x64 and vista-x86
+  vista-x64 | wddm-x64 Build Windows Vista+ x64 (WDDM experimental) ZIP
+  vista-x86 | wddm-x86 Build Windows Vista+ x86 (WDDM experimental) ZIP
+  installer           Also build NVX-Setup-Universal-v<VERSION>.exe
+
+Options:
+  -t, --targets LIST  Comma-separated list of targets
+  --with-installer    Also build the universal NSIS .exe installer
+  --skip-build        Package from already-built dist_*/ directories
+  -h, --help          Show this help
+EOF
+}
+
+RAW_TARGETS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --skip-build) SKIP_BUILD=1; shift ;;
+        --with-installer) WANT_INSTALLER=1; shift ;;
+        -t|--targets)
+            [[ $# -ge 2 ]] || { echo "Missing argument for $1" >&2; exit 1; }
+            IFS=',' read -r -a _parts <<< "$2"
+            RAW_TARGETS+=("${_parts[@]}")
+            shift 2
+            ;;
+        --targets=*)
+            IFS=',' read -r -a _parts <<< "${1#*=}"
+            RAW_TARGETS+=("${_parts[@]}")
+            shift
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            RAW_TARGETS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ ${#RAW_TARGETS[@]} -eq 0 ]]; then
+    ENV_TARGETS="${NVX_PACKAGE_TARGETS:-all}"
+    case "$ENV_TARGETS" in
+        all|xp) RAW_TARGETS=("$ENV_TARGETS") ;;
+        *)
+            IFS=',' read -r -a RAW_TARGETS <<< "$ENV_TARGETS"
+            ;;
+    esac
+fi
+
+WANT_XP_X64=0
+WANT_XP_X86=0
+WANT_9X=0
+WANT_NT4=0
+WANT_VISTA_X64=0
+WANT_VISTA_X86=0
+
+for t in "${RAW_TARGETS[@]}"; do
+    case "$t" in
+        all)
+            WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1
+            WANT_VISTA_X64=1; WANT_VISTA_X86=1
+            ;;
+        xp|2k|2k/xp|xddm)
+            WANT_XP_X64=1; WANT_XP_X86=1
+            ;;
+        xp-x64|2k-x64|xddm-x64)
+            WANT_XP_X64=1
+            ;;
+        xp-x86|2k-x86|xddm-x86)
+            WANT_XP_X86=1
+            ;;
+        9x|win98|win98se)
+            WANT_9X=1
+            ;;
+        nt4)
+            WANT_NT4=1
+            ;;
+        vista|wddm)
+            WANT_VISTA_X64=1; WANT_VISTA_X86=1
+            ;;
+        vista-x64|wddm-x64)
+            WANT_VISTA_X64=1
+            ;;
+        vista-x86|wddm-x86)
+            WANT_VISTA_X86=1
+            ;;
+        installer)
+            WANT_INSTALLER=1
+            ;;
+        *)
+            echo "Unknown target: $t" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+# If installer alone was requested, ensure all its underlying payloads are built.
+if [[ $WANT_INSTALLER -eq 1 && $WANT_XP_X64 -eq 0 && $WANT_XP_X86 -eq 0 && \
+      $WANT_9X -eq 0 && $WANT_NT4 -eq 0 && $WANT_VISTA_X64 -eq 0 && $WANT_VISTA_X86 -eq 0 ]]; then
+    WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1
+    WANT_VISTA_X64=1; WANT_VISTA_X86=1
+fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvx-package.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -19,9 +140,11 @@ for tool in make zip unzip python3; do
     command -v "$tool" >/dev/null || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 
-# Verify/extract the matching Turing payload from the pinned 535.113.01
-# package before staging any release ZIPs.
-"$ROOT/tools/extract_nvidia535_firmware.sh"
+if [[ $SKIP_BUILD -eq 0 ]] && \
+   [[ $WANT_XP_X64 -eq 1 || $WANT_XP_X86 -eq 1 || $WANT_9X -eq 1 || $WANT_NT4 -eq 1 ]]; then
+    # Verify/extract the matching Turing payload from the pinned 535.113.01 package.
+    "$ROOT/tools/extract_nvidia535_firmware.sh"
+fi
 
 need() {
     [[ -s "$1" ]] || { echo "Missing build output: $1" >&2; exit 1; }
@@ -59,86 +182,121 @@ make_zip() {
     echo "Created $zipfile"
 }
 
-echo '==> Building XP miniports and display DDIs'
-make -C "$ROOT/src_driver" clean
-make -C "$ROOT/src_driver" -j"${JOBS:-4}" full full32
-python3 "$ROOT/tools/generate_xp_inf_ids.py"
-make -C "$ROOT/src_disp" clean
-make -C "$ROOT/src_disp" -j"${JOBS:-4}" NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 all
+if [[ $SKIP_BUILD -eq 0 ]]; then
+    # 1. XDDM / NT4 shared miniport & display DDI
+    DRV_TARGETS=()
+    DISP_TARGETS=()
+    [[ $WANT_XP_X64 -eq 1 ]] && DRV_TARGETS+=(full) && DISP_TARGETS+=(nvxdisp.dll)
+    [[ $WANT_XP_X86 -eq 1 || $WANT_NT4 -eq 1 ]] && DRV_TARGETS+=(full32) && DISP_TARGETS+=(nvxdisp32.dll)
 
-echo '==> Building XP Mesa ICDs (x64 and x86)'
-NVX_MESA_ARCH=x64 "$ROOT/build/build_mesa_xp64.sh"
-NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+    if [[ ${#DRV_TARGETS[@]} -gt 0 ]]; then
+        echo "==> Building miniport (${DRV_TARGETS[*]}) and display DDI (${DISP_TARGETS[*]})"
+        make -C "$ROOT/src_driver" clean
+        make -C "$ROOT/src_driver" -j"${JOBS:-4}" "${DRV_TARGETS[@]}"
+        python3 "$ROOT/tools/generate_xp_inf_ids.py"
+        make -C "$ROOT/src_disp" clean
+        make -C "$ROOT/src_disp" -j"${JOBS:-4}" NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 "${DISP_TARGETS[@]}"
+    fi
 
-echo '==> Building XP WineD3D runtimes and Gallium Nine'
-NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
-"$ROOT/build/build_wine9x_xp.sh"
-"$ROOT/build/build_d3d9_nine.sh"
+    # 2. XP Mesa ICDs & WineD3D / Nine
+    if [[ $WANT_XP_X64 -eq 1 ]]; then
+        echo '==> Building XP Mesa ICDs (x64 and x86)'
+        NVX_MESA_ARCH=x64 "$ROOT/build/build_mesa_xp64.sh"
+        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+        echo '==> Building XP WineD3D runtimes and Gallium Nine'
+        NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
+        "$ROOT/build/build_wine9x_xp.sh"
+        "$ROOT/build/build_d3d9_nine.sh"
+    elif [[ $WANT_XP_X86 -eq 1 ]]; then
+        echo '==> Building XP Mesa ICD (x86)'
+        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+        echo '==> Building XP x86 Wine9x and Gallium Nine'
+        "$ROOT/build/build_wine9x_xp.sh"
+        "$ROOT/build/build_d3d9_nine.sh"
+    elif [[ $WANT_9X -eq 1 ]]; then
+        echo '==> Building 32-bit Mesa ICD for Win98 SE'
+        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+    fi
 
-if [[ "$TARGETS" == all ]]; then
-echo '==> Building Win98 SE driver and Nine runtime'
-(
-    set -a
-    # shellcheck disable=SC1091
-    source "$ROOT/src_win98/owenv.sh"
-    set +a
-    "$ROOT/src_win98/build.sh"
-)
-"$ROOT/build/build_win98_nine.sh"
+    # 3. NT4 shim & staging
+    if [[ $WANT_NT4 -eq 1 ]]; then
+        echo '==> Building Windows NT 4.0 driver staging'
+        cp "$ROOT/src_disp/nvxdisp32.dll" "$ROOT/dist32/nvxdisp.dll"
+        make -C "$ROOT/src_nt4" clean
+        make -C "$ROOT/src_nt4" dist
+    fi
+
+    # 4. Win98 SE OpenRM driver and 3D stack (Mesa ICD, Nine, legacy DDraw/D3D)
+    if [[ $WANT_9X -eq 1 ]]; then
+        echo '==> Building Win98 SE OpenRM driver and 3D stack'
+        WIN98_ICD="$ROOT/dist_full/nvxogl32.dll"
+        [[ -s "$WIN98_ICD" ]] || WIN98_ICD="$ROOT/dist32/nvxogl32.dll"
+        (
+            set -a
+            # shellcheck disable=SC1091
+            source "$ROOT/src_win98/owenv.sh"
+            export NVX_WIN98_MESA_ICD="$WIN98_ICD"
+            set +a
+            "$ROOT/src_win98/build.sh"
+        )
+        "$ROOT/build/build_win98_nine.sh"
+        "$ROOT/build/build_win98_legacy_ddraw.sh"
+    fi
+
+    # 5. Vista+ WDDM (x64 and x86)
+    if [[ $WANT_VISTA_X64 -eq 1 || $WANT_VISTA_X86 -eq 1 ]]; then
+        echo '==> Building Windows Vista+ WDDM drivers (x64 and x86)'
+        make -C "$ROOT/src_wddm" clean
+        make -C "$ROOT/src_wddm" -j"${JOBS:-4}" dist dist32
+    fi
 fi
 
-# Refresh the legacy staging directories from this build so the allowlisted
-# packages below cannot accidentally include stale files or the VNC bundle.
-cp "$ROOT/src_driver/nvxmp.sys" "$ROOT/dist_full/nvxmp.sys"
-cp "$ROOT/src_driver/nvxmp32.sys" "$ROOT/dist32/nvxmp.sys"
-cp "$ROOT/src_disp/nvxdisp.dll" "$ROOT/dist_full/nvxdisp.dll"
-cp "$ROOT/src_disp/nvxdisp32.dll" "$ROOT/dist32/nvxdisp.dll"
-cp "$ROOT/dist_full/nvxogl32.dll" "$ROOT/dist32/nvxogl32.dll"
-for arch in x64 x86; do
-    stage="$ROOT/vm/wined3d_xp/$arch"
-    target="$ROOT/dist_full"
-    [[ "$arch" == x64 ]] || target="$ROOT/dist_full/x86"
-    mkdir -p "$target"
-    dlls=(d3d9 d3d8 ddraw wined3d)
-    if [[ "$arch" == x64 ]]; then
-        dlls+=(libwine)
-    else
-        dlls+=(wined8 wined9 winedd)
-    fi
-    for dll in "${dlls[@]}"; do
-        cp "$stage/$dll.dll" "$target/$dll.dll"
-        if [[ "$arch" == x86 ]]; then
-            cp "$stage/$dll.dll" "$ROOT/dist32/$dll.dll"
-        fi
+# Refresh staging directories from this build so allowlisted packages stay in sync.
+if [[ $WANT_XP_X64 -eq 1 ]]; then
+    cp "$ROOT/src_driver/nvxmp.sys" "$ROOT/dist_full/nvxmp.sys"
+    cp "$ROOT/src_disp/nvxdisp.dll" "$ROOT/dist_full/nvxdisp.dll"
+    stage="$ROOT/vm/wined3d_xp/x64"
+    for dll in d3d9 d3d8 ddraw wined3d libwine; do
+        cp "$stage/$dll.dll" "$ROOT/dist_full/$dll.dll"
     done
-done
-# The Wine9x x86 XP switcher selects Mesa Nine per application; keep the
-# underlying Nine frontend beside it and retain standalone WineD3D for x64.
-cp "$ROOT/dist_full/x86/mesa99.dll" "$ROOT/dist32/mesa99.dll"
-cp "$ROOT/dist_full/gsp_ga10x.bin" "$ROOT/dist32/gsp_ga10x.bin"
-cp "$ROOT/dist_full/gsp_tu10x.bin" "$ROOT/dist32/gsp_tu10x.bin"
+fi
+if [[ $WANT_XP_X64 -eq 1 || $WANT_XP_X86 -eq 1 ]]; then
+    stage="$ROOT/vm/wined3d_xp/x86"
+    mkdir -p "$ROOT/dist_full/x86"
+    for dll in d3d9 d3d8 ddraw wined3d wined8 wined9 winedd; do
+        cp "$stage/$dll.dll" "$ROOT/dist_full/x86/$dll.dll"
+        cp "$stage/$dll.dll" "$ROOT/dist32/$dll.dll"
+    done
+    cp "$ROOT/dist_full/x86/mesa99.dll" "$ROOT/dist32/mesa99.dll"
+fi
+if [[ $WANT_XP_X86 -eq 1 ]]; then
+    cp "$ROOT/src_driver/nvxmp32.sys" "$ROOT/dist32/nvxmp.sys"
+    cp "$ROOT/src_disp/nvxdisp32.dll" "$ROOT/dist32/nvxdisp.dll"
+    cp "$ROOT/dist_full/nvxogl32.dll" "$ROOT/dist32/nvxogl32.dll"
+    cp "$ROOT/dist_full/gsp_ga10x.bin" "$ROOT/dist32/gsp_ga10x.bin"
+    cp "$ROOT/dist_full/gsp_tu10x.bin" "$ROOT/dist32/gsp_tu10x.bin"
+fi
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-X64="$WORK/xp-x64"
-mkdir -p "$X64"
-for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
-    copy "$ROOT/dist_full/$f" "$X64/$f"
-done
-mkdir -p "$X64/x86"
-for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
-    copy "$ROOT/dist_full/x86/$f" "$X64/x86/$f"
-done
-copy "$ROOT/dist_full/x86/mesa99.dll" "$X64/x86/mesa99.dll"
-for f in ucrtbase.dll test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe run_gallium_nine_test.bat; do
-    optional "$ROOT/dist_full/$f" "$X64/$f"
-done
-for f in ucrtbase.dll test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe; do
-    optional "$ROOT/dist_full/$f" "$X64/x86/$f"
-done
-set_inf_version "$X64/nvx.inf"
-cat > "$X64/README.txt" <<EOF
+if [[ $WANT_XP_X64 -eq 1 ]]; then
+    X64="$WORK/xp-x64"
+    mkdir -p "$X64/x86"
+    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
+        copy "$ROOT/dist_full/$f" "$X64/$f"
+    done
+    for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+        copy "$ROOT/dist_full/x86/$f" "$X64/x86/$f"
+    done
+    for f in ucrtbase.dll test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe run_gallium_nine_test.bat; do
+        optional "$ROOT/dist_full/$f" "$X64/$f"
+    done
+    for f in ucrtbase.dll test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe; do
+        optional "$ROOT/dist_full/$f" "$X64/x86/$f"
+    done
+    set_inf_version "$X64/nvx.inf"
+    cat > "$X64/README.txt" <<EOF
 NVX Windows XP x64 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
 
 Visible OpenRM display and 3DMark05 rendering have been confirmed on an RTX
@@ -149,18 +307,20 @@ and Have Disk with C:\\nvx_driver\\nvx.inf if prompted. Reboot after install.
 The x86 subfolder contains the WoW64 Direct3D runtime. This package contains
 no VNC server or VNC setup files. 32-bit D3D9 defaults globally to Gallium Nine.
 EOF
-make_zip 'NVX-WindowsXP-x64' "$X64"
+    make_zip 'NVX-WindowsXP-x64' "$X64"
+fi
 
-X86="$WORK/xp-x86"
-mkdir -p "$X86"
-for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
-    copy "$ROOT/dist32/$f" "$X86/$f"
-done
-for f in test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe ucrtbase.dll; do
-    optional "$ROOT/dist32/$f" "$X86/$f"
-done
-set_inf_version "$X86/nvx.inf"
-cat > "$X86/README.txt" <<EOF
+if [[ $WANT_XP_X86 -eq 1 ]]; then
+    X86="$WORK/xp-x86"
+    mkdir -p "$X86"
+    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+        copy "$ROOT/dist32/$f" "$X86/$f"
+    done
+    for f in test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe ucrtbase.dll; do
+        optional "$ROOT/dist32/$f" "$X86/$f"
+    done
+    set_inf_version "$X86/nvx.inf"
+    cat > "$X86/README.txt" <<EOF
 NVX native Windows XP x86 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
 
 Runtime coverage across GPU families remains unvalidated. The confirmed XP
@@ -171,29 +331,97 @@ as Administrator. If needed, use Device Manager > Have Disk and select
 C:\\nvx_driver_x86\\nvx.inf, then reboot. D3D9 defaults globally to Gallium Nine.
 This package contains no VNC setup.
 EOF
-make_zip 'NVX-WindowsXP-x86' "$X86"
+    make_zip 'NVX-WindowsXP-x86' "$X86"
+fi
 
-if [[ "$TARGETS" == all ]]; then
-W98="$WORK/win98se"
-mkdir -p "$W98"
-for f in nvx.inf nvx.drv nvx.vxd GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt; do
-    copy "$ROOT/dist_win98/$f" "$W98/$f"
-done
-for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
-    optional "$ROOT/dist_win98/nine/$f" "$W98/nine/$f"
-done
-set_inf_version "$W98/nvx.inf"
-cat > "$W98/README.txt" <<EOF
+if [[ $WANT_9X -eq 1 ]]; then
+    W98="$WORK/win98se"
+    mkdir -p "$W98"
+    for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt; do
+        copy "$ROOT/dist_win98/$f" "$W98/$f"
+    done
+    optional "$ROOT/dist_win98/nvxogl32.dll" "$W98/nvxogl32.dll"
+    for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
+        optional "$ROOT/dist_win98/nine/$f" "$W98/nine/$f"
+    done
+    for f in ddraw.dll winedd.dll wined3d.dll legacy_ddraw.exe nine_d3d9.exe README.txt; do
+        optional "$ROOT/dist_win98/legacy/$f" "$W98/legacy/$f"
+    done
+    set_inf_version "$W98/nvx.inf"
+    cat > "$W98/README.txt" <<EOF
 NVX Windows 98 SE experimental package v$VERSION
 
-Experimental single-monitor driver with Turing/Ampere/Ada device matches. Runtime
-testing has been performed on an RTX 3070; other listed devices are unvalidated. Extract
+Experimental single-monitor driver with Turing/Ampere/Ada device matches. Extract
 to a DOS-accessible folder, boot to Command Prompt Only, run INSTALL.BAT,
-then start Windows and select NVX.INF in Device Manager. The 3D path is WIP,
-slow, and not validated with a complete 3DMark run. NINE\ contains optional
+then start Windows and select NVX.INF in Device Manager. NINE\\ contains optional
 experimental D3D9 files. No VNC files.
 EOF
-make_zip 'NVX-Windows98SE-experimental' "$W98"
-
+    make_zip 'NVX-Windows98SE-experimental' "$W98"
 fi
-echo 'Requested release ZIPs passed archive integrity and VNC-content checks.'
+
+if [[ $WANT_NT4 -eq 1 ]]; then
+    NT4="$WORK/nt4-x86"
+    mkdir -p "$NT4"
+    for f in nvx_nt4.inf nvxmp.sys nvxdisp.dll; do
+        copy "$ROOT/dist_nt4/$f" "$NT4/$f"
+    done
+    for f in gsp_ga10x.bin gsp_tu10x.bin; do
+        if [[ -s "$ROOT/dist32/$f" ]]; then
+            copy "$ROOT/dist32/$f" "$NT4/$f"
+        else
+            copy "$ROOT/dist_full/$f" "$NT4/$f"
+        fi
+    done
+    set_inf_version "$NT4/nvx_nt4.inf"
+    cat > "$NT4/README.txt" <<EOF
+NVX Windows NT 4.0 x86 experimental package v$VERSION
+
+Experimental NT 4.0 miniport and display driver package. Install via
+Display Properties -> Settings -> Display Type -> Change -> Have Disk
+and point to nvx_nt4.inf, then reboot. No VNC files.
+EOF
+    make_zip 'NVX-WindowsNT4-x86-experimental' "$NT4"
+fi
+
+if [[ $WANT_VISTA_X64 -eq 1 ]]; then
+    V64="$WORK/vista-x64"
+    mkdir -p "$V64"
+    for f in nvx_wddm.inf nvx_wddm64.sys nvx_umd64.dll nvx_umd32.dll; do
+        copy "$ROOT/dist_wddm/$f" "$V64/$f"
+    done
+    optional "$ROOT/src_wddm/nvx_test.cer" "$V64/nvx_test.cer"
+    set_inf_version "$V64/nvx_wddm.inf"
+    cat > "$V64/README.txt" <<EOF
+NVX Windows Vista+ x64 (WDDM experimental) package v$VERSION
+
+Experimental WDDM 1.0 driver (64-bit KMD/UMD + WoW64 UMD). Requires Test Signing
+enabled on Vista and newer (bcdedit /set testsigning on) and optional
+nvx_test.cer imported into Trusted Root / Trusted Publishers. No VNC files.
+EOF
+    make_zip 'NVX-WindowsVista-x64-experimental' "$V64"
+fi
+
+if [[ $WANT_VISTA_X86 -eq 1 ]]; then
+    V86="$WORK/vista-x86"
+    mkdir -p "$V86"
+    for f in nvx_wddm.inf nvx_wddm32.sys nvx_umd32.dll; do
+        copy "$ROOT/dist_wddm32/$f" "$V86/$f"
+    done
+    optional "$ROOT/dist_wddm32/nvx_test.cer" "$V86/nvx_test.cer"
+    set_inf_version "$V86/nvx_wddm.inf"
+    cat > "$V86/README.txt" <<EOF
+NVX Windows Vista+ x86 (WDDM experimental) package v$VERSION
+
+Experimental 32-bit WDDM 1.0 driver. Requires Test Signing enabled on Vista
+and newer (bcdedit /set testsigning on) and optional nvx_test.cer imported
+into Trusted Root / Trusted Publishers. No VNC files.
+EOF
+    make_zip 'NVX-WindowsVista-x86-experimental' "$V86"
+fi
+
+if [[ $WANT_INSTALLER -eq 1 ]]; then
+    echo '==> Building universal Windows .exe installer'
+    NVX_INSTALLER_OUT="$OUT" "$ROOT/install/build_installer.sh"
+fi
+
+echo 'Requested release packages passed archive integrity and VNC-content checks.'

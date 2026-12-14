@@ -3,7 +3,6 @@
 #include "nvx_gsp.h"
 #include "include/nvx_openrm_rmapi_abi.h"
 
-#if defined(NVX_OPENRM_FULL_RM)
 #include <nvos.h>
 #include <nvsecurityinfo.h>
 #include <kernel/rmapi/exports.h>
@@ -306,16 +305,3 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
     return NO_ERROR;
 }
 
-#else
-
-ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
-                                void *output, ULONG outputBytes)
-{
-    (void)input;
-    (void)inputBytes;
-    (void)output;
-    (void)outputBytes;
-    return ERROR_NOT_SUPPORTED;
-}
-
-#endif

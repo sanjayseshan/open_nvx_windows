@@ -16,7 +16,7 @@ LIBGCC="${LIBGCC:-$($CC -print-libgcc-file-name)}"
 
 OPEN_GPU_DIR="$ROOT_DIR/submodules/open-gpu-kernel-modules"
 WIN98_SINGLE_MONITOR="${WIN98_SINGLE_MONITOR:-1}"
-WIN98_OPENRM="${WIN98_OPENRM:-0}"
+WIN98_OPENRM=1
 # Preserve the legacy VxD's historical GSP default when callers do not
 # explicitly select the OpenRM profile.
 NVX_ENABLE_EXPERIMENTAL_GSP="${NVX_ENABLE_EXPERIMENTAL_GSP:-1}"
@@ -180,8 +180,6 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     # the VxD's --gc-sections discard those unused entry points and avoids
     # duplicate definitions already provided by the shared driver adapters.
     OPENRM_OBJECTS=("$OPENRM_OBJ_DIR/x86-openrm-manifest.a")
-else
-    CFLAGS="$CFLAGS -DNVX_ENABLE_EXPERIMENTAL_GSP=$NVX_ENABLE_EXPERIMENTAL_GSP -DNVX_ENABLE_GR_CHANNEL_PROBE=$NVX_ENABLE_GR_CHANNEL_PROBE -DNVX_ENABLE_GR_PROMOTE_PROBE=$NVX_ENABLE_GR_PROMOTE_PROBE -DNVX_ENABLE_GR_SUBMISSION_PROBE=$NVX_ENABLE_GR_SUBMISSION_PROBE -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=$NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE"
 fi
 
 echo "==> 1. Assembling VxD entry and VMM wrappers..."
@@ -210,17 +208,8 @@ $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_mmu.c" -o "$OBJ_DIR/nvx_mmu.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_vbios.c" -o "$OBJ_DIR/nvx_vbios.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_gr_context.c" -o "$OBJ_DIR/nvx_gr_context.o"
 $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_mdl_win98.c" -o "$OBJ_DIR/nvx_mdl_win98.o"
-if [ "$WIN98_OPENRM" != "1" ]; then
-    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_nvkms_win98.c" -o "$OBJ_DIR/nvx_nvkms_win98.o"
-fi
-if [ "$WIN98_OPENRM" != "1" ]; then
-    $CC $CFLAGS -c "$SCRIPT_DIR/shim/nvx_openrm_disabled_win98.c" -o "$OBJ_DIR/nvx_openrm_disabled_win98.o"
-fi
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_shim.c" -o "$OBJ_DIR/nvx_openrm_shim.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_policy.c" -o "$OBJ_DIR/nvx_openrm_policy.o"
-if [ "$WIN98_OPENRM" != "1" ]; then
-    $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_policy_generated.c" -o "$OBJ_DIR/nvx_openrm_policy_generated.o"
-fi
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_containers.c" -o "$OBJ_DIR/nvx_openrm_containers.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_port.c" -o "$OBJ_DIR/nvx_openrm_port.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_openrm_rmapi.c" -o "$OBJ_DIR/nvx_openrm_rmapi.o"
@@ -448,7 +437,6 @@ SECTIONS
         . = ALIGN(64);
         *nvx_openrm_shim.o(.text*)
         *nvx_openrm_policy.o(.text*)
-        *nvx_openrm_policy_generated.o(.text*)
         *nvx_openrm_containers.o(.text*)
         *nvx_openrm_port.o(.text*)
         *nvx_openrm_rmapi.o(.text*)
@@ -456,8 +444,6 @@ SECTIONS
         *nvx_gsp.o(.text*)
         *nvx_gr_context.o(.text*)
         *nvx_mdl_win98.o(.text*)
-        *nvx_nvkms_win98.o(.text*)
-        *nvx_openrm_disabled_win98.o(.text*)
         . = ALIGN(64);
         *nvx_fw.o(.text*)
         . = ALIGN(64);
@@ -501,7 +487,6 @@ SECTIONS
         . = ALIGN(64);
         *nvx_openrm_shim.o(.text*)
         *nvx_openrm_policy.o(.text*)
-        *nvx_openrm_policy_generated.o(.text*)
         *nvx_openrm_containers.o(.text*)
         *nvx_openrm_port.o(.text*)
         *nvx_openrm_rmapi.o(.text*)
@@ -563,17 +548,6 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         "${NVKMS_SHADER_OBJECTS[@]}" \
         "$LIBGCC" \
         -o "$ROOT_DIR/dist_win98/nvxrm.dll"
-else
-    OBJECTS+=("$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \
-        "$OBJ_DIR/nvx_gr_context.o" "$OBJ_DIR/nvx_nvkms_win98.o" \
-        "$OBJ_DIR/nvx_fw.o" "$OBJ_DIR/nvx_rpc.o" "$OBJ_DIR/nvx_seq.o" \
-        "$OBJ_DIR/nvx_mmu.o" "$OBJ_DIR/nvx_vbios.o" \
-        "$OBJ_DIR/nvx_openrm_shim.o" "$OBJ_DIR/nvx_openrm_policy.o" \
-        "$OBJ_DIR/nvx_openrm_containers.o" "$OBJ_DIR/nvx_openrm_port.o" \
-        "$OBJ_DIR/nvx_openrm_rmapi.o" \
-        "$OBJ_DIR/eheap_old.o" "$OBJ_DIR/btree.o" "$OBJ_DIR/msgq.o" \
-        "$OBJ_DIR/nvx_openrm_policy_generated.o" \
-        "$OBJ_DIR/nvx_openrm_disabled_win98.o")
 fi
 
 echo "==> 5. Linking base 0 and base 0x10000 images..."

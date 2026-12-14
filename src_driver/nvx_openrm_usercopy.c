@@ -1,5 +1,4 @@
 /* Fault-contained XP user-buffer copies for OpenRM's NvPort memory API. */
-#if defined(NVX_OPENRM_FULL_RM)
 #include "miniport.h"
 #include <excpt.h>
 #include <nvport/nvport.h>
@@ -166,4 +165,3 @@ NV_STATUS portMemExCopyToUser(const void *kernel, NvP64 user, NvLength bytes)
 {
     return nvx_copy_to_user(kernel, NvP64_VALUE(user), bytes);
 }
-#endif

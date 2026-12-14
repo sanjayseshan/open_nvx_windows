@@ -477,7 +477,6 @@ BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
 BOOLEAN Nvx3dCopyUserBufferGpuRange(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG64 gpuVa, PVOID destination, ULONG bytes,
     ULONG64 *bufferId, ULONG64 *bufferGpuVa, ULONG *bufferBytes);
-#if defined(NVX_OPENRM_FULL_RM)
 BOOLEAN Nvx3dOpenRmGetSessionHandles(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG *client, ULONG *device, ULONG *subdevice,
     ULONG *vaSpace);
@@ -501,7 +500,6 @@ BOOLEAN Nvx3dOpenRmMapKernelMemory(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG memoryHandle, ULONG length, PVOID *mapping);
 BOOLEAN Nvx3dOpenRmUnmapKernelMemory(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG memoryHandle, PVOID mapping);
-#endif
 typedef struct _NVX_3D_PENDING_BATCH {
     ULONG State; /* 0 free, 1 reserved, 2 queued, 3 being retired */
     ULONG BufferCount;
@@ -774,7 +772,6 @@ typedef struct _NVX_DEVICE_EXTENSION {
     UCHAR RpcRxRecord[270336];
 } NVX_DEVICE_EXTENSION, *PNVX_DEVICE_EXTENSION;
 
-#if defined(NVX_OPENRM_FULL_RM)
 NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner);
 NV_STATUS nvx_openrm_detach_gpu(PNVX_DEVICE_EXTENSION owner);
 void *nvx_openrm_get_rmapi(PNVX_DEVICE_EXTENSION owner);
@@ -845,12 +842,6 @@ BOOLEAN nvx_openrm_create_evo_channels(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_openrm_release_evo_channels(PNVX_DEVICE_EXTENSION owner);
 BOOLEAN nvx_openrm_submit_evo(PNVX_DEVICE_EXTENSION owner, NvU32 channelIndex,
     const NvU32 *packet, NvU32 dwordCount);
-#endif
-#if defined(NVX_OPENRM_HOSTED) && !defined(NVX_OPENRM_FULL_RM)
-/* The hosted GSP harness stubs RM diagnostics used only on fence timeout. */
-BOOLEAN nvx_openrm_core_control(PNVX_DEVICE_EXTENSION owner, ULONG object,
-    ULONG command, PVOID parameters, ULONG parametersSize);
-#endif
 
 /* GSP Firmware Blobs */
 #ifdef __VXDKERNEL__
@@ -868,7 +859,6 @@ VOID LogStr(const char *s);
 VOID LogHex(unsigned long long val);
 
 /* GSP Engine entrypoints */
-BOOLEAN NvxGspInitSubsystem(PVOID HwDeviceExtension);
 BOOLEAN NvxGspInitDisplayChannels(PVOID HwDeviceExtension);
 BOOLEAN NvxGspReleaseDisplayChannels(PVOID HwDeviceExtension);
 BOOLEAN NvxGspVerifyDisplays(PNVX_DEVICE_EXTENSION dev);
@@ -989,7 +979,6 @@ BOOLEAN NvxGspOpenClientChannel(PVOID, NVX_3D_CHANNEL_LEASE *, PVOID,
                                PHYSICAL_ADDRESS, ULONG64, ULONG64, ULONG);
 BOOLEAN NvxGspCloseClientChannel(PVOID, ULONG64);
 BOOLEAN NvxGspGetClientChannel(PVOID, NVX_3D_CHANNEL_LEASE *);
-VOID NvxGspShutdown(PVOID HwDeviceExtension);
 BOOLEAN NvxGspUnregisterFaultShadow(PNVX_DEVICE_EXTENSION dev);
 int NvxGspSequencerCore(void *context,unsigned int opcode);
 

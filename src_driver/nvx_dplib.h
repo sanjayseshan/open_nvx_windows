@@ -9,7 +9,6 @@ extern "C" {
 }
 #endif
 
-#if defined(NVX_OPENRM_FULL_RM)
 extern "C" {
 BOOLEAN nvx_dplib_initialize(PNVX_DEVICE_EXTENSION owner);
 VOID nvx_dplib_shutdown(PNVX_DEVICE_EXTENSION owner);
@@ -21,6 +20,5 @@ BOOLEAN nvx_dplib_attach_begin(PNVX_DEVICE_EXTENSION owner, ULONG displayId,
 VOID nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner, ULONG displayId,
                           BOOLEAN cancelled);
 }
-#endif
 
 #endif

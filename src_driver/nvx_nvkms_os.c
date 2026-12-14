@@ -588,7 +588,6 @@ NvBool nvkms_fd_is_nvidia_chardev(int fd) { (void)fd; return NV_FALSE; }
 
 NvU32 nvkms_enumerate_gpus(nv_gpu_info_t *info)
 {
-#if defined(NVX_OPENRM_FULL_RM)
     PNVX_DEVICE_EXTENSION owner =
         (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
     NvU32 id;
@@ -607,23 +606,14 @@ NvU32 nvkms_enumerate_gpus(nv_gpu_info_t *info)
     info->pci_info.function = (NvU8)((owner->PciSlot >> 5) & 7U);
     info->os_device_ptr = owner;
     return 1;
-#else
-    (void)info;
-    return 0;
-#endif
 }
 
 NvBool nvkms_open_gpu(NvU32 gpuId)
 {
-#if defined(NVX_OPENRM_FULL_RM)
     PNVX_DEVICE_EXTENSION owner =
         (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
     return owner && !owner->IsSecondaryDisplay &&
            nvx_openrm_get_gpu_id(owner) == gpuId;
-#else
-    (void)gpuId;
-    return NV_FALSE;
-#endif
 }
 
 void nvkms_close_gpu(NvU32 gpuId) { (void)gpuId; }
@@ -686,7 +676,6 @@ void nvkms_unregister_backlight(struct nvkms_backlight_device *device)
  * This mirrors the Linux modeset module's internal client: open once per
  * adapter, allocate the RM-backed display device, then issue ioctl requests
  * against kernel addresses (so copyin/copyout are not involved). */
-#if defined(NVX_OPENRM_FULL_RM)
 static LONG g_NvxNvkmsModuleLoaded;
 static LONG g_NvxNvkmsAdapterCount;
 
@@ -1393,4 +1382,3 @@ void nvx_nvkms_detach(PNVX_DEVICE_EXTENSION owner)
         nvx_nvkms_unload_if_unused();
     nvx_nvkms_lock_leave();
 }
-#endif

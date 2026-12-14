@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Assemble GitHub release artifacts in release_packages/github/:
+#   1. Debug-free universal Windows installer: NVX-Setup-Universal-v<VERSION>.exe
+#   2. Debug ZIPs for each OS/arch: NVX-*-debug-v<VERSION>.zip
+#   3. 3D test suites ZIP for each OS/arch: NVX-3D-Test-Suites-v<VERSION>.zip
+#   4. SHA256SUMS.txt
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="$(sed -n 's/^#define NVX_VERSION_STRING "\(.*\)"/\1/p' "$ROOT/build/nvx_version.h")"
+OUT="${NVX_GITHUB_RELEASE_DIR:-$ROOT/release_packages/github}"
+SKIP_BUILD=0
+DO_INSTALLER=1
+DO_DEBUG_ZIPS=1
+DO_TESTS_ZIP=1
+
+usage() {
+    cat <<'EOF'
+Usage: ./releases.sh [options]
+
+Options:
+  --only-installer    Build only the debug-free universal .exe installer
+  --only-debug-zips   Build only the per-OS/arch debug ZIPs
+  --only-tests        Build only the 3D test suites ZIP
+  --skip-build        Reuse existing dist_*/ and vm/test_outputs/ binaries
+  -o, --out DIR       Output directory (default: release_packages/github)
+  -h, --help          Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --skip-build) SKIP_BUILD=1; shift ;;
+        --only-installer) DO_INSTALLER=1; DO_DEBUG_ZIPS=0; DO_TESTS_ZIP=0; shift ;;
+        --only-debug-zips) DO_INSTALLER=0; DO_DEBUG_ZIPS=1; DO_TESTS_ZIP=0; shift ;;
+        --only-tests) DO_INSTALLER=0; DO_DEBUG_ZIPS=0; DO_TESTS_ZIP=1; shift ;;
+        -o|--out)
+            [[ $# -ge 2 ]] || { echo "Missing argument for $1" >&2; exit 1; }
+            OUT="$2"; shift 2 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+    esac
+done
+
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvx-releases.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+optional() {
+    if [[ -s "$1" ]]; then mkdir -p "$(dirname "$2")"; cp "$1" "$2"; fi
+}
+
+build_3d_tests_zip() {
+    local stage="$WORK/3d-tests"
+    local zipfile="$OUT/NVX-3D-Test-Suites-v$VERSION.zip"
+    mkdir -p "$stage/xp-x64" "$stage/xp-x86" "$stage/win98" "$stage/nt4-x86" "$stage/vista-x64" "$stage/vista-x86"
+
+    if [[ $SKIP_BUILD -eq 0 && -x "$ROOT/build/build_win98_graphics_tests.sh" ]]; then
+        "$ROOT/build/build_win98_graphics_tests.sh" || true
+    fi
+
+    # x64 targets (XP x64, Vista+ x64)
+    for d in xp-x64 vista-x64; do
+        optional "$ROOT/vm/test_outputs/test_gpu_accel.exe" "$stage/$d/test_gpu_accel.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/wglgears.exe" "$stage/$d/wglgears.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x64.exe" "$stage/$d/glxgears.x64.exe"
+        optional "$ROOT/vm/test_outputs/test_d3d9_create_device.exe" "$stage/$d/test_d3d9_create_device.exe"
+        optional "$ROOT/vm/test_outputs/test_3dmark_launch_diag.exe" "$stage/$d/test_3dmark_launch_diag.exe"
+        optional "$ROOT/vm/test_outputs/ucrtbase.dll" "$stage/$d/ucrtbase.dll"
+        # WoW64 32-bit tests
+        optional "$ROOT/vm/test_outputs/test_gpu_accel32.exe" "$stage/$d/x86/test_gpu_accel32.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/wglgears32.exe" "$stage/$d/x86/wglgears32.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x86.exe" "$stage/$d/x86/glxgears.x86.exe"
+        optional "$ROOT/vm/test_outputs/test_d3d9_min32.exe" "$stage/$d/x86/test_d3d9_min32.exe"
+        optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/x86/ucrtbase.dll"
+    done
+
+    # x86 NT/2K/XP/NT4/Vista32 targets
+    for d in xp-x86 nt4-x86 vista-x86; do
+        optional "$ROOT/vm/test_outputs/test_gpu_accel32.exe" "$stage/$d/test_gpu_accel32.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/wglgears32.exe" "$stage/$d/wglgears32.exe"
+        optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x86.exe" "$stage/$d/glxgears.x86.exe"
+        optional "$ROOT/vm/test_outputs/test_d3d9_min32.exe" "$stage/$d/test_d3d9_min32.exe"
+        optional "$ROOT/vm/test_outputs/test_3dmark_launch_diag32.exe" "$stage/$d/test_3dmark_launch_diag32.exe"
+        optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/ucrtbase.dll"
+    done
+
+    # Win98 SE 3D tests
+    for f in wglgears.exe nine_d3d9.exe legacy_ddraw.exe antigravity.exe runner.exe; do
+        optional "$ROOT/vm/test_outputs/win98/$f" "$stage/win98/$f"
+    done
+
+    cat > "$stage/README.txt" <<EOF
+NVX 3D Test Suites v$VERSION
+
+Subfolders by target OS / architecture:
+  xp-x64/    - Windows XP/2003 x64 (+ x86/ for WoW64 32-bit tests)
+  xp-x86/    - Windows 2000/XP x86
+  win98/     - Windows 98 SE (OpenGL wglgears, Gallium Nine D3D9, DDraw/D3D3)
+  nt4-x86/   - Windows NT 4.0 x86
+  vista-x64/ - Windows Vista+ x64 (+ x86/ for WoW64 32-bit tests)
+  vista-x86/ - Windows Vista+ x86
+EOF
+
+    rm -f "$zipfile"
+    (cd "$stage" && zip -X -qr "$zipfile" .)
+    unzip -tqq "$zipfile"
+    if unzip -Z1 "$zipfile" | grep -Eiq '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc'; then
+        echo "VNC content found in $zipfile" >&2
+        exit 1
+    fi
+    echo "Created $zipfile"
+}
+
+if [[ $DO_INSTALLER -eq 1 ]]; then
+    echo "==> Building debug-free universal installer"
+    if [[ $SKIP_BUILD -eq 0 ]]; then
+        NVX_TRACE_HOTPATH=0 \
+        NVX_TRACE_ALLOCATIONS=0 \
+        NVX_TRACE_FUNCTIONS=0 \
+        EXPERIMENTAL_GSP=0 \
+        UNSAFE_GSP_PROBE=0 \
+        NVX_ENABLE_GR_CHANNEL_PROBE=0 \
+        NVX_ENABLE_GR_PROMOTE_PROBE=0 \
+        NVX_ENABLE_GR_SUBMISSION_PROBE=0 \
+        NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=0 \
+        NVX_WIN98_DIAG_SERIAL_RM_DEBUG=0 \
+        NVX_RELEASE_DIR="$WORK/rel-nodebug" \
+        "$ROOT/package.sh" all
+    fi
+    NVX_STRIP_DEBUG=1 NVX_INSTALLER_OUT="$OUT" "$ROOT/install/build_installer.sh"
+fi
+
+if [[ $DO_TESTS_ZIP -eq 1 ]]; then
+    echo "==> Building 3D test suites ZIP"
+    build_3d_tests_zip
+fi
+
+if [[ $DO_DEBUG_ZIPS -eq 1 ]]; then
+    echo "==> Building debug ZIPs for each OS/arch"
+    DBG_STAGE="$WORK/dbg-zips"
+    mkdir -p "$DBG_STAGE"
+    if [[ $SKIP_BUILD -eq 1 ]]; then
+        NVX_RELEASE_DIR="$DBG_STAGE" "$ROOT/package.sh" --skip-build all
+    else
+        NVX_TRACE_HOTPATH=1 \
+        NVX_TRACE_ALLOCATIONS=1 \
+        NVX_WIN98_DIAG_SERIAL_RM_DEBUG=1 \
+        NVX_RELEASE_DIR="$DBG_STAGE" \
+        "$ROOT/package.sh" all
+    fi
+    for z in "$DBG_STAGE"/*.zip; do
+        base="$(basename "$z" "-v$VERSION.zip")"
+        mv -f "$z" "$OUT/${base}-debug-v$VERSION.zip"
+        echo "Staged $OUT/${base}-debug-v$VERSION.zip"
+    done
+fi
+
+echo "==> Writing SHA256SUMS.txt"
+(cd "$OUT" && rm -f SHA256SUMS.txt && sha256sum ./*.exe ./*.zip > SHA256SUMS.txt)
+ls -lh "$OUT"
+echo "GitHub release artifacts ready in $OUT"

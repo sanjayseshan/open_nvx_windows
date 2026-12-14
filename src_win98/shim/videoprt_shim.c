@@ -1448,9 +1448,7 @@ VP_STATUS VPAPI VideoPortInt10(PVOID HwDeviceExtension,
 /* GSP Firmware Dynamic Pointers */
 const unsigned char *g_pNvxFirmwareStart = NULL;
 const unsigned char *g_pNvxFirmwareEnd = NULL;
-#if defined(NVX_OPENRM_FULL_RM)
 static volatile ULONG g_NvxOpenRmAttached;
-#endif
 
 extern int __attribute__((stdcall)) _R0_OpenFile(const char *path, uint32_t *phFile);
 extern int __attribute__((stdcall)) _R0_ReadFileAt(uint32_t hFile, uint32_t count, void *buf, uint32_t fileOffset, uint32_t *pBytesRead);
@@ -2006,58 +2004,6 @@ VOID NvxVxDDeviceInit(VOID) {
     NvxShimLog("NVX [SHIM]: Device_Init complete (deferring NVXRM.DLL load to Init_Complete)\n");
 }
 
-VOID NvxBootstrapGsp(VOID) {
-    if (g_PrimaryDevExt.GspInitialized) return;
-
-    NvxShimLog("\nNVX [GSP]: Starting deferred GSP bootstrap (post-Init_Complete)...\n");
-    if (!NvxLoadFirmwareIntoMemory()) {
-        NvxShimLog("NVX [GSP]: Firmware loading failed or deferred.\n");
-        return;
-    }
-
-    PUCHAR bar0 = (PUCHAR)g_PrimaryDevExt.Bar0MmioVirtual;
-    ULONG vbiosBar1Block = 0;
-    if (bar0) {
-        vbiosBar1Block = VideoPortReadRegisterUlong((PULONG)(bar0 + 0x1704));
-        NvxShimLog("NVX [BAR1]: VBIOS 0x1704 (NV_PBUS_BAR1_BLOCK) = 0x");
-        NvxShimLogHex(vbiosBar1Block);
-        NvxShimLog("\n");
-        NvxProbeFwsecRom(&g_PrimaryDevExt, bar0);
-    }
-
-    BOOLEAN ok = NvxGspInitSubsystem(&g_PrimaryDevExt);
-    NvxShimLog("NVX [GSP]: NvxGspInitSubsystem returned: ");
-    NvxShimLogHex(ok);
-    NvxShimLog("\n");
-
-#if !NVX_WIN98_SINGLE_MONITOR
-    if (g_PrimaryDevExt.GspCopyVerified) {
-        NvxShimLog("NVX [NATIVE]: Win98 GSP copy verified! Training secondary DP link...\n");
-        NvxGspTrainSecondaryDpLink(&g_PrimaryDevExt);
-    }
-#endif
-
-    if (bar0) {
-        ULONG gspBar1Block = VideoPortReadRegisterUlong((PULONG)(bar0 + 0x1704));
-        NvxShimLog("NVX [BAR1]: GSP 0x1704 = 0x");
-        NvxShimLogHex(gspBar1Block);
-        NvxShimLog(" -> Restoring VBIOS 0x1704: 0x");
-        NvxShimLogHex(vbiosBar1Block);
-        NvxShimLog("\n");
-        VideoPortWriteRegisterUlong((PULONG)(bar0 + 0x1704), vbiosBar1Block);
-        ULONG restoredBar1Block = VideoPortReadRegisterUlong((PULONG)(bar0 + 0x1704));
-        NvxShimLog("NVX [BAR1]: Verified 0x1704 after restore = 0x");
-        NvxShimLogHex(restoredBar1Block);
-        NvxShimLog("\n");
-    }
-
-    if (g_pNvxFirmwareStart) {
-        _PageFree((void *)g_pNvxFirmwareStart, 0);
-        g_pNvxFirmwareStart = NULL;
-        g_pNvxFirmwareEnd = NULL;
-    }
-}
-
 #define NVX_LARGE_STACK_SLOTS 4
 #define NVX_LARGE_STACK_PAGES 16U
 static uint32_t g_NvxStackBase[NVX_LARGE_STACK_SLOTS];
@@ -2154,7 +2100,6 @@ static uint32_t NvxInitWork(void) {
     NvxShimLog("NVX [DIAG]: DLL loaded and DriverEntry done; skipping RM attach.\n");
     return 0;
 #endif
-#if defined(NVX_OPENRM_FULL_RM)
     {
         NV_STATUS status = nvx_openrm_attach_gpu(&g_PrimaryDevExt);
         NvxShimLog("NVX [OPENRM]: upstream adapter attach status=0x");
@@ -2188,9 +2133,6 @@ static uint32_t NvxInitWork(void) {
 #endif
         }
     }
-#else
-    NvxBootstrapGsp();
-#endif
 #ifndef NVX_WIN98_NO_INTX_MASK
     NvxMaskGpuIntx();
 #endif
@@ -2274,7 +2216,6 @@ VOID NvxVxDInitComplete(VOID) {
     (void)_NvxCallOnLargeStack((void *)NvxVxDInitCompleteOnLargeStack, 0, 0);
 }
 
-#if defined(NVX_OPENRM_FULL_RM)
 /* Attach OpenRM from a normal thread context (DIOC or the WINVBE PM API),
    never from a boot-time VMM event: a multi-second attach there stalls
    Windows startup and Windows exits. Returns 1 when attached. */
@@ -2293,7 +2234,6 @@ static int NvxVxDEnsureAttached(void)
     __sync_lock_release(&attachBusy);
     return g_NvxOpenRmAttached ? 1 : 0;
 }
-#endif
 
 /* VxD DeviceIOControl Entry Point (called from vxd_entry.asm) */
 #define IOCTL_NVX_GET_HEAD0_INFO  0x0001
@@ -2619,11 +2559,7 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
         NvxShimLog("NVX [MODE]: native modeset rejected: invalid request\n");
         return -1;
     }
-#if defined(NVX_OPENRM_FULL_RM)
     if ((!g_NvxOpenRmAttached && !dev->GspInitialized) ||
-#else
-    if (!dev->GspInitialized ||
-#endif
         dev->NativeDisplayFaulted || !dev->MonitorCount) {
         NvxShimLog("NVX [MODE]: native modeset rejected: OpenRM/GSP display state unavailable\n");
         return -1;
@@ -2646,7 +2582,6 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
     oldFreq = dev->ActiveFreq;
     oldMapping = dev->FramebufferVirtual;
 
-#if defined(NVX_OPENRM_FULL_RM)
     if (g_NvxOpenRmAttached) {
         uint32_t framebufferPhysical = 0;
         uint32_t scanoutCpuMapping = 0;
@@ -2674,7 +2609,6 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
         dev->FramebufferVirtual = (PVOID)(uintptr_t)scanoutCpuMapping;
         NvxShimLog("NVX [MODE]: GDI uses the OpenRM scanout CPU mapping\n");
     } else
-#endif
     if (!dev->FramebufferVirtual && dev->PhysicalBar1.LowPart) {
         /* QHD 32bpp is 14.1 MiB; leave margin for the mapped LFB window. */
         dev->FramebufferVirtual = _MapPhysToLinear(
@@ -2691,11 +2625,7 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
     dev->ActiveBpp = bpp;
     dev->ActiveFreq = dev->Modes[index].Frequency;
 
-#if defined(NVX_OPENRM_FULL_RM)
     if (!g_NvxOpenRmAttached && !NvxNativeSetSecondaryScanout(dev)) {
-#else
-    if (!NvxNativeSetSecondaryScanout(dev)) {
-#endif
         dev->CurrentModeIndex = oldIndex;
         dev->ActiveWidth = oldWidth;
         dev->ActiveHeight = oldHeight;
@@ -2736,13 +2666,8 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
         (void)NvxVxDEnsureAttached();   /* display driver's first query attaches */
 #endif
 
-#if defined(NVX_OPENRM_FULL_RM)
         if (g_pPrimaryDevExt &&
             (g_NvxOpenRmAttached || dev->GspInitialized) && dev->MonitorCount &&
-#else
-        if (g_pPrimaryDevExt &&
-            dev->GspInitialized && dev->MonitorCount &&
-#endif
             dev->MonitorTiming[0].hActive >= 640 &&
             dev->MonitorTiming[0].vActive >= 480 &&
             dev->MonitorTiming[0].hActive <= 4096 &&
@@ -2761,12 +2686,8 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
             clientRegs->eax = (dev->Modes[clientRegs->ecx].VisScreenWidth << 16) |
                               (dev->Modes[clientRegs->ecx].VisScreenHeight & 0xffffU);
     } else if (clientRegs && clientRegs->ebx == 8U) {
-#if defined(NVX_OPENRM_FULL_RM)
         NvxShimLog("NVX [PM]: AttachAdapter\n");
         clientRegs->eax = NvxVxDEnsureAttached() ? 0U : 1U;
-#else
-        clientRegs->eax = 0U;
-#endif
         result = clientRegs->eax;
     } else if (clientRegs && clientRegs->ebx == 4U) {
         result = NvxVxDSubmitCopyRect(
@@ -2802,6 +2723,64 @@ void NvxVxDPMDispatch(uint32_t vmHandle, NVX_CLIENT_REGS32 *clientRegs) {
                                (uint32_t)(uintptr_t)clientRegs);
 }
 
+/* Per-process DIOC handle counts: when the last handle of a process closes,
+   close every 3D client it left open so exited programs do not leak kernel
+   buffers (the ICD normally closes its client, but crashes/kills do not). */
+static uint32_t NvxShimDiocProcessId(const DIOCParams *params) {
+    return params->tagProcess ? params->tagProcess :
+           (params->VMHandle ? params->VMHandle : 1);
+}
+
+#define NVX_SHIM_DIOC_PROCS 64
+static struct { uint32_t pid; int32_t count; } g_diocProcs[NVX_SHIM_DIOC_PROCS];
+
+static int32_t NvxShimDiocOpenCount(const DIOCParams *params, int32_t delta) {
+    uint32_t pid = NvxShimDiocProcessId(params);
+    int i, freeSlot = -1;
+    for (i = 0; i < NVX_SHIM_DIOC_PROCS; i++) {
+        if (g_diocProcs[i].count > 0 && g_diocProcs[i].pid == pid) {
+            g_diocProcs[i].count += delta;
+            if (g_diocProcs[i].count < 0) g_diocProcs[i].count = 0;
+            return g_diocProcs[i].count;
+        }
+        if (g_diocProcs[i].count <= 0 && freeSlot < 0) freeSlot = i;
+    }
+    if (delta > 0 && freeSlot >= 0) {
+        g_diocProcs[freeSlot].pid = pid;
+        g_diocProcs[freeSlot].count = delta;
+        return delta;
+    }
+    /* Untracked process: never trigger cleanup from a guess. */
+    return delta > 0 ? delta : 1;
+}
+
+static void NvxShimCloseProcessClients(uint32_t pid) {
+    int i, n;
+    for (i = 0; i < 64; i++) {
+        NVX_3D_CLIENT_SESSION req;
+        uint64_t token = 0;
+        for (n = 0; n < (int)NVX_3D_CLIENT_SESSION_SLOTS; n++) {
+            if (g_PrimaryDevExt.Nvx3dClientSessions[n].ClientToken &&
+                g_PrimaryDevExt.Nvx3dClientSessions[n].ProcessId == pid &&
+                !g_PrimaryDevExt.Nvx3dClientSessions[n].Closing) {
+                token = g_PrimaryDevExt.Nvx3dClientSessions[n].ClientToken;
+                break;
+            }
+        }
+        if (!token) return;
+        VideoPortZeroMemory(&req, sizeof(req));
+        req.Size = sizeof(req);
+        req.Version = NVX_3D_ABI_VERSION;
+        req.Operation = NVX_3D_CLIENT_CLOSE;
+        req.ClientToken = token;
+        NvxShimLog("NVX [DIOC-CLEANUP]: closing leaked client pid=");
+        NvxShimLogHex(pid);
+        NvxShimLog("\n");
+        NvxShimDispatchMiniportIoctlForProcess(IOCTL_NVX_3D_CLIENT_CLOSE, &req,
+            sizeof(req), NULL, 0, NULL, pid);
+    }
+}
+
 static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t unused2) {
     DIOCParams *params = (DIOCParams *)(uintptr_t)paramsArg;
     (void)unused2;
@@ -2828,7 +2807,11 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
         params->dwIoControlCode != 0xFFFFFFFFUL) return -1;
     switch (params->dwIoControlCode) {
         case 0: /* DIOC_OPEN */
+            NvxShimDiocOpenCount(params, 1);
+            return 0;
         case -1: /* DIOC_CLOSEHANDLE */
+            if (NvxShimDiocOpenCount(params, -1) == 0)
+                NvxShimCloseProcessClients(NvxShimDiocProcessId(params));
             return 0;
 
         case IOCTL_NVX_GET_HEAD0_INFO: {
@@ -2865,15 +2848,10 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
 
         case IOCTL_NVX_GPU_COPY:
         case IOCTL_NVX_INIT_GSP:
-#if defined(NVX_OPENRM_FULL_RM)
             if (g_NvxOpenRmAttached)
                 return 0;
             (void)NvxVxDEnsureAttached();
             return g_NvxOpenRmAttached ? 0 : -1;
-#else
-            NvxBootstrapGsp();
-            return 0;
-#endif
 
         case IOCTL_NVX_TRAIN_DP:
 #if NVX_WIN98_SINGLE_MONITOR
@@ -2936,8 +2914,7 @@ int NvxVxDDeviceIoControl(DIOCParams *params) {
     if (!params)
         return -1;
     /* DIOC_OPEN / DIOC_CLOSEHANDLE are fast VMM probes that need no 64KB stack. */
-    if (params->dwIoControlCode == 0 ||
-        params->dwIoControlCode == 0xFFFFFFFFUL) {
+    if (params->dwIoControlCode == 0) {
         return (int)NvxVxDDeviceIoControlBody((uint32_t)(uintptr_t)params, 0);
     }
     NvxEnsureLargeStack();

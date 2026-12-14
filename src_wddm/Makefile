@@ -9,6 +9,7 @@ CFLAGS_UMD = $(CFLAGS_COMMON) -shared
 
 OUT_DIR = build
 DIST_DIR = ../dist_wddm
+DIST32_DIR = ../dist_wddm32
 
 all: $(OUT_DIR)/nvx_wddm64.sys $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd64.dll $(OUT_DIR)/nvx_umd32.dll
 
@@ -16,6 +17,12 @@ dist: all
 	mkdir -p $(DIST_DIR)
 	cp -f nvx_wddm.inf $(DIST_DIR)/
 	cp -f $(OUT_DIR)/nvx_wddm64.sys $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd64.dll $(OUT_DIR)/nvx_umd32.dll $(DIST_DIR)/
+
+dist32: $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd32.dll
+	mkdir -p $(DIST32_DIR)
+	cp -f nvx_wddm.inf $(DIST32_DIR)/
+	cp -f $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd32.dll $(DIST32_DIR)/
+	@if [ -f nvx_test.cer ]; then cp -f nvx_test.cer $(DIST32_DIR)/; fi
 
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
@@ -41,4 +48,4 @@ $(OUT_DIR)/nvx_umd32.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm
 clean:
 	rm -rf $(OUT_DIR)
 
-.PHONY: all dist clean
+.PHONY: all dist dist32 clean

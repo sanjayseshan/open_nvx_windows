@@ -153,7 +153,6 @@ void NV_API_CALL nv_destroy_nano_timer(nv_state_t *nv,
 #else
 #include <ddk/wdm.h>
 
-#if defined(NVX_OPENRM_FULL_RM)
 extern void *nvx_rm_alloc(NvLength bytes);
 extern void nvx_rm_free(void *pointer);
 
@@ -246,5 +245,4 @@ void NV_API_CALL nv_destroy_nano_timer(nv_state_t *nv,
     KeFlushQueuedDpcs();
     nvx_rm_free(timer);
 }
-#endif
 #endif /* NVX_OPENRM_OS_WIN98 */

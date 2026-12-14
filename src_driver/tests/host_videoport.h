@@ -7,6 +7,7 @@
 typedef void VOID, *PVOID;
 typedef void *HANDLE;
 typedef uint8_t UCHAR, BOOLEAN, *PUCHAR;
+typedef BOOLEAN *PBOOLEAN;
 typedef char CHAR;
 typedef uint16_t USHORT, *PUSHORT;
 typedef int32_t VP_STATUS;

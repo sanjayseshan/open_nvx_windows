@@ -45,7 +45,7 @@ static uint64_t s_nvx_vram_pool_bytes = 0;
 #endif
 void NvxNouveauBoPoolFlush(NVX_WINSYS_DEVICE *device);
 /* CPU shadow accounting: every non-direct map holds two full-size copies. */
-static uint64_t s_nvx_shadow_live = 0, s_nvx_shadow_peak_logged = 0;
+static uint64_t s_nvx_shadow_live = 0, s_nvx_shadow_peak_logged __attribute__((unused)) = 0;
 static uint32_t s_nvx_shadow_maps = 0;
 static void
 nvx_shadow_account(int64_t delta, int maps)

@@ -289,7 +289,14 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
   ; TARGET: Windows 95 / 98 / ME (9x)
   ; =========================================================================
   ${If} $Target == "win9x"
-    DetailPrint "Staging Windows 9x driver package to $INSTDIR..."
+    DetailPrint "Backing up existing Windows 9x graphics files to $BackupDir..."
+    CreateDirectory "$BackupDir\SYSTEM"
+    !insertmacro BackupIfMissing "$WINDIR\SYSTEM\d3d9.dll" "$BackupDir\SYSTEM\d3d9.dll"
+    !insertmacro BackupIfMissing "$WINDIR\SYSTEM\ddraw.dll" "$BackupDir\SYSTEM\ddraw.dll"
+    !insertmacro BackupIfMissing "$BackupDir\SYSTEM\d3d9.dll" "$WINDIR\SYSTEM\msd3d9.dll"
+    !insertmacro BackupIfMissing "$BackupDir\SYSTEM\ddraw.dll" "$WINDIR\SYSTEM\ddsys.dll"
+
+    DetailPrint "Staging Windows 9x driver and 3D stack to $INSTDIR..."
     SetOutPath "$INSTDIR"
     File "${STAGE_DIR}\win9x\nvx.inf"
     File "${STAGE_DIR}\win9x\nvx.drv"
@@ -297,16 +304,40 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\win9x\nvxrm.dll"
     File "${STAGE_DIR}\win9x\GSPGA10X.BIN"
     File "${STAGE_DIR}\win9x\GSPTU10X.BIN"
+    File /nonfatal "${STAGE_DIR}\win9x\nvxogl32.dll"
     File /nonfatal "${STAGE_DIR}\win9x\README.txt"
     !if /FileExists "${STAGE_DIR}\win9x\nine\d3d9.dll"
       SetOutPath "$INSTDIR\NINE"
       File "${STAGE_DIR}\win9x\nine\*.*"
     !endif
+    !if /FileExists "${STAGE_DIR}\win9x\legacy\ddraw.dll"
+      SetOutPath "$INSTDIR\LEGACY"
+      File "${STAGE_DIR}\win9x\legacy\*.*"
+    !endif
+
+    DetailPrint "Installing Windows 9x driver, firmware, OpenGL, and DirectX globally..."
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvx.inf" "$WINDIR\INF" "NVX.INF"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvx.drv" "$WINDIR\SYSTEM" "NVX.DRV"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvx.vxd" "$WINDIR\SYSTEM" "NVX.VXD"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvxrm.dll" "$WINDIR\SYSTEM" "NVXRM.DLL"
-    DetailPrint "Win9x files staged. If not bound automatically, use Device Manager -> Have Disk -> $INSTDIR\nvx.inf."
+    !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\GSPGA10X.BIN" "$WINDIR\SYSTEM" "GSPGA10X.BIN"
+    !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\GSPTU10X.BIN" "$WINDIR\SYSTEM" "GSPTU10X.BIN"
+    !if /FileExists "${STAGE_DIR}\win9x\nvxogl32.dll"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvxogl32.dll" "$WINDIR\SYSTEM" "NVXOGL32.DLL"
+      WriteRegStr HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\OpenGLDrivers" "NVX" "nvxogl32.dll"
+    !endif
+    !if /FileExists "${STAGE_DIR}\win9x\nine\d3d9.dll"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\d3d9.dll" "$WINDIR\SYSTEM" "D3D9.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\mesa99.dll" "$WINDIR\SYSTEM" "MESA99.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\wined3d.dll" "$WINDIR\SYSTEM" "WINED3D.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\wined9.dll" "$WINDIR\SYSTEM" "WINED9.DLL"
+      WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "nineforce"
+    !endif
+    !if /FileExists "${STAGE_DIR}\win9x\legacy\ddraw.dll"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\legacy\ddraw.dll" "$WINDIR\SYSTEM" "DDRAW.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\legacy\winedd.dll" "$WINDIR\SYSTEM" "WINEDD.DLL"
+    !endif
+    DetailPrint "Win9x driver and 3D stack installed globally. If not bound automatically, use Device Manager -> Have Disk -> $INSTDIR\nvx.inf."
     SetRebootFlag true
 
   ; =========================================================================
@@ -525,7 +556,15 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\wddm\nvx_wddm.inf"
     File "${STAGE_DIR}\wddm\nvx_wddm32.sys"
     File "${STAGE_DIR}\wddm\nvx_umd32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_test.cer"
     File "/oname=nvx_pnp.exe" "${PNP_HELPER_X86}"
+
+    !if /FileExists "${STAGE_DIR}\wddm\nvx_test.cer"
+      nsExec::ExecToLog '"$SYSDIR\certutil.exe" -addstore -f Root "$INSTDIR\nvx_test.cer"'
+      Pop $0
+      nsExec::ExecToLog '"$SYSDIR\certutil.exe" -addstore -f TrustedPublisher "$INSTDIR\nvx_test.cer"'
+      Pop $0
+    !endif
 
     nsExec::ExecToLog '"$INSTDIR\nvx_pnp.exe" install-pnp "$INSTDIR\nvx_wddm.inf"'
     Pop $0
@@ -551,7 +590,17 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\wddm\nvx_wddm64.sys"
     File "${STAGE_DIR}\wddm\nvx_umd64.dll"
     File "${STAGE_DIR}\wddm\nvx_umd32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_test.cer"
     File "/oname=nvx_pnp.exe" "${PNP_HELPER_X64}"
+
+    !if /FileExists "${STAGE_DIR}\wddm\nvx_test.cer"
+      ${DisableX64FSRedirection}
+      nsExec::ExecToLog '"$SYSDIR\certutil.exe" -addstore -f Root "$INSTDIR\nvx_test.cer"'
+      Pop $0
+      nsExec::ExecToLog '"$SYSDIR\certutil.exe" -addstore -f TrustedPublisher "$INSTDIR\nvx_test.cer"'
+      Pop $0
+      ${EnableX64FSRedirection}
+    !endif
 
     ${DisableX64FSRedirection}
     nsExec::ExecToLog '"$INSTDIR\nvx_pnp.exe" install-pnp "$INSTDIR\nvx_wddm.inf"'
@@ -723,10 +772,26 @@ Section "Uninstall"
     Delete /REBOOTOK "$SYSDIR\nvx_umd32.dll"
     Delete /REBOOTOK "$WINDIR\inf\nvx_wddm.inf"
   ${ElseIf} $Target == "win9x"
+    StrCpy $BackupDir "$SysDrive\nvx_backup_9x"
     Delete /REBOOTOK "$WINDIR\INF\NVX.INF"
     Delete /REBOOTOK "$WINDIR\SYSTEM\NVX.DRV"
     Delete /REBOOTOK "$WINDIR\SYSTEM\NVX.VXD"
     Delete /REBOOTOK "$WINDIR\SYSTEM\NVXRM.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\GSPGA10X.BIN"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\GSPTU10X.BIN"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\NVXOGL32.DLL"
+    IfFileExists "$BackupDir\SYSTEM\d3d9.dll" 0 +2
+      CopyFiles /SILENT "$BackupDir\SYSTEM\d3d9.dll" "$WINDIR\SYSTEM\D3D9.DLL"
+    IfFileExists "$BackupDir\SYSTEM\ddraw.dll" 0 +2
+      CopyFiles /SILENT "$BackupDir\SYSTEM\ddraw.dll" "$WINDIR\SYSTEM\DDRAW.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\MSD3D9.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\DDSYS.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\MESA99.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\WINED3D.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\WINED9.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\WINEDD.DLL"
+    DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\OpenGLDrivers" "NVX"
+    DeleteRegKey HKLM "SOFTWARE\D9Switcher"
   ${EndIf}
 
   DeleteRegKey HKLM "${UNINST_KEY}"
