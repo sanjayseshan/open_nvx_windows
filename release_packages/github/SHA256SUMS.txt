@@ -1,8 +1,0 @@
-6f5b33686ace4607c8e925d95c103d2510f1cabc6148ecc86e6ab648114e1d78  ./NVX-Setup-Universal-v535.113.01.511.exe
-c605c9cbc9324370aee2a81bf9c0d0637976d380534d191d374b51fdb1c763e5  ./NVX-3D-Test-Suites-v535.113.01.511.zip
-0be774fd8a8d1fe29d587332009607a604238d6fa4251f2c808b099a9eed4b84  ./NVX-Windows98SE-experimental-debug-v535.113.01.511.zip
-d59b67eba7321ecd2058b71176b60e1cf8800461489bb64b2d53530482395880  ./NVX-WindowsNT4-x86-experimental-debug-v535.113.01.511.zip
-214d353548679702d7373ab2ded48eb18f89d4071b60a0b7c0b1c0c9cc4375f4  ./NVX-WindowsVista-x64-experimental-debug-v535.113.01.511.zip
-59ddcebb23d92c08cfa81dfcde977db1a7c3f0acc130c0e708692ea9602c4cd7  ./NVX-WindowsVista-x86-experimental-debug-v535.113.01.511.zip
-c63b8b130f936d4edf2daa4f3100cd441504ee0bc287e6a9102801b8ef1cc4bf  ./NVX-WindowsXP-x64-debug-v535.113.01.511.zip
-9dc5b00008b1c7e89b0449f44755fd274935d745c5cfde8a4a7f83a539039d27  ./NVX-WindowsXP-x86-debug-v535.113.01.511.zip

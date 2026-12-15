@@ -5,6 +5,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MESA9X="$ROOT/submodules/mesa9x"
 OUT="$ROOT/dist_full/x86/d3d9.dll"
 MESA99_OUT="$ROOT/dist_full/x86/mesa99.dll"
+# NVX_NINE_NT4=1: link src_nt4/nvx_nt4_user_compat.o for NT 4.0 and write to
+# $NVX_NINE_NT4_OUT instead of dist_full (no manifest update).
+NVX_NINE_NT4="${NVX_NINE_NT4:-0}"
+if [[ "$NVX_NINE_NT4" == 1 ]]; then
+    NT4_OUT="${NVX_NINE_NT4_OUT:-$ROOT/dist_nt4_3d}"
+    OUT="$NT4_OUT/d3d9.dll"
+    MESA99_OUT="$NT4_OUT/mesa99.dll"
+fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/nvx-mesa9x-nine.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -46,7 +54,14 @@ fi
 make -C "$SRC/winpthreads" crtfix.o
 mkdir -p "$WORK/bin"
 ln -s "$(command -v python3)" "$WORK/bin/python"
-PATH="$WORK/bin:$PATH" make -j"${JOBS:-4}" -C "$SRC" -f Makefile -f "$ROOT/patches/mesa9x/nvx-nine-build.mk" MESA_VER=mesa-25.1.x mesa99.dll
+NINE_MK_ARGS=(-f Makefile -f "$ROOT/patches/mesa9x/nvx-nine-build.mk")
+if [[ "$NVX_NINE_NT4" == 1 ]]; then
+    NT4_OBJ="$WORK/nvx_nt4_user_compat.o"
+    i686-w64-mingw32-gcc -O2 -c "$ROOT/src_nt4/nvx_nt4_user_compat.c" -o "$NT4_OBJ"
+    printf 'override MESA99_LIBS := %s $(MESA99_LIBS)\n' "$NT4_OBJ" > "$WORK/nt4.mk"
+    NINE_MK_ARGS+=(-f "$WORK/nt4.mk")
+fi
+PATH="$WORK/bin:$PATH" make -j"${JOBS:-4}" -C "$SRC" "${NINE_MK_ARGS[@]}" MESA_VER=mesa-25.1.x mesa99.dll
 
 NINE_DLL="$SRC/mesa99.dll"
 [ -f "$NINE_DLL" ] || { echo "Nine build did not produce $NINE_DLL" >&2; exit 1; }
@@ -70,6 +85,7 @@ if [[ "$EXPORTS" != *Direct3DCreate9Ex* ]]; then
 fi
 
 echo "==> Staged Gallium Nine x86 D3D9: $OUT"
+[[ "$NVX_NINE_NT4" == 1 ]] && { sha256sum "$OUT"; exit 0; }
 mkdir -p "$ROOT/vm/build_manifests"
 {
     printf 'Mesa bundled version: %s\n' "$(tr -d '\r\n' < "$MESA9X/mesa-25.1.x/VERSION")"

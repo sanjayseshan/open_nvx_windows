@@ -10,6 +10,12 @@ NINJA="${NINJA:-ninja}"
 NVX_MESA_ARCH="${NVX_MESA_ARCH:-x64}"
 NVX_MESA_TRANSPORT="${NVX_MESA_TRANSPORT:-xp}"
 NVX_MESA_PROFILE="${NVX_MESA_PROFILE:-0}"
+# NVX_MESA_NT4=1: x86 XP-transport ICD linked with src_nt4/nvx_nt4_user_compat.o
+# for NT 4.0 (isolated build dir; output to $NVX_MESA_NT4_OUT, never dist_full).
+NVX_MESA_NT4="${NVX_MESA_NT4:-0}"
+NVX_MESA_NT4_OUT="${NVX_MESA_NT4_OUT:-$ROOT/dist_nt4_3d}"
+NT4_COMPAT_OBJ=""
+NT4_MESON_ARGS=()
 if [[ "$NVX_MESA_PROFILE" != 0 && "$NVX_MESA_PROFILE" != 1 ]]; then
     echo "NVX_MESA_PROFILE must be 0 or 1" >&2
     exit 1
@@ -43,7 +49,14 @@ if [[ "$NVX_MESA_TRANSPORT" == win98 && "$NVX_MESA_ARCH" != x86 ]]; then
     echo "The Win98 DIOC transport is x86-only" >&2
     exit 1
 fi
-if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
+if [[ "$NVX_MESA_NT4" == 1 ]]; then
+    [[ "$NVX_MESA_ARCH" == x86 && "$NVX_MESA_TRANSPORT" == xp ]] || { echo "NVX_MESA_NT4 needs x86 + xp transport" >&2; exit 1; }
+    NT4_COMPAT_OBJ="${TMPDIR:-/tmp}/nvx-nt4-user-compat.o"
+    i686-w64-mingw32-gcc -O2 -c "$ROOT/src_nt4/nvx_nt4_user_compat.c" -o "$NT4_COMPAT_OBJ"
+    BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-nt4-build}"
+    # NT4 never enables SSE (CR4.OSFXSR): any SSE instruction raises #UD.
+    NT4_MESON_ARGS=(-Dsse2=false)
+elif [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-win98-dioc-build}"
 else
     BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-xp${MESA_ARCH_SUFFIX}-build}"
@@ -194,6 +207,19 @@ text = text.replace(anchor,
 p.write_text(text)
 PY
 fi
+if [[ "$NVX_MESA_NT4" == 1 ]]; then
+    python3 - "$ROOT/submodules/x64/mesa/src/gallium/targets/wgl/meson.build" \
+        "$NT4_COMPAT_OBJ" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+text = p.read_text()
+anchor = "gallium_wgl_link_args = []"
+if text.count(anchor) != 1:
+    raise SystemExit("could not uniquely find WGL link-args anchor")
+p.write_text(text.replace(anchor, "gallium_wgl_link_args = [" + repr(sys.argv[2]) + "]"))
+PY
+fi
 if [[ -e "$ROOT/submodules/x64/mesa/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c" ]]; then
     echo "Refusing to overwrite existing Nouveau source: nvx_xf86drm.c" >&2
     exit 1
@@ -214,7 +240,8 @@ if [[ -f "$BUILD_DIR/meson-private/coredata.dat" &&
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=true \
         -Dmesa-clc="$MESA_CLC" \
         -Dgallium-wgl-dll-name="$MESA_DLL_NAME" -Ddefault_library=static \
-        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION"
+        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION" \
+        "${NT4_MESON_ARGS[@]}"
 elif [[ -f "$BUILD_DIR/meson-private/coredata.dat" ]]; then
     # Meson can retain stale cross-file flags and option metadata on
     # reconfigure. Wipe when the Meson executable or generated cross file
@@ -226,7 +253,8 @@ elif [[ -f "$BUILD_DIR/meson-private/coredata.dat" ]]; then
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=true \
         -Dmesa-clc="$MESA_CLC" \
         -Dgallium-wgl-dll-name="$MESA_DLL_NAME" -Ddefault_library=static \
-        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION"
+        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION" \
+        "${NT4_MESON_ARGS[@]}"
 else
     "$MESON" setup "$BUILD_DIR" "$ROOT/submodules/x64/mesa" \
         --cross-file "$XP_CROSS_FILE" \
@@ -235,7 +263,8 @@ else
         -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=true \
         -Dmesa-clc="$MESA_CLC" \
         -Dgallium-wgl-dll-name="$MESA_DLL_NAME" -Ddefault_library=static \
-        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION"
+        -Dmin-windows-version="$MESA_MIN_WINDOWS_VERSION" \
+        "${NT4_MESON_ARGS[@]}"
 fi
 printf '%s\n' "$MESON_VERSION" > "$MESON_VERSION_FILE"
 printf '%s\n' "$MESA_CROSS_HASH" > "$MESA_CROSS_HASH_FILE"
@@ -269,6 +298,10 @@ if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
         exit 1
     fi
     echo "Built Win98-DIOC x86 Mesa transport smoke artifact: $DLL"
+elif [[ "$NVX_MESA_NT4" == 1 ]]; then
+    mkdir -p "$NVX_MESA_NT4_OUT"
+    install -m 0644 "$DLL" "$NVX_MESA_NT4_OUT/${MESA_DLL_NAME}.dll"
+    echo "Built NT4 x86 Mesa WGL ICD: $NVX_MESA_NT4_OUT/${MESA_DLL_NAME}.dll"
 else
     install -m 0644 "$DLL" "$ROOT/dist_full/${MESA_DLL_NAME}.dll"
     if [[ "$NVX_MESA_ARCH" == x64 ]]; then
@@ -284,7 +317,7 @@ printf '%s\n' "$imports"
 
 # Record only packaged XP builds. The Win98-DIOC smoke artifact is intentionally
 # isolated in /tmp and must not alter XP release manifests.
-if [[ "$NVX_MESA_TRANSPORT" == xp ]]; then
+if [[ "$NVX_MESA_TRANSPORT" == xp && "$NVX_MESA_NT4" != 1 ]]; then
     mkdir -p "$ROOT/vm/build_manifests"
     {
         git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD

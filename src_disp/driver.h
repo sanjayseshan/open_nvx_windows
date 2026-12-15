@@ -120,6 +120,7 @@ typedef struct _PDEV
     BOOL     PresentationValid;
     HPALETTE DefaultPalette;
     PALETTEENTRY *PaletteEntries;
+    HSURF HatchPatterns[HS_DDI_MAX];
     ULONG    iDitherFormat;
     ULONG64  ScreenGpuVaBase; /* 0x20000000 */
     ULONG    AccelCopies;
@@ -134,6 +135,7 @@ typedef struct _PDEV
 } PDEV, *PPDEV;
 
 /* DDI Prototypes */
+extern ULONG g_NvxEngineVersion;
 BOOL APIENTRY DrvEnableDriver(ULONG iEngineVersion, ULONG cj, PDRVENABLEDATA pded);
 VOID APIENTRY DrvDisableDriver(VOID);
 DHPDEV APIENTRY DrvEnablePDEV(DEVMODEW *pdm, LPWSTR pwszLogAddress, ULONG cPat, HSURF *phsurfPatterns, ULONG cjCaps, ULONG *pdevcaps, ULONG cjDevInfo, DEVINFO *pdi, HDEV hdev, LPWSTR pwszDeviceName, HANDLE hDriver);

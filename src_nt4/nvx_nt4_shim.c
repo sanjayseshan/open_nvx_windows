@@ -178,6 +178,16 @@ uint32_t __stdcall RtlRandomEx(uint32_t *Seed)
 }
 NT4_IMP(RtlRandomEx@4);
 
+/* XP-only export used by the dead-3D-client reaper. NT4 has no 3D clients and
+ * no stable EPROCESS ExitStatus offset to read, so report STATUS_PENDING
+ * (process still active); the reaper then never reclaims on NT4. */
+int32_t __stdcall PsGetProcessExitStatus(void *Process)
+{
+    (void)Process;
+    return 0x103;
+}
+NT4_IMP(PsGetProcessExitStatus@4);
+
 /* --- videoprt.sys XP-only shims --- */
 
 void *__stdcall VideoPortAllocatePool(void *HwDeviceExtension,
@@ -283,11 +293,72 @@ int32_t __stdcall VideoPortWaitForSingleObject(void *HwDeviceExtension,
     return KeWaitForSingleObject(Object, 0, 0, 0, Timeout);
 }
 
+/* Some NT4 HALs (seen with the patched NTKRCPU kernel under KVM) report a
+ * performance-counter frequency far below the counter's real rate, so RM time
+ * ran many times faster than wall time and the shared init deadline expired
+ * during FWSEC. Calibrate once against KeQuerySystemTime (100 ns units, advanced
+ * by the clock interrupt). The spins are bounded so a caller with interrupts
+ * masked falls back to the HAL's reported frequency instead of hanging. */
+static volatile uint64_t nvx_nt4_qpc_freq;
+static volatile int32_t nvx_nt4_qpc_calibrated;
+
+static void nvx_nt4_put_hex(uint64_t v)
+{
+    char text[19];
+    text[0] = '0'; text[1] = 'x';
+    for (int i = 0; i < 16; ++i)
+        text[2 + i] = "0123456789ABCDEF"[(v >> ((15 - i) * 4)) & 0xF];
+    text[18] = '\0';
+    nvx_nt4_serial_puts(text);
+}
+
+static uint64_t nvx_nt4_calibrate_qpc(uint64_t reported)
+{
+    uint64_t st0, st1, st, q0, q1, f = 0;
+    uint32_t spins;
+
+    KeQuerySystemTime(&st0);
+    for (spins = 0; spins < 200000000U; ++spins) {
+        KeQuerySystemTime(&st);
+        if (st != st0)
+            break;
+    }
+    if (st == st0)
+        return reported;
+    st0 = st;
+    q0 = KeQueryPerformanceCounter(&f);
+    for (spins = 0; spins < 2000000000U; ++spins) {
+        KeQuerySystemTime(&st1);
+        if (st1 - st0 >= 1000000ULL) /* 100 ms */
+            break;
+    }
+    q1 = KeQueryPerformanceCounter(&f);
+    if (st1 - st0 < 1000000ULL || q1 <= q0)
+        return reported;
+    return (q1 - q0) * 10000000ULL / (st1 - st0);
+}
+
 uint64_t __stdcall VideoPortQueryPerformanceCounter(void *HwDeviceExtension,
                                                    uint64_t *PerformanceFrequency)
 {
+    uint64_t reported = 0;
+    uint64_t counter;
+
     (void)HwDeviceExtension;
-    return KeQueryPerformanceCounter(PerformanceFrequency);
+    if (!nvx_nt4_qpc_calibrated) {
+        nvx_nt4_qpc_calibrated = 1;
+        (void)KeQueryPerformanceCounter(&reported);
+        nvx_nt4_qpc_freq = nvx_nt4_calibrate_qpc(reported);
+        nvx_nt4_serial_puts("NVX [NT4-QPC]: reported freq=");
+        nvx_nt4_put_hex(reported);
+        nvx_nt4_serial_puts(" calibrated freq=");
+        nvx_nt4_put_hex(nvx_nt4_qpc_freq);
+        nvx_nt4_serial_puts("\n");
+    }
+    counter = KeQueryPerformanceCounter(&reported);
+    if (PerformanceFrequency)
+        *PerformanceFrequency = nvx_nt4_qpc_freq ? nvx_nt4_qpc_freq : reported;
+    return counter;
 }
 
 void __stdcall VideoPortQuerySystemTime(uint64_t *CurrentTime)

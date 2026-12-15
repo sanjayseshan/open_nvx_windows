@@ -1026,7 +1026,8 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
     struct NvKmsRegisterSurfaceParams surface;
     struct NvKmsSetModeParams *setMode;
     NvU32 rmClient, rmMemory, slot, dispIndex;
-    NvU64 allocationBytes, requiredBytes;
+    NvU64 allocationBytes, requiredBytes, allocBytes;
+    NvU32 modeIndex;
     NvKmsSurfaceHandle surfaceHandle;
     NvKmsDeviceHandle deviceHandle;
     NvBool ioctlOk;
@@ -1064,7 +1065,17 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
         LogHex(owner->NvkmsDpyIds[displayIndex]);LogStr("\n");
         return FALSE;
     }
-    if (!nvx_openrm_get_scanout_surface(owner, slot, requiredBytes,
+    /* The scanout slot is allocated once and reused, so size it for the
+     * largest advertised mode. Sizing it for the first mode (NT4 starts at its
+     * registry default, e.g. 1024x768) made every later, larger mode fail. */
+    allocBytes = requiredBytes;
+    for (modeIndex = 0; modeIndex < owner->NumModes; ++modeIndex) {
+        NvU64 modeBytes = (NvU64)owner->Modes[modeIndex].ScreenStride *
+                          owner->Modes[modeIndex].VisScreenHeight;
+        if (modeBytes > allocBytes)
+            allocBytes = modeBytes;
+    }
+    if (!nvx_openrm_get_scanout_surface(owner, slot, allocBytes,
                                         &rmClient, &rmMemory,
                                         &allocationBytes)) {
         nvx_nvkms_lock_leave();

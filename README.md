@@ -1,6 +1,6 @@
 # NVX: Open source NVIDIA Drivers for Windows
 
-This project develops experimental NVIDIA display drivers for Windows XP and Windows 98 SE. The XP miniport uses NVIDIA OpenRM 535 and upstream NVKMS behavior, with shared code intended for Turing, Ampere, and Ada Lovelace. Runtime support is not established by family tables or successful builds. The RTX 3070 has completed local XP x64/WoW64 WGL tests. On the GTX 1660 `.509` VM, the Mesa software fallback has been removed and the NVC0 hardware screen/channel now initialize, but fence completion fails and the captured render target is black; 3D acceleration remains incomplete and physical scanout is unverified. RTX 3080 and 3080 Ti issues from `.507` remain unresolved. Windows 98 uses a separate experimental bootstrap.
+This project develops modern NVIDIA display drivers for Windows XP and Windows 98 SE based on NVIDIA OpenRM 535 and upstream NVKMS behavior, with shared code intended for Turing, Ampere, and Ada Lovelace.
 
 ### Driver version and XP packages
 
@@ -146,7 +146,7 @@ Current NVX XP driver version: **535.113.01.512** based on NVIDIA Open GPU Kerne
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
       <td>backported drivers exist, no aero with XDDM</td>
     </tr>
@@ -159,7 +159,7 @@ Current NVX XP driver version: **535.113.01.512** based on NVIDIA Open GPU Kerne
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
       <td>no aero with XDDM</td>
     </tr>
@@ -172,7 +172,7 @@ Current NVX XP driver version: **535.113.01.512** based on NVIDIA Open GPU Kerne
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
       <td>official drivers exist, aero with XDDM</td>
     </tr>
@@ -185,7 +185,7 @@ Current NVX XP driver version: **535.113.01.512** based on NVIDIA Open GPU Kerne
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
       <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
       <td>no aero with XDDM</td>
     </tr>
@@ -461,7 +461,8 @@ Use the single-monitor package in `dist_win98/`. To stage it from real-mode DOS,
 - **Michal Necasek & Jmh (WINVBE Project)** for the open-source 16-bit DIB Engine Windows 98 display driver framework.
 - **nullmoth ([nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver))** for community reverse-engineering notes on modern NVIDIA GPU architectures.
 - **JHRobotics** for wine9x and mesa9x ports.
-- **GPT and Gemini** artificial intelligence models for paired programming, kernel shim engineering, and continuous debugging assistance.
+- **ages2001** for nt4 display vbe drivers.
+- **GPT, Claude, and Gemini** artificial intelligence models for paired programming, kernel shim engineering, and continuous debugging assistance.
 - **ReactOS** for XDDM implementation reference.
 
 ---

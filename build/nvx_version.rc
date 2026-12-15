@@ -2,6 +2,19 @@
 #include "nvx_version.h"
 #ifdef NVX_DISPLAY_RESOURCE
 #define NVX_ORIGINAL_FILENAME "nvxdisp.dll"
+/* OEM information block, RCDATA 1. NT4 USER loads it from the display
+   driver (icon/cursor size codes and border widths); without it USER uses
+   uninitialized values and every system metric is garbage (0-height
+   taskbar, off-screen dialogs). Values are the standard DDK framebuffer
+   driver ones. */
+1 RCDATA
+BEGIN
+    17, 17,     /* OEM icon size codes */
+    2, 2,       /* icon size divisors: 64 / 2 = 32 */
+    1, 1,       /* cursor size divisors: 32 / 1 = 32 */
+    0,
+    1, 1        /* cxBorder, cyBorder */
+END
 #else
 #define NVX_ORIGINAL_FILENAME "nvxmp.sys"
 #endif
