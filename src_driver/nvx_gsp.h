@@ -409,6 +409,9 @@ typedef struct NVX_GR_CLIENT_CHANNEL {
     BOOLEAN Promoted, Scheduled, Submitting;
     BOOLEAN TsgAllocated, NotifierAllocated, MemoryAllocated, HardwareIdAllocated;
     BOOLEAN OpenRmObjects;
+    /* Owner process exited: its RM client (and the backing mapping) may
+     * already be gone, so Virtual must not be read; fences count as done. */
+    BOOLEAN Abandoned;
     ULONG64 LastFence, CompletedFence;
     NVX_NVC0_BATCH_CAPTURE Nvc0Captures[NVX_NVC0_CAPTURE_BATCH_SLOTS];
 } NVX_GR_CLIENT_CHANNEL;
@@ -468,6 +471,7 @@ typedef struct _NVX_3D_USER_BUFFER_ENTRY {
     PVOID SystemMdl;
     PVOID SystemVirtual;
     PVOID UserVirtual;
+    PVOID UserMapMdl; /* XP: MDL over the RM CPU mapping used for ring-3 maps */
     PHYSICAL_ADDRESS SystemPhysical;
 } NVX_3D_USER_BUFFER_ENTRY;
 typedef NVX_3D_USER_BUFFER_ENTRY *PNVX_3D_USER_BUFFER_ENTRY;

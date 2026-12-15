@@ -90,6 +90,10 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
         c->HardwareIdAllocated=FALSE; /* The upstream channel owns its CID. */
         c->Faulted=FALSE;
         c->OpenRmObjects=FALSE;
+        /* The scratch/fence page belongs to the client's backing BO, which
+         * the caller may free next (the exited-process reaper frees buffers
+         * in table order). Never dereference it after teardown. */
+        c->Virtual=NULL;
         return TRUE;
     }
     if(c->Scheduled) {

@@ -30,6 +30,60 @@ _Static_assert(offsetof(struct pipe_draw_info, index_size) == 2,
 
 #include "../../mesa9x.h"
 
+/* COM1 is shared with the miniport's direct UART log writes, which can consume
+ * serial.sys's transmit-empty interrupt. Opening, writing or closing COM1 can
+ * then block forever (CloseHandle waits for the transmit queue to drain), which
+ * froze test apps and the 3DMark automation. Write from a short-lived thread,
+ * wait at most 500 ms, and stop using COM1 in this process after a stall. */
+static volatile LONG nvx_com1_dead;
+
+typedef struct nvx_com1_job {
+    DWORD len;
+    char data[1];
+} nvx_com1_job;
+
+static DWORD WINAPI nvx_com1_thread(LPVOID param)
+{
+    nvx_com1_job *job = (nvx_com1_job *)param;
+    HANDLE h = CreateFileA("\\\\.\\COM1", GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        COMMTIMEOUTS timeouts;
+        DWORD written = 0;
+        ZeroMemory(&timeouts, sizeof(timeouts));
+        timeouts.WriteTotalTimeoutConstant = 250;
+        timeouts.WriteTotalTimeoutMultiplier = 2;
+        SetCommTimeouts(h, &timeouts);
+        WriteFile(h, job->data, job->len, &written, NULL);
+        CloseHandle(h);
+    }
+    HeapFree(GetProcessHeap(), 0, job);
+    return 0;
+}
+
+static void nvx_com1_write(const void *data, DWORD len)
+{
+    nvx_com1_job *job;
+    HANDLE thread;
+    if (nvx_com1_dead || !data || !len)
+        return;
+    job = (nvx_com1_job *)HeapAlloc(GetProcessHeap(), 0,
+                                    sizeof(nvx_com1_job) + len);
+    if (!job)
+        return;
+    job->len = len;
+    CopyMemory(job->data, data, len);
+    thread = CreateThread(NULL, 0, nvx_com1_thread, job, 0, NULL);
+    if (!thread) {
+        HeapFree(GetProcessHeap(), 0, job);
+        return;
+    }
+    if (WaitForSingleObject(thread, 500) != WAIT_OBJECT_0)
+        InterlockedExchange(&nvx_com1_dead, 1);
+    CloseHandle(thread);
+}
+
 #define MESA99_ADAPTER_CNT 1
 
 #define OPENGL_GETINFO 0x1101
@@ -82,26 +136,14 @@ void mesa99_printf(const char *file, const char *fn, int line, const char *fmt, 
 	if (n2 > 0) n += n2;
 	buf[n++] = '\r'; buf[n++] = '\n'; buf[n] = 0;
 	OutputDebugStringA(buf);
-	HANDLE hCom = CreateFileA("\\\\.\\COM1", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-	if (hCom != INVALID_HANDLE_VALUE) {
-		DWORD written = 0;
-		WriteFile(hCom, buf, n, &written, NULL);
-		CloseHandle(hCom);
-	}
+	nvx_com1_write(buf, (DWORD)(n));
 }
 
 /* Lifecycle/failure diagnostics only; never called for normal frame traffic. */
 void mesa99_report(const char *message)
 {
     OutputDebugStringA(message);
-    HANDLE serial = CreateFileA("\\\\.\\COM1", GENERIC_WRITE,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                               OPEN_EXISTING, 0, NULL);
-    if (serial != INVALID_HANDLE_VALUE) {
-        DWORD written;
-        WriteFile(serial, message, (DWORD)strlen(message), &written, NULL);
-        CloseHandle(serial);
-    }
+    nvx_com1_write(message, (DWORD)((DWORD)strlen(message)));
 }
 
 /* Keep the bring-up trace to lifecycle boundaries; per-call logging obscures
@@ -664,6 +706,79 @@ HMONITOR WINAPI NineNine_GetAdapterMonitor(INineNine *This, UINT Adapter)
 	return GetPrimaryMonitorHandle();
 }
 
+static void nvx_nine_log_text(const char *text)
+{
+	DWORD written;
+	HANDLE file = CreateFileA("C:\\nvx_exception.log", FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file != INVALID_HANDLE_VALUE) {
+		WriteFile(file, text, (DWORD)strlen(text), &written, NULL);
+		CloseHandle(file);
+	}
+}
+
+static void nvx_nine_describe(char *out, size_t n, ULONG_PTR address)
+{
+	MEMORY_BASIC_INFORMATION m;
+	char module[MAX_PATH] = "unknown";
+	ULONG_PTR base = 0;
+	if (VirtualQuery((void *)address, &m, sizeof(m)) && m.Type == MEM_IMAGE) {
+		base = (ULONG_PTR)m.AllocationBase;
+		GetModuleFileNameA((HMODULE)base, module, sizeof(module));
+	}
+	snprintf(out, n, "%p %s+0x%lx", (void *)address, module,
+	         (unsigned long)(base ? address - base : 0));
+}
+
+static PVOID nvx_nine_veh_handle;
+
+static LONG CALLBACK nvx_nine_veh(EXCEPTION_POINTERS *ep)
+{
+	static volatile LONG count;
+	char line[600], d[400];
+	const EXCEPTION_RECORD *r = ep->ExceptionRecord;
+	if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+	    InterlockedIncrement(&count) > 8)
+		return EXCEPTION_CONTINUE_SEARCH;
+	nvx_nine_describe(d, sizeof(d), (ULONG_PTR)r->ExceptionAddress);
+	snprintf(line, sizeof(line),
+	         "[NINE_AV] pid=%lu tid=%lu ip=%s access=%lu target=%p\r\n",
+	         (unsigned long)GetCurrentProcessId(),
+	         (unsigned long)GetCurrentThreadId(), d,
+	         (unsigned long)r->ExceptionInformation[0],
+	         (void *)r->ExceptionInformation[1]);
+	nvx_nine_log_text(line);
+#ifndef _WIN64
+	{
+		const DWORD *stack = (const DWORD *)ep->ContextRecord->Esp;
+		int i, found = 0;
+		snprintf(line, sizeof(line),
+		         "[NINE_AV] eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx esi=%08lx edi=%08lx ebp=%08lx esp=%08lx\r\n",
+		         ep->ContextRecord->Eax, ep->ContextRecord->Ebx,
+		         ep->ContextRecord->Ecx, ep->ContextRecord->Edx,
+		         ep->ContextRecord->Esi, ep->ContextRecord->Edi,
+		         ep->ContextRecord->Ebp, ep->ContextRecord->Esp);
+		nvx_nine_log_text(line);
+		for (i = 0; i < 256 && found < 16; i++) {
+			MEMORY_BASIC_INFORMATION m;
+			if (IsBadReadPtr(&stack[i], 4))
+				break;
+			if (VirtualQuery((void *)(ULONG_PTR)stack[i], &m, sizeof(m)) &&
+			    m.Type == MEM_IMAGE &&
+			    (m.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+			                  PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+				nvx_nine_describe(d, sizeof(d), stack[i]);
+				snprintf(line, sizeof(line), "[NINE_AV]   stack[%d] %s\r\n", i, d);
+				nvx_nine_log_text(line);
+				found++;
+			}
+		}
+	}
+#endif
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
 HRESULT WINAPI NineNine_CreateDevice(INineNine *This, UINT Adapter, D3DDEVTYPE DeviceType, HWND hFocusWindow, DWORD BehaviorFlags,
 	D3DPRESENT_PARAMETERS *pPresentationParameters, IDirect3DDevice9 **ppReturnedDeviceInterface)
 {
@@ -699,7 +814,35 @@ HRESULT WINAPI NineNine_CreateDevice(INineNine *This, UINT Adapter, D3DDEVTYPE D
 	              pPresentationParameters ? pPresentationParameters->EnableAutoDepthStencil : 0,
 	              pPresentationParameters ? pPresentationParameters->AutoDepthStencilFormat : 0);
 	rc = NineAdapter9_CreateDevice(ADAPTER(), Adapter, DeviceType, hFocusWindow, BehaviorFlags, pPresentationParameters, (IDirect3D9 *)This, pg, ppReturnedDeviceInterface);
-	mesa99_stage(SUCCEEDED(rc) ? "NineAdapter9_CreateDevice succeeded" : "NineAdapter9_CreateDevice failed");
+	{
+		char stage[160];
+		snprintf(stage, sizeof(stage), "NineAdapter9_CreateDevice %s rc=0x%08lx %ux%u fmt=0x%x win=%d depth=%d/0x%x flags=0x%lx",
+		         SUCCEEDED(rc) ? "succeeded" : "failed", (unsigned long)rc,
+		         pPresentationParameters ? pPresentationParameters->BackBufferWidth : 0,
+		         pPresentationParameters ? pPresentationParameters->BackBufferHeight : 0,
+		         pPresentationParameters ? pPresentationParameters->BackBufferFormat : 0,
+		         pPresentationParameters ? pPresentationParameters->Windowed : 0,
+		         pPresentationParameters ? pPresentationParameters->EnableAutoDepthStencil : 0,
+		         pPresentationParameters ? pPresentationParameters->AutoDepthStencilFormat : 0,
+		         (unsigned long)BehaviorFlags);
+		mesa99_stage(stage);
+	}
+	/* Register the crash logger after the device exists: 3DMark's startup
+	 * probing raises benign first-chance faults that it handles itself, and a
+	 * handler installed from DllMain coincided with launch exits (code 128). */
+	if (SUCCEEDED(rc)) {
+		static volatile LONG veh_installed;
+		/* Resolve at run time: Win9x kernel32 has no vectored handlers,
+		 * and a static import would stop mesa99.dll loading there. */
+		typedef PVOID (WINAPI *nvx_add_veh_fn)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+		if (InterlockedExchange(&veh_installed, 1) == 0) {
+			HMODULE k32 = GetModuleHandleA("kernel32.dll");
+			nvx_add_veh_fn add_veh = k32 ? (nvx_add_veh_fn)(void *)
+				GetProcAddress(k32, "AddVectoredExceptionHandler") : NULL;
+			if (add_veh)
+				nvx_nine_veh_handle = add_veh(1, nvx_nine_veh);
+		}
+	}
 	mesa99_printf(__FILE__, __FUNCTION__, __LINE__, "NineAdapter9_CreateDevice returned rc=0x%08lx, ppDevice=%p", (unsigned long)rc, ppReturnedDeviceInterface ? *ppReturnedDeviceInterface : NULL);
 	if(FAILED(rc))
 	{
@@ -1149,6 +1292,10 @@ void WINAPI D3DPERF_SetRegion(D3DCOLOR color, const WCHAR *name)
 
 /***********************************************************************/
 
+
+/* Crash diagnostics for the x86 Nine runtime: record first-chance access
+ * violations with the faulting module/offset and a crude stack walk. The
+ * handler never alters exception dispatch. */
 BOOL WINAPI DllMain(HINSTANCE hModule, DWORD fdwReason, LPVOID lpvReserved)
 {
 	switch (fdwReason)
@@ -1157,6 +1304,20 @@ BOOL WINAPI DllMain(HINSTANCE hModule, DWORD fdwReason, LPVOID lpvReserved)
 			InitializeCriticalSection(&nine_if_cs);
 			break;
 		case DLL_PROCESS_DETACH:
+			/* Unregister the crash logger before this module is unmapped:
+			 * apps that FreeLibrary(d3d9.dll) (on native x86 that is this
+			 * DLL) would otherwise dispatch their next exception, even
+			 * OutputDebugString's, into unmapped code and die with
+			 * 0xC0000005 during exit. */
+			if (nvx_nine_veh_handle) {
+				typedef ULONG (WINAPI *nvx_remove_veh_fn)(PVOID);
+				HMODULE k32 = GetModuleHandleA("kernel32.dll");
+				nvx_remove_veh_fn remove_veh = k32 ? (nvx_remove_veh_fn)(void *)
+					GetProcAddress(k32, "RemoveVectoredExceptionHandler") : NULL;
+				if (remove_veh)
+					remove_veh(nvx_nine_veh_handle);
+				nvx_nine_veh_handle = NULL;
+			}
 			if(lpvReserved == NULL)
 			{
 				mesa99_cleanup();

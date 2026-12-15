@@ -21,31 +21,36 @@
  
     list_for_each_entry_safe(struct nouveau_bufctx, bctx, &nvpb->bctx_list, head) {
        list_splice(&bctx->current, &bctx->pending);
-@@ -1372,6 +1379,13 @@
+@@ -1372,6 +1379,15 @@
        kref->write_domains |= domains_wr;
        kref->read_domains  |= domains_rd;
     } else {
 +      /* The XP transport has a smaller reference table than Linux DRM.
 +       * Return through the existing flush/revalidate path before exceeding
-+       * it. Reserve one entry for the XP staging pushbuffer BO. */
++       * it. Reserve one entry for the XP staging pushbuffer BO and 16 for
++       * buffers the submit shim adds from direct NVC0 address methods: a
++       * full table made the miniport reject a 3DMark05 batch. */
 +#ifdef NVX_XP_WIN32_SHIMS
-+      if (krec->nr_buffer >= NVX_3D_MAX_BATCH_BUFFERS - 1U)
++      if (krec->nr_buffer >= NVX_3D_MAX_BATCH_BUFFERS - 17U)
 +         return NULL;
 +#endif
        if (krec->nr_buffer == NOUVEAU_GEM_MAX_BUFFERS ||
            !pushbuf_kref_fits(push, bo, &domains))
           return NULL;
-@@ -1701,9 +1715,10 @@
+@@ -1701,9 +1715,14 @@
     int ret;
  
     stage_start = nvx_wgl_present_timer();
 -   pushbuf_flush(push);
-+   ret = pushbuf_flush(push);
++   int flush_ret = pushbuf_flush(push);
     flush_us = nvx_wgl_present_elapsed_us(stage_start);
     stage_start = nvx_wgl_present_timer();
--   ret = pushbuf_validate(push, false);
-+   if (!ret)
-+      ret = pushbuf_validate(push, false);
+    ret = pushbuf_validate(push, false);
++   /* Always revalidate: it re-references the pushbuffer BO and pending
++    * bufctx buffers. Skipping it after one rejected submit left every later
++    * submit with zero buffers, so nothing reached the GPU again. */
++   if (flush_ret)
++      ret = flush_ret;
     validate_us = nvx_wgl_present_elapsed_us(stage_start);
     NvxWglRecordNouveauKickProfile(
 @@ -1560,6 +1560,12 @@

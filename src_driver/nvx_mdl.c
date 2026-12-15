@@ -348,6 +348,43 @@ void NvxMdlUnmapUser(void *mdlHandle, void *userVirtual)
         MmUnmapLockedPages(userVirtual, mdl);
 }
 
+/* Map an existing non-paged kernel range (for example an OpenRM system-memory
+ * CPU mapping) into the calling process. The returned MDL describes the
+ * range's pages and must be released with NvxMdlReleaseKernelRangeUser
+ * before the underlying memory is freed. */
+void *NvxMdlMapKernelRangeUser(void *kernelVa, unsigned long bytes,
+                               void **mdlOut)
+{
+    PMDL mdl;
+    PVOID user;
+    if (mdlOut)
+        *mdlOut = NULL;
+    if (!kernelVa || !bytes || !mdlOut)
+        return NULL;
+    mdl = IoAllocateMdl(kernelVa, bytes, FALSE, FALSE, NULL);
+    if (!mdl)
+        return NULL;
+    MmBuildMdlForNonPagedPool(mdl);
+    user = MmMapLockedPagesSpecifyCache(mdl, UserMode, MmWriteCombined,
+                                        NULL, FALSE, NormalPagePriority);
+    if (!user) {
+        IoFreeMdl(mdl);
+        return NULL;
+    }
+    *mdlOut = mdl;
+    return user;
+}
+
+void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual)
+{
+    PMDL mdl = (PMDL)mdlHandle;
+    if (!mdl)
+        return;
+    if (userVirtual)
+        MmUnmapLockedPages(userVirtual, mdl);
+    IoFreeMdl(mdl);
+}
+
 #if defined(_M_ARM) || defined(_M_ARM64) || defined(_ARM_) || defined(_ARM64_)
 void NvxMdlFlushGartBacking(void *mdlHandle, int deviceWrites)
 {

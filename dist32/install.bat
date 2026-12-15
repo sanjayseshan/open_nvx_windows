@@ -6,7 +6,7 @@ if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
 echo  NVIDIA RTX XDDM graphics installer - Windows XP x86
-echo  Version: 535.113.01.500
+echo  Version: 535.113.01.512
 echo  Package: %SRC_DIR%
 echo ==========================================================
 

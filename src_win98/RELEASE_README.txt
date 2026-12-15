@@ -1,4 +1,4 @@
-NVX Windows 98 SE experimental driver — version 4.0.0.45
+NVX Windows 98 SE experimental driver — version 535.113.01.512
 ========================================================
 
 EXPERIMENTAL PRE-RELEASE. Use only for testing on a recoverable system.

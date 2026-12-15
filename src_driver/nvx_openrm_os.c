@@ -463,6 +463,22 @@ extern LONG_PTR __fastcall ObfDereferenceObject(PVOID object);
  * opaque to the port; 128 aligned bytes cover the XP x86/x64 native layout. */
 extern VOID NTAPI KeStackAttachProcess(PVOID process, PVOID apcState);
 extern VOID NTAPI KeUnstackDetachProcess(PVOID apcState);
+#ifndef NVX_OPENRM_OS_WIN98
+extern LONG NTAPI PsGetProcessExitStatus(PVOID process);
+#endif
+/* A terminated process has no address space to attach to; attaching bugchecks
+ * (INVALID_PROCESS_ATTACH_ATTEMPT). Its user mappings are already gone. */
+static NvBool nvx_openrm_process_exited(PVOID process)
+{
+#ifdef NVX_OPENRM_OS_WIN98
+    /* Win98 has no process exit status export; its VxD closes a process's
+     * clients from DIOC_CLOSEHANDLE while the process still exists. */
+    (void)process;
+    return NV_FALSE;
+#else
+    return process && PsGetProcessExitStatus(process) != (LONG)0x103;
+#endif
+}
 
 void *NV_API_CALL os_map_user_space(NvU64 physicalAddress, NvU64 bytes,
                                     NvU32 mode, NvU32 protect, void **data)
@@ -546,12 +562,17 @@ void NV_API_CALL os_unmap_user_space(void *address, NvU64 bytes, void *data)
         return;
 
     if (IoGetCurrentProcess() != mapping->Process) {
-        KeStackAttachProcess(mapping->Process, &apcState);
-        attached = NV_TRUE;
+        if (!nvx_openrm_process_exited(mapping->Process)) {
+            KeStackAttachProcess(mapping->Process, &apcState);
+            attached = NV_TRUE;
+        } else {
+            goto mapping_done; /* address space already destroyed */
+        }
     }
     (void)VideoPortUnmapMemory(mapping->Owner, base, NULL);
     if (attached)
         KeUnstackDetachProcess(&apcState);
+mapping_done:
 
     mapping->Magic = 0;
     (void)ObfDereferenceObject(mapping->Process);
@@ -2638,11 +2659,14 @@ void osUnmapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvBool kernel,
             record->Process && record->Base && record->Mdl) {
             UCHAR apcState[128] __attribute__((aligned(8)));
             NvBool attached = IoGetCurrentProcess() != record->Process;
-            if (attached)
+            NvBool exited = attached &&
+                            nvx_openrm_process_exited(record->Process);
+            if (attached && !exited)
                 KeStackAttachProcess(record->Process, apcState);
-            NvxMdlUnmapRmBacking(record->Mdl, record->Base, 1,
-                                 record->Contiguous);
-            if (attached)
+            if (!exited)
+                NvxMdlUnmapRmBacking(record->Mdl, record->Base, 1,
+                                     record->Contiguous);
+            if (attached && !exited)
                 KeUnstackDetachProcess(apcState);
             record->Magic = 0;
             (void)ObfDereferenceObject(record->Process);

@@ -72,15 +72,11 @@ extern LONG NTAPI ZwCreateFile(PHANDLE, ACCESS_MASK, PNVX_OBJECT_ATTRIBUTES,
     PNVX_IO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 extern LONG NTAPI ZwWriteFile(HANDLE, HANDLE, PVOID, PVOID, PNVX_IO_STATUS_BLOCK,
     PVOID, ULONG, PLARGE_INTEGER, PULONG);
-#if defined(__i386__)
-static inline UCHAR NTAPI KeGetCurrentIrql(VOID) {
-    UCHAR irql;
-    __asm__ __volatile__("movb %%fs:0x24, %0" : "=q"(irql));
-    return irql;
-}
-#else
+/* Always ask the HAL. On x86 APIC/ACPI multiprocessor HALs the IRQL lives in
+ * the local APIC TPR and KPCR.Irql (fs:0x24) is not maintained, so reading the
+ * PCR reported PASSIVE inside the RM ISR DPC; NvxLogFlush then called
+ * ZwWriteFile at DISPATCH_LEVEL (bugcheck 0xA in IopUpdateWriteOperationCount). */
 extern UCHAR NTAPI KeGetCurrentIrql(VOID);
-#endif
 
 #ifndef __VXDKERNEL__
 #if NVX_TRACE_FUNCTIONS
@@ -903,6 +899,47 @@ static BOOLEAN NvxCreateSecondaryDisplay(PNVX_DEVICE_EXTENSION prim) {
     return TRUE;
 }
 
+/* EDID DTDs alone usually give only the native resolution (often several
+ * refresh rates). Add NVKMS-validated lower resolutions so applications can
+ * pick 1024x768, 640x480 etc.: 3DMark05's CPU tests require 640x480
+ * fullscreen, and a failed mode change made their device creation fail. */
+static VOID NvxAppendNvkmsModepoolModes(PNVX_DEVICE_EXTENSION devExt) {
+    static NVX_DISPLAY_TIMING extra[MAX_NVX_MODES];
+    ULONG n = nvx_nvkms_enum_modes(devExt, extra, MAX_NVX_MODES), k, j;
+    for (k = 0; k < n && devExt->NumModes < MAX_NVX_MODES; ++k) {
+        VIDEO_MODE_INFORMATION *m;
+        ULONG idx = devExt->NumModes;
+        for (j = 0; j < devExt->NumModes; ++j)
+            if (devExt->Modes[j].VisScreenWidth == extra[k].hActive &&
+                devExt->Modes[j].VisScreenHeight == extra[k].vActive)
+                break;
+        if (j != devExt->NumModes)
+            continue;
+        m = &devExt->Modes[idx];
+        VideoPortZeroMemory(m, sizeof(*m));
+        devExt->ModeTimings[idx] = extra[k];
+        m->Length = sizeof(*m);
+        m->ModeIndex = idx;
+        m->VisScreenWidth = extra[k].hActive;
+        m->VisScreenHeight = extra[k].vActive;
+        m->ScreenStride = (extra[k].hActive * 4U + 63U) & ~63U;
+        m->NumberOfPlanes = 1;
+        m->BitsPerPlane = 32;
+        m->Frequency = (extra[k].refreshMilliHz + 500U) / 1000U;
+        m->NumberRedBits = m->NumberGreenBits = m->NumberBlueBits = 8;
+        m->RedMask = 0x00FF0000;
+        m->GreenMask = 0x0000FF00;
+        m->BlueMask = 0x000000FF;
+        m->AttributeFlags = VIDEO_MODE_COLOR | VIDEO_MODE_GRAPHICS;
+        m->VideoMemoryBitmapWidth = extra[k].hActive;
+        m->VideoMemoryBitmapHeight = extra[k].vActive;
+        devExt->ModeFramebuffer[idx].QuadPart = devExt->PhysicalBar1.QuadPart;
+        ++devExt->NumModes;
+    }
+    LogStr("NVX [OPENRM]: NVKMS modepool resolutions=");LogHex(n);
+    LogStr(" total modes=");LogHex(devExt->NumModes);LogStr("\n");
+}
+
 /* Win98 defers OpenRM attach until Init_Complete so firmware and the RM DLL
  * are available. Finish the display-discovery half of HwInitialize here,
  * after RM is live; otherwise VideoPort sees NumModes==0 and never requests
@@ -919,47 +956,7 @@ BOOLEAN NvxOpenRmPostAttach(PVOID HwDeviceExtension) {
     devExt->NumModes = 0;
     devExt->CurrentModeIndex = 0;
     NvxInitPrimaryDisplayModes(devExt);
-#ifdef NVX_OPENRM_OS_WIN98
-    /* EDID DTDs alone usually give only the native resolution (often several
-     * refresh rates). Add NVKMS-validated lower resolutions so applications
-     * (3DMark, games) can pick 1024x768 etc. */
-    {
-        static NVX_DISPLAY_TIMING extra[MAX_NVX_MODES];
-        ULONG n = nvx_nvkms_enum_modes(devExt, extra, MAX_NVX_MODES), k, j;
-        for (k = 0; k < n && devExt->NumModes < MAX_NVX_MODES; ++k) {
-            VIDEO_MODE_INFORMATION *m;
-            ULONG idx = devExt->NumModes;
-            for (j = 0; j < devExt->NumModes; ++j)
-                if (devExt->Modes[j].VisScreenWidth == extra[k].hActive &&
-                    devExt->Modes[j].VisScreenHeight == extra[k].vActive)
-                    break;
-            if (j != devExt->NumModes)
-                continue;
-            m = &devExt->Modes[idx];
-            VideoPortZeroMemory(m, sizeof(*m));
-            devExt->ModeTimings[idx] = extra[k];
-            m->Length = sizeof(*m);
-            m->ModeIndex = idx;
-            m->VisScreenWidth = extra[k].hActive;
-            m->VisScreenHeight = extra[k].vActive;
-            m->ScreenStride = (extra[k].hActive * 4U + 63U) & ~63U;
-            m->NumberOfPlanes = 1;
-            m->BitsPerPlane = 32;
-            m->Frequency = (extra[k].refreshMilliHz + 500U) / 1000U;
-            m->NumberRedBits = m->NumberGreenBits = m->NumberBlueBits = 8;
-            m->RedMask = 0x00FF0000;
-            m->GreenMask = 0x0000FF00;
-            m->BlueMask = 0x000000FF;
-            m->AttributeFlags = VIDEO_MODE_COLOR | VIDEO_MODE_GRAPHICS;
-            m->VideoMemoryBitmapWidth = extra[k].hActive;
-            m->VideoMemoryBitmapHeight = extra[k].vActive;
-            devExt->ModeFramebuffer[idx].QuadPart = devExt->PhysicalBar1.QuadPart;
-            ++devExt->NumModes;
-        }
-        LogStr("NVX [OPENRM]: NVKMS modepool resolutions=");LogHex(n);
-        LogStr(" total modes=");LogHex(devExt->NumModes);LogStr("\n");
-    }
-#endif
+    NvxAppendNvkmsModepoolModes(devExt);
     LogStr("NVX [OPENRM]: post-attach primary mode count=");
     LogHex(devExt->NumModes);
     if (devExt->NumModes)
@@ -1340,6 +1337,7 @@ BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
                 LogStr("NVX [OPENRM]: EDID DTD/CTA progressive mode count=");
                 LogHex(devExt->NumModes);
                 LogStr(" (modes are filtered by the current DP/SOR rate ceiling).\n");
+                NvxAppendNvkmsModepoolModes(devExt);
             }
         }
 #endif
@@ -1514,12 +1512,19 @@ static VOID Nvx3dBufferRmHandles(PNVX_DEVICE_EXTENSION engine,
     NVX_OPENRM_CLIENT_HANDLES h;
     *client=engine->GspClientHandle;
     *subdevice=engine->GspSubdeviceHandle;
+#if defined(NVX_OPENRM_OS_WIN98)
+    /* Win98 buffers live in the session's RM client. On XP the kernel maps
+       through the boot client; using the (user-privilege) session client
+       there broke render-target readback (x86 Nine access violation). */
     if(Nvx3dLockBuffers()) {
         if(Nvx3dGetOpenRmClientLocked(engine,token,&h)) {
             *client=h.Client;*subdevice=h.Subdevice;
         }
         Nvx3dUnlockBuffers();
     }
+#else
+    (void)h;(void)token;
+#endif
 }
 
 BOOLEAN Nvx3dOpenRmGetSessionHandles(PVOID HwDeviceExtension,
@@ -2732,6 +2737,18 @@ static BOOLEAN Nvx3dFillBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 gpuVa,
     return TRUE;
 }
 
+#if !defined(NVX_OPENRM_OS_WIN98)
+extern void *NvxMdlMapKernelRangeUser(void *kernelVa, unsigned long bytes, void **mdlOut);
+extern void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual);
+#endif
+#if !defined(NVX_OPENRM_OS_WIN98)
+static VOID Nvx3dReleaseUserMapMdl(PVOID mdl,PVOID userVa)
+{
+    NvxMdlReleaseKernelRangeUser(mdl,userVa);
+}
+#else
+static VOID Nvx3dReleaseUserMapMdl(PVOID mdl,PVOID userVa){(void)mdl;(void)userVa;}
+#endif
 static VOID Nvx3dFreeGartBacking(PNVX_DEVICE_EXTENSION engine,ULONG bytes,
     PVOID systemMdl,PVOID systemVirtual,PVOID userVirtual,PHYSICAL_ADDRESS systemPhysical)
 {
@@ -2786,6 +2803,7 @@ static VOID Nvx3dLogUserBufferTablePressureLocked(
 {
     ULONG index,used=0,busy=0,gart=0,client=0;
     ULONG64 liveBytes=0,gartBytes=0,clientBytes=0;
+    ULONG sz4k=0,sz64k=0,sz1m=0,szBig=0,mappedUser=0,vidmem=0;
     static ULONG failures;
     failures++;
     if(failures!=1U&&(failures&127U)!=0U) return;
@@ -2802,7 +2820,20 @@ static VOID Nvx3dLogUserBufferTablePressureLocked(
         if(entry->ClientToken==clientToken) {
             client++;
             clientBytes+=entry->Bytes;
+            if(entry->Bytes<=0x1000) sz4k++;
+            else if(entry->Bytes<=0x10000) sz64k++;
+            else if(entry->Bytes<=0x100000) sz1m++;
+            else szBig++;
+            if(entry->UserVirtual) mappedUser++;
+            if(!(entry->Usage&NVX_3D_USAGE_GART_BUFFER)) vidmem++;
         }
+    }
+    if(failures==1U) {
+        LogStr("NVX [3D-BUFFER-PRESSURE-HIST]: client=");LogHex(clientToken);
+        LogStr(" le4k=");LogHex(sz4k);LogStr(" le64k=");LogHex(sz64k);
+        LogStr(" le1m=");LogHex(sz1m);LogStr(" big=");LogHex(szBig);
+        LogStr(" userMapped=");LogHex(mappedUser);LogStr(" vidmem=");LogHex(vidmem);
+        LogStr("\n");
     }
     LogStr("NVX [3D-BUFFER-PRESSURE]: failures=");LogHex(failures);
     LogStr(" capacity=");LogHex(NVX_3D_USER_BUFFER_SLOTS);
@@ -3357,6 +3388,7 @@ static BOOLEAN Nvx3dAllocateRmBuffer(PNVX_DEVICE_EXTENSION engine,
             VideoPortZeroMemory((PVOID)(ULONG_PTR)mapCpu.pLinearAddress, request->Bytes);
             VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
             unmapCpu.hClient = engine->GspClientHandle;
+            unmapCpu.hDevice = engine->GspSubdeviceHandle;
             unmapCpu.hMemory = memoryHandle;
             unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
             Nv04UnmapMemoryKernel(&unmapCpu);
@@ -3750,6 +3782,22 @@ static BOOLEAN Nvx3dFreeBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 id,
                process exited) released its child objects; treat the free as
                done instead of leaking the table slot forever. */
             BOOLEAN rmGone=!haveClient;
+            if(saved.UserMapMdl) {
+                /* Remove the ring-3 mapping before RM releases the pages.
+                   A dead process's address space is gone (UserVirtual was
+                   cleared by the reaper); only the MDL needs freeing. */
+                Nvx3dReleaseUserMapMdl(saved.UserMapMdl,saved.UserVirtual);
+                if(Nvx3dLockBuffers()) {
+                    entry=Nvx3dFindBuffer(engine,id);
+                    if(entry&&entry->Busy&&entry->UserMapMdl==saved.UserMapMdl) {
+                        entry->UserMapMdl=NULL;
+                        entry->UserVirtual=NULL;
+                    }
+                    Nvx3dUnlockBuffers();
+                }
+                saved.UserVirtual=NULL;
+                saved.UserMapMdl=NULL;
+            }
             if(!rmGone && saved.RmMemoryHandle) {
                 g_Nvx3dOpenRmLastStatus=0;
                 if(!Nvx3dOpenRmFreeHandle(rmClient.Client,rmClient.Device,
@@ -4071,6 +4119,89 @@ static BOOLEAN Nvx3dCloseGraphicsClient(PNVX_DEVICE_EXTENSION engine,ULONG64 tok
     return ok;
 }
 
+#if !defined(NVX_OPENRM_OS_WIN98)
+extern LONG NTAPI PsLookupProcessByProcessId(HANDLE ProcessId,PVOID *Process);
+extern LONG NTAPI PsGetProcessExitStatus(PVOID Process);
+extern LONG_PTR __fastcall ObfDereferenceObject(PVOID object);
+
+static BOOLEAN Nvx3dProcessIsGone(ULONG pid)
+{
+    PVOID process=NULL;
+    LONG exitStatus;
+    if(!pid) return FALSE;
+    if(PsLookupProcessByProcessId((HANDLE)(ULONG_PTR)pid,&process)!=0)
+        return TRUE;
+    exitStatus=PsGetProcessExitStatus(process);
+    (void)ObfDereferenceObject(process);
+    return exitStatus!=(LONG)0x103; /* STATUS_PENDING: still running */
+}
+
+/* Programs that exit or crash without IOCTL_NVX_3D_CLIENT_CLOSE would pin
+ * their kernel buffers forever (XP has no DIOC close hook). Close sessions
+ * whose process has terminated. The dead process's address space is gone, so
+ * its user mappings must never be unmapped from this context
+ * (MmUnmapLockedPages on another process's VA bugchecks): forget them first.
+ * RM user mappings are skipped by osUnmapSystemMemory for exited processes. */
+static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine)
+{
+    ULONG i,j;
+    ULONG current=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+        ULONG64 token=0;
+        ULONG pid=0;
+        BOOLEAN busy=FALSE;
+        if(!Nvx3dLockBuffers()) return;
+        if(engine->Nvx3dClientSessions[i].ClientToken&&
+           !engine->Nvx3dClientSessions[i].Closing) {
+            token=engine->Nvx3dClientSessions[i].ClientToken;
+            pid=engine->Nvx3dClientSessions[i].ProcessId;
+        }
+        Nvx3dUnlockBuffers();
+        if(!token||!pid||pid==current||!Nvx3dProcessIsGone(pid)) continue;
+        LogStr("NVX [3D-REAP]: closing client of exited pid=");LogHex(pid);
+        LogStr(" token=");LogHex(token);LogStr("\n");
+        if(!Nvx3dLockBuffers()) return;
+        if(engine->Nvx3dClientSessions[i].ClientToken==token) {
+            NVX_GR_CLIENT_CHANNEL *c=&engine->Nvx3dClientSessions[i].Graphics;
+            engine->Nvx3dClientSessions[i].Closing=TRUE;
+            /* The dead process's RM client may already have been freed,
+             * releasing the kernel mapping of the channel backing. Never
+             * read its fence/USERD pages from here (XP x86 bugcheck 0x8E in
+             * NvxGspWaitUserFence while draining a just-exited client). */
+            if(c->ClientToken==token) {
+                c->Abandoned=TRUE;
+                c->Virtual=NULL;
+                c->UserdMapping=NULL;
+            }
+        }
+        for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
+            if(engine->Nvx3dBuffers[j].Id&&
+               engine->Nvx3dBuffers[j].ClientToken==token)
+                engine->Nvx3dBuffers[j].UserVirtual=NULL;
+        Nvx3dUnlockBuffers();
+        (void)Nvx3dCloseGraphicsClient(engine,token);
+        if(!Nvx3dLockBuffers()) return;
+        for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
+            if(engine->Nvx3dBuffers[j].Id&&
+               engine->Nvx3dBuffers[j].ClientToken==token) {
+                ULONG64 bufId=engine->Nvx3dBuffers[j].Id;
+                Nvx3dUnlockBuffers();
+                (void)Nvx3dFreeBuffer(engine,bufId,token);
+                if(!Nvx3dLockBuffers()) return;
+            }
+        for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
+            if(engine->Nvx3dBuffers[j].Id&&
+               engine->Nvx3dBuffers[j].ClientToken==token) busy=TRUE;
+        if(!busy&&engine->Nvx3dClientSessions[i].ClientToken==token)
+            VideoPortZeroMemory(&engine->Nvx3dClientSessions[i],
+                sizeof(engine->Nvx3dClientSessions[i]));
+        Nvx3dUnlockBuffers();
+    }
+}
+#else
+static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine){(void)engine;}
+#endif
+
 #if defined(__i386__)
 static BOOLEAN NvxHwVidStartIOImpl(
     PVOID HwDeviceExtension,
@@ -4222,6 +4353,7 @@ BOOLEAN NTAPI HwVidStartIO(
             status=ERROR_INVALID_PARAMETER;break;
         }
         VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(engine) Nvx3dReapDeadClients(engine);
         if(!Nvx3dValidateClientSession(&request,NVX_3D_CLIENT_OPEN)||
            request.ClientToken||
            !engine||!Nvx3dLockBuffers()) {
@@ -5734,6 +5866,7 @@ BOOLEAN NTAPI HwVidStartIO(
         ULONG inIoSpace=0, length=0;
         NVX_OPENRM_CLIENT_HANDLES rmClient;
         BOOLEAN rmApiMapped=FALSE;
+        PVOID userMapMdl=NULL;
 
         if(!RequestPacket->InputBuffer||
            RequestPacket->InputBufferLength!=sizeof(request)||
@@ -5771,6 +5904,23 @@ BOOLEAN NTAPI HwVidStartIO(
             Nvx3dUnlockBuffers();
             rmApiMapped=Nvx3dOpenRmMapUserMemory(rmClient.Client,
                 rmClient.Subdevice,saved.RmMemoryHandle,saved.Bytes,&userVa);
+#if !defined(NVX_OPENRM_OS_WIN98)
+            if(!userVa&&(saved.Usage&NVX_3D_USAGE_GART_BUFFER)&&saved.SystemVirtual) {
+                /* A user-privilege RM client cannot request MEM_SPACE_USER.
+                   Map the miniport's own kernel CPU mapping of this system
+                   memory into the calling process instead. */
+                userVa=NvxMdlMapKernelRangeUser(saved.SystemVirtual,saved.Bytes,&userMapMdl);
+                {
+                    static ULONG mdlMapLogs;
+                    if(++mdlMapLogs<=24U) {
+                        LogStr("NVX [3D-MDL-MAP]: id=");LogHex(saved.Id);
+                        LogStr(" bytes=");LogHex(saved.Bytes);
+                        LogStr(" userVa=");LogHex((ULONG64)(ULONG_PTR)userVa);
+                        LogStr(" client=");LogHex(saved.ClientToken);LogStr("\n");
+                    }
+                }
+            }
+#endif
         } else
         if((saved.Usage&NVX_3D_USAGE_GART_BUFFER)&&saved.SystemVirtual) {
             if(saved.SystemMdl) {
@@ -5782,6 +5932,17 @@ BOOLEAN NTAPI HwVidStartIO(
             }
         }
         if(!userVa) {
+#ifndef NVX_OPENRM_OS_WIN98
+            {
+                static ULONG mapFailLog=0;
+                if(mapFailLog++<32U) {
+                    LogStr("NVX [3D-MAP-FAIL]: id=");LogHex(request.BufferId);
+                    LogStr(" usage=");LogHex(saved.Usage);LogStr(" rmOwned=");
+                    LogHex(saved.RmApiOwned?1U:0U);LogStr(" bytes=");LogHex(saved.Bytes);
+                    LogStr(" rmHandle=");LogHex(saved.RmMemoryHandle);LogStr("\n");
+                }
+            }
+#endif
 #ifdef NVX_OPENRM_OS_WIN98
             LogStr("NVX [3D-MAP-FAIL]: id=");LogHex(request.BufferId);
             LogStr(" usage=");LogHex(saved.Usage);LogStr(" rmOwned=");
@@ -5791,6 +5952,9 @@ BOOLEAN NTAPI HwVidStartIO(
             status=ERROR_NOT_ENOUGH_MEMORY;break;
         }
         if(!Nvx3dLockBuffers()) {
+            if(userMapMdl)
+                Nvx3dReleaseUserMapMdl(userMapMdl,userVa);
+            else
             if(saved.RmApiOwned && rmApiMapped)
                 (void)Nvx3dOpenRmUnmapUserMemory(rmClient.Client,
                     rmClient.Subdevice,saved.RmMemoryHandle,userVa);
@@ -5803,6 +5967,9 @@ BOOLEAN NTAPI HwVidStartIO(
         if(!entry||entry->Busy||entry->ClientToken!=request.ClientToken||
            entry->SystemVirtual!=saved.SystemVirtual) {
             Nvx3dUnlockBuffers();
+            if(userMapMdl)
+                Nvx3dReleaseUserMapMdl(userMapMdl,userVa);
+            else
             if(saved.RmApiOwned && rmApiMapped)
                 (void)Nvx3dOpenRmUnmapUserMemory(rmClient.Client,
                     rmClient.Subdevice,saved.RmMemoryHandle,userVa);
@@ -5813,6 +5980,9 @@ BOOLEAN NTAPI HwVidStartIO(
         }
         if(entry->UserVirtual) {
             /* Already mapped concurrently */
+            if(userMapMdl)
+                Nvx3dReleaseUserMapMdl(userMapMdl,userVa);
+            else
             if(saved.RmApiOwned && rmApiMapped)
                 (void)Nvx3dOpenRmUnmapUserMemory(rmClient.Client,
                     rmClient.Subdevice,saved.RmMemoryHandle,userVa);
@@ -5822,6 +5992,7 @@ BOOLEAN NTAPI HwVidStartIO(
             userVa=entry->UserVirtual;
         } else {
             entry->UserVirtual=userVa;
+            entry->UserMapMdl=userMapMdl;
         }
         request.UserVirtualAddress=(uint64_t)(ULONG_PTR)userVa;
         Nvx3dUnlockBuffers();
@@ -6048,6 +6219,18 @@ BOOLEAN NTAPI HwVidStartIO(
                 status = NO_ERROR;
                 statusBlock->Information = download.Bytes;
             } else {
+                static ULONG dlFailLog=0;
+                if(dlFailLog++<24U) {
+                    LogStr("NVX [3D-DOWNLOAD-FAIL]: id=");LogHex(saved.Id);
+                    LogStr(" rmSt=");LogHex(mapCpu.status);
+                    LogStr(" cli=");LogHex(mapCpu.hClient);
+                    LogStr(" dev=");LogHex(mapCpu.hDevice);
+                    LogStr(" mem=");LogHex(mapCpu.hMemory);
+                    LogStr(" off=");LogHex(download.Offset);
+                    LogStr(" bytes=");LogHex(download.Bytes);
+                    LogStr(" bufBytes=");LogHex(saved.Bytes);
+                    LogStr(" usage=");LogHex(saved.Usage);LogStr("\n");
+                }
                 status = ERROR_DEVICE_NOT_READY;
             }
         } else if(NvxGspReadUserBuffer(engine,saved.GpuVa+download.Offset,

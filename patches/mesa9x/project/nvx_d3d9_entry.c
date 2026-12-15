@@ -16,6 +16,60 @@
 #include "adapter9.h"
 #include <stdarg.h>
 
+/* COM1 is shared with the miniport's direct UART log writes, which can consume
+ * serial.sys's transmit-empty interrupt. Opening, writing or closing COM1 can
+ * then block forever (CloseHandle waits for the transmit queue to drain), which
+ * froze test apps and the 3DMark automation. Write from a short-lived thread,
+ * wait at most 500 ms, and stop using COM1 in this process after a stall. */
+static volatile LONG nvx_com1_dead;
+
+typedef struct nvx_com1_job {
+    DWORD len;
+    char data[1];
+} nvx_com1_job;
+
+static DWORD WINAPI nvx_com1_thread(LPVOID param)
+{
+    nvx_com1_job *job = (nvx_com1_job *)param;
+    HANDLE h = CreateFileA("\\\\.\\COM1", GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        COMMTIMEOUTS timeouts;
+        DWORD written = 0;
+        ZeroMemory(&timeouts, sizeof(timeouts));
+        timeouts.WriteTotalTimeoutConstant = 250;
+        timeouts.WriteTotalTimeoutMultiplier = 2;
+        SetCommTimeouts(h, &timeouts);
+        WriteFile(h, job->data, job->len, &written, NULL);
+        CloseHandle(h);
+    }
+    HeapFree(GetProcessHeap(), 0, job);
+    return 0;
+}
+
+static void nvx_com1_write(const void *data, DWORD len)
+{
+    nvx_com1_job *job;
+    HANDLE thread;
+    if (nvx_com1_dead || !data || !len)
+        return;
+    job = (nvx_com1_job *)HeapAlloc(GetProcessHeap(), 0,
+                                    sizeof(nvx_com1_job) + len);
+    if (!job)
+        return;
+    job->len = len;
+    CopyMemory(job->data, data, len);
+    thread = CreateThread(NULL, 0, nvx_com1_thread, job, 0, NULL);
+    if (!thread) {
+        HeapFree(GetProcessHeap(), 0, job);
+        return;
+    }
+    if (WaitForSingleObject(thread, 500) != WAIT_OBJECT_0)
+        InterlockedExchange(&nvx_com1_dead, 1);
+    CloseHandle(thread);
+}
+
 static void log_d3d9(const char *fmt, ...);
 
 static LONG WINAPI nvx_d3d9_veh_filter(EXCEPTION_POINTERS *ep) {
@@ -41,12 +95,7 @@ static void log_d3d9(const char *fmt, ...) {
         WriteFile(hFile, buf, (DWORD)len, &written, NULL);
         CloseHandle(hFile);
     }
-    HANDLE hCom = CreateFileA("\\\\.\\COM1", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-    if (hCom != INVALID_HANDLE_VALUE) {
-        DWORD written = 0;
-        WriteFile(hCom, buf, (DWORD)len, &written, NULL);
-        CloseHandle(hCom);
-    }
+    nvx_com1_write(buf, (DWORD)((DWORD)len));
 }
 
 extern struct pipe_screen *nvx_wgl_create_native_nouveau_screen(void);

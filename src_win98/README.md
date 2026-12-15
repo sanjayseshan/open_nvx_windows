@@ -1,4 +1,4 @@
-# NVX experimental display driver for Windows 98 SE — 4.0.0.45
+# NVX experimental display driver for Windows 98 SE — 535.113.01.512
 
 ## OpenRM port status
 

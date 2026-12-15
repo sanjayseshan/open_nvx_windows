@@ -9,7 +9,7 @@ Signature   = "$CHICAGO$"
 Provider    = %NVIDIA%
 ClassGUID   = {4D36E968-E325-11CE-BFC1-08002BE10318}
 Class       = Display
-DriverVer   = 12/08/2026, 535.113.01.500
+DriverVer   = 12/15/2026, 535.113.01.512
 
 [DestinationDirs]
 DefaultDestDir      = 11

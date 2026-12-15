@@ -3463,7 +3463,14 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
     if(dev->Nvx3dFenceSequence[fenceSlot]==fenceValue) {
         ownerToken=dev->Nvx3dFenceOwner[fenceSlot];
         ownerChannel=NvxGspFindClientChannel(dev,ownerToken);
-        if(!ownerChannel||!ownerChannel->Virtual) return FALSE;
+        if(!ownerChannel) return FALSE;
+        /* A torn-down OpenRM channel no longer executes its queued work and
+         * its fence page may already be freed: its fences can never retire,
+         * so let buffer teardown proceed instead of reading freed memory. */
+        if(!ownerChannel->Virtual)
+            return ownerChannel->Abandoned||
+                   (!ownerChannel->OpenRmObjects&&!ownerChannel->Channel&&
+                    !ownerChannel->Ready);
         if(timeoutMs) ownerChannel->PerfFenceWaitCalls++;
     } else {
         /* A device-wide completion maximum cannot prove this fence's

@@ -89,7 +89,12 @@ void NvxWglRecordNouveauDrawState(const uint32_t *methods,
 #define NVX_DRM_DEVICE_SLOTS 8U
 /* Match the XP miniport's x64 BO capacity so large applications do not
  * fail in the user shim while the shared RM allocator still has slots. */
+#if defined(WIN9X)
 #define NVX_DRM_BUFFER_SLOTS 8192U
+#else
+/* XP kernel table is 16384 entries; a 3DMark05 game test holds ~8k live BOs. */
+#define NVX_DRM_BUFFER_SLOTS 16384U
+#endif
 #define NVX_DRM_ADDRESS_CACHE_SLOTS 128U
 #define NVX_DRM_ID_CACHE_SLOTS 4096U
 #define NVX_DRM_OBJECT_SLOTS 8U
@@ -687,9 +692,22 @@ nvx_drm_add_direct_address_reference(
             return 1;
          }
       }
-      /* Leave one slot for NvxWinsysSubmitBatch's staging pushbuffer BO. */
-      if (*reference_count >= NVX_3D_MAX_BATCH_BUFFERS - 1U)
+      /* Leave one slot for NvxWinsysSubmitBatch's staging pushbuffer BO.
+       * The miniport validates every NVC0 address against the batch's
+       * references, so a missing reference cannot be skipped here. Mesa's
+       * per-kick reference cap leaves headroom for these direct-address
+       * buffers; reaching this point rejects the batch. */
+      if (*reference_count >= NVX_3D_MAX_BATCH_BUFFERS - 1U) {
+#if defined(_WIN32) || defined(_WIN64)
+         static uint32_t overflow_trace_count;
+         if (overflow_trace_count < 16U)
+            NvxWglRecordNouveauPushbufItem(38U, overflow_trace_count++,
+               (uint32_t)slot->bo.allocation.BufferId,
+               (uint32_t)(address >> 32), (uint32_t)address,
+               *reference_count, access, 0U);
+#endif
          return 0;
+      }
       references[*reference_count].BufferId =
          slot->bo.allocation.BufferId;
       references[*reference_count].Access = access;

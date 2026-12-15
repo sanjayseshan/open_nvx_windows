@@ -9,7 +9,7 @@ Signature   = "$CHICAGO$"
 Provider    = %Mfg%
 Class       = DISPLAY
 ClassGUID   = {4D36E968-E325-11CE-BFC1-08002BE10318}
-DriverVer   = 11/26/2026, 4.0.0.45
+DriverVer   = 12/15/2026, 535.113.01.512
 
 [DestinationDirs]
 DefaultDestDir = 11    ; LDID_SYS (C:\WINDOWS\SYSTEM)
@@ -21,6 +21,7 @@ Firmware.Copy = 11
 
 [SourceDisksFiles]
 nvx.drv = 1
+nvxogl32.dll = 1
 nvx.vxd = 1
 GSPGA10X.BIN = 1
 GSPTU10X.BIN = 1
@@ -214,14 +215,17 @@ GSPTU10X.BIN = 1
 %NVX_26B9% = NVX_Inst, PCI\VEN_10DE&DEV_26B9
 
 [NVX_Inst]
-CopyFiles = Driver.Copy, Firmware.Copy
+CopyFiles = Driver.Copy, Firmware.Copy, MesaICD.Copy
 DelReg    = Driver.DelReg
-AddReg    = Driver.AddReg
+AddReg    = Driver.AddReg, MesaICD.AddReg
 UpdateInis= Driver.Inis
 
 [Driver.Copy]
 nvx.drv
 nvx.vxd
+
+[MesaICD.Copy]
+nvxogl32.dll
 
 [Firmware.Copy]
 GSPGA10X.BIN
@@ -442,3 +446,6 @@ NVX_26B2 = "NVIDIA RTX 5000 Ada Generation (Win98 experimental)"
 NVX_26B5 = "NVIDIA L40 (Win98 experimental)"
 NVX_26B8 = "NVIDIA L40G-1B (Win98 experimental)"
 NVX_26B9 = "NVIDIA L40S (Win98 experimental)"
+
+[MesaICD.AddReg]
+HKLM,"Software\Microsoft\Windows\CurrentVersion\OpenGLDrivers",NVX,,nvxogl32.dll
