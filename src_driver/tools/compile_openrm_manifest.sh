@@ -1190,6 +1190,13 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             import_paths=("-L$ROOT/src_driver")
             definition_files=("$ROOT/src_driver/nvxmp.def")
             driver_output="$OUT/nvxmp-openrm.sys"
+            if [[ "${NVX_WDDM_HOST:-0}" == 1 ]]; then
+                # WDDM-hosted: the KMD (NVX_EXTRA_LINK_OBJECTS) owns DriverEntry
+                # and the VideoPort services; nvxmp's entry is renamed.
+                import_paths=()
+                definition_files=()
+                driver_output="$OUT/nvx-wddm-hosted64.sys"
+            fi
         else
             cc=i686-w64-mingw32-gcc
             extra_flags=(-m32)
@@ -1258,6 +1265,9 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -I"$OPEN_GPU/src/common/unix/common/inc")
         if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
             driver_flags+=(-finstrument-functions)
+        fi
+        if [[ "${NVX_WDDM_HOST:-0}" == 1 ]]; then
+            driver_flags+=(-DNVX_WDDM_HOSTED=1 -DDriverEntry=NvxMiniportDriverEntry -DExQueueWorkItem=NvxVpQueueWorkItem)
         fi
         if [[ "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
             driver_flags+=(-DNVX_OPENRM_HAS_UPSTREAM_OSAPI=1)
@@ -1347,6 +1357,10 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000
             -Wl,-Map="$OUT/$arch-nvxmp-openrm.map")
         runtime_libraries=(-lvideoprt -lntoskrnl -lhal)
+        if [[ "${NVX_WDDM_HOST:-0}" == 1 ]]; then
+            runtime_libraries=(-lntoskrnl -lhal)
+            link_args=("${link_args[@]/native:5.2/native:6.0}")
+        fi
         if [[ "$arch" == x86 ]]; then
             # The PE32 driver exports no user-mode API; avoid auto-exporting
             # every RM/NVOC symbol, which would keep Linux-only sections live.
@@ -1383,6 +1397,12 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             shader_objects+=("$shader_object")
         done
         "${cc%gcc}windres" -I"$ROOT/build" "$ROOT/build/nvx_version.rc" "$OUT/$arch-version.o"
+        if [[ "${NVX_WDDM_HOST:-0}" == 1 && "$arch" == x64 ]]; then
+            # Win7 bugchecks (0xE4) on XP-style raw work items freed inside their
+            # own routine; route the RM work queue through the shim's IO work items.
+            "$objcopy" --redefine-sym ExQueueWorkItem=NvxVpQueueWorkItem \
+                "$OUT/$arch-adapter-nvx_openrm_os.c.o"
+        fi
         extra_link_objs=()
         if [[ -n "${NVX_EXTRA_LINK_OBJECTS:-}" ]]; then
             read -r -a extra_link_objs <<< "$NVX_EXTRA_LINK_OBJECTS"

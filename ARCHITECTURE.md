@@ -113,7 +113,7 @@ Every application and user-mode DLL is 32-bit, and the kernel miniport is 32-bit
 
 ---
 
-### Windows 98 SE (9x OpenRM path, experimental, single monitor)
+### Windows 98 SE (9x OpenRM path, single monitor)
 
 ```mermaid
 flowchart TB
@@ -138,17 +138,22 @@ The default Win98 build (`WIN98_OPENRM=1`) links the pinned upstream OpenRM 535 
 
 ---
 
-### Windows NT 4.0 (NT4 XDDM compatibility shim, early-stage)
+### Windows NT 4.0 (NT4 XDDM + OpenGL/Nine 3D)
 
 ```mermaid
 flowchart TB
   subgraph User[Windows NT 4.0 user mode]
     GDI[GDI / NT4 display calls] --> DDI
+    APP[OpenGL / D3D9 apps] --> OGL32[opengl32.dll]
+    APP --> D3D9[d3d9.dll / mesa99.dll<br/>Gallium Nine]
+    OGL32 -->|ICD + GdiSwapBuffers| ICD[nvxogl32.dll<br/>Mesa NVX_MESA_NT4=1]
+    ICD -->|DDI / escape| DDI
+    D3D9 -->|DDI / escape| DDI
   end
   subgraph Kernel[Windows NT 4.0 kernel]
     DDI[nvxdisp.dll<br/>32-bit XDDM display DDI]
     MP[nvxmp.sys<br/>32-bit XDDM video miniport<br/>OpenRM 535 + NVKMS]
-    SHIM[nvx_nt4_shim.o<br/>videoprt.sys missing-export shims]
+    SHIM[nvx_nt4_shim.o<br/>NT4 videoprt/kernel shims]
     DDI -->|DDI / escape requests| MP
     MP --- SHIM
   end
@@ -160,7 +165,7 @@ flowchart TB
   MP -->|DMA, RM RPC| RM
 ```
 
-The NT 4.0 target (`src_nt4/`, staged in `dist_nt4/` with `nvx_nt4.inf`) reuses the 32-bit XP XDDM binaries (`nvxmp32.sys` as `nvxmp.sys` and `nvxdisp32.dll` as `nvxdisp.dll`). `src_nt4/nvx_nt4_shim.c` supplies XP `videoprt.sys` exports absent on NT 4.0 (`VideoPortCreateSecondaryDisplay`, `VideoPortQueryServices`, `VideoPortGetAssociatedDeviceExtension`, `VideoPortCheckForDeviceExistence`) with bounded COM1 logging; secondary-display creation and `VideoPortQueryServices` return `ERROR_INVALID_FUNCTION` for single-display bring-up.
+The NT 4.0 target (`src_nt4/`, staged in `dist_nt4/` with `nvx_nt4.inf`, `install.bat`, and `3d/`) builds the 32-bit XDDM miniport (`nvxmp.sys`, subsystem 4.0) linked with `src_nt4/nvx_nt4_shim.o` (QPC calibration, `PsGetProcessExitStatus`, `MmAllocatePagesForMdl`/paged-pool lock, and process-exit MDL cleanup) and `nvxdisp.dll` (with `RCDATA` resource 1 OEM metrics and `DDI_DRIVER_VERSION_NT4`). User-mode 3D (`dist_nt4/3d/` and `dist_nt4_3d/`) provides `nvxogl32.dll` (`NVX_MESA_NT4=1`, `-Dsse2=false`, `GdiSwapBuffers` patched to `DrvSwapBuffers`) and `d3d9.dll` / `mesa99.dll` (`NVX_NINE_NT4=1`) with `src_nt4/nvx_nt4_user_compat.c`; `build/build_nt4_graphics_tests.sh` builds the NT4 test suite in `vm/test_outputs/nt4/`.
 
 ---
 

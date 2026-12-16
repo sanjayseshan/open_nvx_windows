@@ -3578,6 +3578,10 @@ BOOLEAN nvx_openrm_isr(PNVX_DEVICE_EXTENSION owner, PBOOLEAN queueDpc)
     state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
     if (!state->Nv || !state->PrivateStateInitialized)
         return FALSE;
+    /* An interrupt can arrive while OBJGPU is still being constructed (observed on Win7/WDDM,
+     * where dxgkrnl connects the ISR before RM attach): there is no GPU object to mask yet. */
+    if (!NV_GET_NV_PRIV_PGPU(state->Nv))
+        return FALSE;
 
     /* The OpenRM boot sanity probe raises a software interrupt and expects
      * osSanityTestIsr to clear it synchronously at DIRQL. The Unix rm_isr

@@ -57,8 +57,13 @@ build_3d_tests_zip() {
     local zipfile="$OUT/NVX-3D-Test-Suites-v$VERSION.zip"
     mkdir -p "$stage/xp-x64" "$stage/xp-x86" "$stage/win98" "$stage/nt4-x86" "$stage/vista-x64" "$stage/vista-x86"
 
-    if [[ $SKIP_BUILD -eq 0 && -x "$ROOT/build/build_win98_graphics_tests.sh" ]]; then
-        "$ROOT/build/build_win98_graphics_tests.sh" || true
+    if [[ $SKIP_BUILD -eq 0 ]]; then
+        if [[ -x "$ROOT/build/build_win98_graphics_tests.sh" ]]; then
+            "$ROOT/build/build_win98_graphics_tests.sh" || true
+        fi
+        if [[ -x "$ROOT/build/build_nt4_graphics_tests.sh" ]]; then
+            "$ROOT/build/build_nt4_graphics_tests.sh" || true
+        fi
     fi
 
     # x64 targets (XP x64, Vista+ x64)
@@ -77,14 +82,19 @@ build_3d_tests_zip() {
         optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/x86/ucrtbase.dll"
     done
 
-    # x86 NT/2K/XP/NT4/Vista32 targets
-    for d in xp-x86 nt4-x86 vista-x86; do
+    # x86 NT/2K/XP/Vista32 targets
+    for d in xp-x86 vista-x86; do
         optional "$ROOT/vm/test_outputs/test_gpu_accel32.exe" "$stage/$d/test_gpu_accel32.exe"
         optional "$ROOT/vm/test_outputs/3d_tests/wglgears32.exe" "$stage/$d/wglgears32.exe"
         optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x86.exe" "$stage/$d/glxgears.x86.exe"
         optional "$ROOT/vm/test_outputs/test_d3d9_min32.exe" "$stage/$d/test_d3d9_min32.exe"
         optional "$ROOT/vm/test_outputs/test_3dmark_launch_diag32.exe" "$stage/$d/test_3dmark_launch_diag32.exe"
         optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/ucrtbase.dll"
+    done
+
+    # Windows NT 4.0 x86 3D tests (built with nvx_nt4_user_compat)
+    for f in antigravity.exe wglgears.exe runner.exe legacy_ddraw.exe nine_d3d9.exe ddraw.dll wined3d.dll; do
+        optional "$ROOT/vm/test_outputs/nt4/$f" "$stage/nt4-x86/$f"
     done
 
     # Win98 SE 3D tests

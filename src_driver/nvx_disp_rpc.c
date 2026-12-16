@@ -945,9 +945,19 @@ static __attribute__((noinline)) VOID NvxGspReadMonitorEdid(PNVX_DEVICE_EXTENSIO
     }
     reply=(const ULONG *)dev->RpcRxRecord;
     bytes=reply[28];edid=(const UCHAR *)(reply+30);
-    if(bytes<128 || bytes>2048 || (bytes&127)) return;
-    for(i=0;i<8;i++) if(edid[i]!=header[i]) return;
-    if((ULONG)edid[126]+1>bytes/128) return;
+    if(bytes<128 || bytes>2048 || (bytes&127)) {
+        LogStr("NVX [DISPLAY]: EDID size invalid id=");LogHex(displayId);LogStr(" bytes=");LogHex(bytes);LogStr("\n");
+        return;
+    }
+    for(i=0;i<8;i++) if(edid[i]!=header[i]) {
+        LogStr("NVX [DISPLAY]: EDID header invalid id=");LogHex(displayId);LogStr(" first=");
+        LogHex(*(const ULONG *)edid);LogStr("\n");
+        return;
+    }
+    if((ULONG)edid[126]+1>bytes/128) {
+        LogStr("NVX [DISPLAY]: EDID extension count invalid id=");LogHex(displayId);LogStr("\n");
+        return;
+    }
     for(block=0;block<bytes;block+=128) {
         ULONG checksum=0;
         for(i=0;i<128;i++) checksum+=edid[block+i];

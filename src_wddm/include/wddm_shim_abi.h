@@ -284,7 +284,7 @@ typedef struct _DXGK_CHILD_DESCRIPTOR {
                 uint32_t MonitorOrientationAwareness;
                 uint8_t SupportsSdtvModes;
             } VideoOutput;
-            uint32_t Raw[4];
+            uint32_t Raw[3];
         } Type;
         uint32_t HpdAwareness;
     } ChildCapabilities;

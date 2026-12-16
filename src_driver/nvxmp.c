@@ -7478,7 +7478,8 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
     LogHex(status);
     LogStr("\n");
 
-#ifdef __VXDKERNEL__
+#if defined(__VXDKERNEL__) || defined(NVX_WDDM_HOSTED)
+    /* WDDM-hosted: the KMD drives HwFindAdapter/HwInitialize itself. */
     NvxLogFlush();
     return status;
 #else
