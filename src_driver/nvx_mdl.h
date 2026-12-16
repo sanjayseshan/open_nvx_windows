@@ -36,6 +36,8 @@ void NvxMdlUnmapRmBacking(void *mdl, void *address, int userMode,
                           int contiguous);
 void *NvxMdlMapUser(void *mdl);
 void NvxMdlUnmapUser(void *mdl, void *userVirtual);
+void NvxMdlInstallExitTracking(void);
+int NvxMdlProcessHasExited(void *process);
 #if defined(_M_ARM) || defined(_M_ARM64) || defined(_ARM_) || defined(_ARM64_)
 void NvxMdlFlushGartBacking(void *mdl, int deviceWrites);
 #else

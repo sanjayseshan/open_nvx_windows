@@ -220,9 +220,12 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
 
     # 3. NT4 shim & staging
     if [[ $WANT_NT4 -eq 1 ]]; then
-        echo '==> Building Windows NT 4.0 driver staging'
-        cp "$ROOT/src_disp/nvxdisp32.dll" "$ROOT/dist32/nvxdisp.dll"
+        echo '==> Building Windows NT 4.0 miniport, OpenGL ICD and Gallium Nine'
         make -C "$ROOT/src_nt4" clean
+        make -C "$ROOT/src_driver" openrm-nt4-driver \
+            OPENRM_NT4_OUT="$ROOT/src_nt4/build/openrm"
+        NVX_MESA_ARCH=x86 NVX_MESA_NT4=1 "$ROOT/build/build_mesa_xp64.sh"
+        NVX_NINE_NT4=1 "$ROOT/build/build_d3d9_nine.sh"
         make -C "$ROOT/src_nt4" dist
     fi
 
@@ -362,23 +365,34 @@ fi
 if [[ $WANT_NT4 -eq 1 ]]; then
     NT4="$WORK/nt4-x86"
     mkdir -p "$NT4"
-    for f in nvx_nt4.inf nvxmp.sys nvxdisp.dll; do
+    # GSP firmware is linked into nvxmp.sys; no separate firmware files.
+    for f in nvx_nt4.inf install.bat nvx_nt4_driver.reg nvxmp.sys nvxdisp.dll; do
         copy "$ROOT/dist_nt4/$f" "$NT4/$f"
     done
-    for f in gsp_ga10x.bin gsp_tu10x.bin; do
-        if [[ -s "$ROOT/dist32/$f" ]]; then
-            copy "$ROOT/dist32/$f" "$NT4/$f"
-        else
-            copy "$ROOT/dist_full/$f" "$NT4/$f"
-        fi
+    mkdir -p "$NT4/3d"
+    for f in nvxogl32.dll d3d9.dll mesa99.dll nvx_nt4_3d.reg; do
+        copy "$ROOT/dist_nt4/3d/$f" "$NT4/3d/$f"
     done
     set_inf_version "$NT4/nvx_nt4.inf"
-    cat > "$NT4/README.txt" <<EOF
+    sed 's/$/\r/' > "$NT4/README.txt" <<EOF
 NVX Windows NT 4.0 x86 experimental package v$VERSION
 
-Experimental NT 4.0 miniport and display driver package. Install via
-Display Properties -> Settings -> Display Type -> Change -> Have Disk
-and point to nvx_nt4.inf, then reboot. No VNC files.
+Requires Windows NT 4.0 (Service Pack 6a recommended) on a Turing or Ampere
+GPU. Experimental: tested on one RTX 3070 only.
+
+Install: log on as an administrator, run install.bat from this directory and
+restart. It copies nvxmp.sys and nvxdisp.dll, registers the miniport with a
+1024x768x32 default mode, and installs the OpenGL ICD (nvxogl32.dll) and
+Gallium Nine Direct3D 9 runtime (d3d9.dll, mesa99.dll) from 3d\.
+
+nvx_nt4.inf is for Display Properties - Settings - Display Type - Change -
+Have Disk. That path has not been tested; install.bat is the tested method.
+
+Other display miniports remain installed. If another adapter claims the
+display, disable its driver in Control Panel - Devices.
+
+NT 4.0 does not enable SSE for applications; install.bat sets
+GALLIUM_OVERRIDE_CPU_CAPS=nosse system-wide for the Mesa runtime.
 EOF
     make_zip 'NVX-WindowsNT4-x86-experimental' "$NT4"
 fi

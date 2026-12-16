@@ -74,3 +74,8 @@ autoretry.out
 *.cer
 *.pem
 /release_packages/
+# Generated NT4 staging (sources live in src_nt4/)
+/dist_nt4/install.bat
+/dist_nt4/*.reg
+/dist_nt4/3d/
+/src_nt4/build/

@@ -7,10 +7,31 @@
 
 static void write_complete_marker(const char *text);
 
+/* NT (NT4 test runs) has no Win98 WINVBE attach-on-mode-set; the display
+ * driver already owns the boot mode, so the Win98 mode-selection and
+ * recommit steps are skipped there. */
+static BOOL running_on_nt(void)
+{
+    return (GetVersion() & 0x80000000u) == 0;
+}
+
 static void report(const char *text)
 {
     DWORD written;
-    HANDLE serial = CreateFileA("\\\\.\\COM1", GENERIC_WRITE,
+    HANDLE log = CreateFileA("C:\\test_accel\\win98\\runner.log",
+        GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE serial;
+    if (log != INVALID_HANDLE_VALUE) {
+        SetFilePointer(log, 0, NULL, FILE_END);
+        WriteFile(log, text, (DWORD)strlen(text), &written, NULL);
+        CloseHandle(log);
+    }
+    /* User-mode COM1 writes can block against the miniport's direct UART
+     * use on NT; the NT runner relies on runner.log instead. */
+    if (running_on_nt())
+        return;
+    serial = CreateFileA("\\\\.\\COM1", GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (serial != INVALID_HANDLE_VALUE) {
         WriteFile(serial, text, (DWORD)strlen(text), &written, NULL);
@@ -643,8 +664,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
         return 0;
     }
     report("[WIN98-GFX-TEST] runner begin\r\n");
-    select_native_mode();   /* WINVBE attaches OpenRM on demand for the native mode */
-    ensure_opengl_icd_registration();
+    if (!running_on_nt())
+        select_native_mode();   /* WINVBE attaches OpenRM on demand for the native mode */
+    if (!running_on_nt())
+        ensure_opengl_icd_registration();
     enable_winedd_for_tests();
     enable_nine_for_test();
     if (GetFileAttributesA("C:\\test_accel\\win98\\3dmark03-once.txt") !=
@@ -683,7 +706,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
     /* Nine presents through the WGL/GDI window path on Win98. Force the
        desktop to repaint after its test window is destroyed so a stale
        invalidated region cannot look like a scanout failure. */
-    recommit_current_display_mode();
+    if (!running_on_nt())
+        recommit_current_display_mode();
     repaint_desktop("after Nine");
     result &= run_test("antigravity.exe", "--2d-only", "GDI-2D-POST-NINE", 30000);
     repaint_desktop("after post-Nine GDI");

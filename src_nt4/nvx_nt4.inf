@@ -443,6 +443,7 @@ AddService = nvxmp, 0x00000002, NvxNt4_Service
 ServiceType   = 1
 StartType     = 1
 ErrorControl  = 0
+LoadOrderGroup = Video
 ServiceBinary = %12%\nvxmp.sys
 
 [NvxNt4_Inst.SoftwareSettings]
@@ -451,6 +452,14 @@ AddReg = NvxNt4_SoftwareDeviceSettings
 [NvxNt4_SoftwareDeviceSettings]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, nvxdisp
 HKR,, VgaCompatible,           %REG_DWORD%,    0
+; NT4 GDI loads the display DLL only when a default mode is present.
+HKR,, DefaultSettings.BitsPerPel,  %REG_DWORD%, 32
+HKR,, DefaultSettings.XResolution, %REG_DWORD%, 1024
+HKR,, DefaultSettings.YResolution, %REG_DWORD%, 768
+HKR,, DefaultSettings.VRefresh,    %REG_DWORD%, 60
+HKR,, DefaultSettings.Flags,       %REG_DWORD%, 0
+HKR,, DefaultSettings.XPanning,    %REG_DWORD%, 0
+HKR,, DefaultSettings.YPanning,    %REG_DWORD%, 0
 
 [NvxNt4.Miniport]
 nvxmp.sys

@@ -310,6 +310,199 @@ void NvxMdlFreeRmBacking(void *mdlHandle, void *contiguousVirtual,
     }
 }
 
+/* NT4 cannot delete MmMapLockedPages user mappings when a process exits: its
+ * address-space teardown looks the pages up in the process working set,
+ * walks off the end of the list and bugchecks (0xA in MiLocateWsle at
+ * IRQL 2). XP removes such mappings itself. On NT4 every user mapping is
+ * recorded here and a process's leftover mappings are removed from the
+ * process-exit notification, which runs in that process before its address
+ * space is deleted. A later unmap of a removed entry is then skipped. */
+#define NVX_USER_MAP_SLOTS 4096U
+#define NVX_DEAD_PROCESS_SLOTS 64U
+typedef struct {
+    PVOID User;
+    PMDL Mdl;
+    PVOID Process;
+} NVX_USER_MAP;
+static NVX_USER_MAP g_NvxUserMaps[NVX_USER_MAP_SLOTS];
+static PVOID g_NvxDeadProcesses[NVX_DEAD_PROCESS_SLOTS];
+static ULONG g_NvxDeadNext;
+static KSPIN_LOCK g_NvxUserMapLock;
+static BOOLEAN g_NvxTrackUserMaps;
+
+extern NTSTATUS NTAPI PsLookupProcessByProcessId(HANDLE ProcessId,
+                                                 PVOID *Process);
+extern NTSTATUS NTAPI PsSetCreateProcessNotifyRoutine(
+    VOID (NTAPI *routine)(HANDLE, HANDLE, BOOLEAN), BOOLEAN remove);
+extern BOOLEAN NTAPI PsGetVersion(PULONG major, PULONG minor, PULONG build,
+                                  PVOID csdVersion);
+extern VOID NTAPI KeAttachProcess(PVOID process);
+extern VOID NTAPI KeDetachProcess(VOID);
+extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
+
+static PVOID NvxMdlMapUserTracked(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
+{
+    PVOID user;
+    PVOID process;
+    KIRQL irql;
+    ULONG i;
+    if (!g_NvxTrackUserMaps)
+        return MmMapLockedPagesSpecifyCache(mdl, UserMode, cacheType, NULL,
+                                            FALSE, NormalPagePriority);
+    process = IoGetCurrentProcess();
+    KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+    for (i = 0; i < NVX_USER_MAP_SLOTS; i++) {
+        if (!g_NvxUserMaps[i].Mdl) {
+            g_NvxUserMaps[i].Mdl = mdl;
+            g_NvxUserMaps[i].User = NULL;
+            g_NvxUserMaps[i].Process = process;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    if (i == NVX_USER_MAP_SLOTS) {
+        LogStr("NVX [USER-MAP]: tracking table full; mapping refused\n");
+        return NULL;
+    }
+    user = MmMapLockedPagesSpecifyCache(mdl, UserMode, cacheType, NULL,
+                                        FALSE, NormalPagePriority);
+    KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+    if (user)
+        g_NvxUserMaps[i].User = user;
+    else
+        g_NvxUserMaps[i].Mdl = NULL;
+    KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    return user;
+}
+
+static void NvxMdlUnmapUserTracked(PVOID user, PMDL mdl)
+{
+    PVOID process;
+    KIRQL irql;
+    ULONG i;
+    BOOLEAN found = FALSE;
+    if (!g_NvxTrackUserMaps) {
+        MmUnmapLockedPages(user, mdl);
+        return;
+    }
+    process = IoGetCurrentProcess();
+    KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+    for (i = 0; i < NVX_USER_MAP_SLOTS; i++) {
+        if (g_NvxUserMaps[i].Mdl == mdl && g_NvxUserMaps[i].User == user &&
+            g_NvxUserMaps[i].Process == process) {
+            g_NvxUserMaps[i].Mdl = NULL;
+            g_NvxUserMaps[i].User = NULL;
+            g_NvxUserMaps[i].Process = NULL;
+            found = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    /* Not found: already removed when its process exited. */
+    if (found)
+        MmUnmapLockedPages(user, mdl);
+}
+
+static VOID NTAPI NvxMdlProcessNotify(HANDLE parentId, HANDLE processId,
+                                      BOOLEAN create)
+{
+    PVOID process = NULL;
+    BOOLEAN attached = FALSE, referenced = FALSE;
+    KIRQL irql;
+    ULONG i, removed = 0;
+    (void)parentId;
+    /* NT4 notifies an exiting process from its own last thread; use it
+     * directly rather than looking up a process that is already exiting. */
+    if (PsGetCurrentProcessId() == processId) {
+        process = IoGetCurrentProcess();
+    } else {
+        if (PsLookupProcessByProcessId(processId, &process) != STATUS_SUCCESS) {
+            if (!create) {
+                LogStr("NVX [USER-MAP]: exit notify lookup failed pid=");
+                LogHex((ULONG_PTR)processId);LogStr("\n");
+            }
+            return;
+        }
+        referenced = TRUE;
+    }
+    KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+    for (i = 0; i < NVX_DEAD_PROCESS_SLOTS; i++)
+        if (g_NvxDeadProcesses[i] == process)
+            g_NvxDeadProcesses[i] = NULL; /* EPROCESS address reused */
+    if (!create) {
+        g_NvxDeadProcesses[g_NvxDeadNext] = process;
+        g_NvxDeadNext = (g_NvxDeadNext + 1U) % NVX_DEAD_PROCESS_SLOTS;
+    }
+    KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    if (!create) {
+        if (process != IoGetCurrentProcess()) {
+            KeAttachProcess(process);
+            attached = TRUE;
+        }
+        for (;;) {
+            PVOID user = NULL;
+            PMDL mdl = NULL;
+            KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+            for (i = 0; i < NVX_USER_MAP_SLOTS; i++) {
+                if (g_NvxUserMaps[i].Mdl && g_NvxUserMaps[i].User &&
+                    g_NvxUserMaps[i].Process == process) {
+                    user = g_NvxUserMaps[i].User;
+                    mdl = g_NvxUserMaps[i].Mdl;
+                    g_NvxUserMaps[i].Mdl = NULL;
+                    g_NvxUserMaps[i].User = NULL;
+                    g_NvxUserMaps[i].Process = NULL;
+                    break;
+                }
+            }
+            KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+            if (!mdl)
+                break;
+            MmUnmapLockedPages(user, mdl);
+            removed++;
+        }
+        if (attached)
+            KeDetachProcess();
+        LogStr("NVX [USER-MAP]: exiting pid=");LogHex((ULONG_PTR)processId);
+        LogStr(" removed user mappings=");LogHex(removed);LogStr("\n");
+    }
+    if (referenced)
+        ObDereferenceObject(process);
+}
+
+/* Called once from DriverEntry. Only NT4 needs the exit-time cleanup. */
+void NvxMdlInstallExitTracking(void)
+{
+    ULONG major = 0, minor = 0;
+    (void)PsGetVersion(&major, &minor, NULL, NULL);
+    if (major >= 5 || g_NvxTrackUserMaps)
+        return;
+    KeInitializeSpinLock(&g_NvxUserMapLock);
+    if (PsSetCreateProcessNotifyRoutine(NvxMdlProcessNotify, FALSE) !=
+        STATUS_SUCCESS) {
+        LogStr("NVX [USER-MAP]: process notify registration failed\n");
+        return;
+    }
+    g_NvxTrackUserMaps = TRUE;
+    LogStr("NVX [USER-MAP]: NT4 exit-time user mapping cleanup enabled\n");
+}
+
+/* For the NT4 PsGetProcessExitStatus shim: TRUE once the process-exit
+ * notification has run for this process. */
+int NvxMdlProcessHasExited(void *process)
+{
+    KIRQL irql;
+    ULONG i;
+    int exited = 0;
+    if (!g_NvxTrackUserMaps || !process)
+        return 0;
+    KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+    for (i = 0; i < NVX_DEAD_PROCESS_SLOTS; i++)
+        if (g_NvxDeadProcesses[i] == process)
+            exited = 1;
+    KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    return exited;
+}
+
 void *NvxMdlMapRmBacking(void *mdlHandle, int userMode,
                          unsigned long cacheType)
 {
@@ -319,17 +512,32 @@ void *NvxMdlMapRmBacking(void *mdlHandle, int userMode,
         NVX_LARGE_MAPPED_BACKING *large = (void *)((ULONG_PTR)mdlHandle & ~(ULONG_PTR)1U);
         return userMode ? NULL : large->Virtual;
     }
+    /* The NT4 shim backs MmAllocatePagesForMdl with non-paged pool. That
+       memory already has a permanent kernel address; NT4 has too few system
+       PTEs to alias a 14 MB channel backing again. XP MDLs never set this. */
+    if (!userMode && (((PMDL)mdlHandle)->MdlFlags & MDL_SOURCE_IS_NONPAGED_POOL))
+        return (PUCHAR)((PMDL)mdlHandle)->StartVa +
+               ((PMDL)mdlHandle)->ByteOffset;
+    if (userMode)
+        return NvxMdlMapUserTracked((PMDL)mdlHandle,
+                                    (MEMORY_CACHING_TYPE)cacheType);
     return MmMapLockedPagesSpecifyCache(
-        (PMDL)mdlHandle, userMode ? UserMode : KernelMode,
+        (PMDL)mdlHandle, KernelMode,
         (MEMORY_CACHING_TYPE)cacheType, NULL, FALSE, NormalPagePriority);
 }
 
 void NvxMdlUnmapRmBacking(void *mdlHandle, void *address, int userMode,
                           int contiguous)
 {
-    if (mdlHandle && !NvxMdlIsLargeMapped(mdlHandle) &&
-        address && (userMode || !contiguous))
-        MmUnmapLockedPages(address, (PMDL)mdlHandle);
+    if (mdlHandle && !NvxMdlIsLargeMapped(mdlHandle) && !userMode &&
+        (((PMDL)mdlHandle)->MdlFlags & MDL_SOURCE_IS_NONPAGED_POOL))
+        return;
+    if (mdlHandle && !NvxMdlIsLargeMapped(mdlHandle) && address) {
+        if (userMode)
+            NvxMdlUnmapUserTracked(address, (PMDL)mdlHandle);
+        else if (!contiguous)
+            MmUnmapLockedPages(address, (PMDL)mdlHandle);
+    }
 }
 
 void *NvxMdlMapUser(void *mdlHandle)
@@ -337,15 +545,14 @@ void *NvxMdlMapUser(void *mdlHandle)
     PMDL mdl = (PMDL)mdlHandle;
     if (!mdl)
         return NULL;
-    return MmMapLockedPagesSpecifyCache(mdl, UserMode, MmWriteCombined,
-                                        NULL, FALSE, NormalPagePriority);
+    return NvxMdlMapUserTracked(mdl, MmWriteCombined);
 }
 
 void NvxMdlUnmapUser(void *mdlHandle, void *userVirtual)
 {
     PMDL mdl = (PMDL)mdlHandle;
     if (mdl && userVirtual)
-        MmUnmapLockedPages(userVirtual, mdl);
+        NvxMdlUnmapUserTracked(userVirtual, mdl);
 }
 
 /* Map an existing non-paged kernel range (for example an OpenRM system-memory
@@ -365,8 +572,7 @@ void *NvxMdlMapKernelRangeUser(void *kernelVa, unsigned long bytes,
     if (!mdl)
         return NULL;
     MmBuildMdlForNonPagedPool(mdl);
-    user = MmMapLockedPagesSpecifyCache(mdl, UserMode, MmWriteCombined,
-                                        NULL, FALSE, NormalPagePriority);
+    user = NvxMdlMapUserTracked(mdl, MmWriteCombined);
     if (!user) {
         IoFreeMdl(mdl);
         return NULL;
@@ -381,7 +587,7 @@ void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual)
     if (!mdl)
         return;
     if (userVirtual)
-        MmUnmapLockedPages(userVirtual, mdl);
+        NvxMdlUnmapUserTracked(userVirtual, mdl);
     IoFreeMdl(mdl);
 }
 

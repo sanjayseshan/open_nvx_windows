@@ -54,21 +54,7 @@ DrvEnableDriver(
 
     pded->c = sizeof(DrvFunctionTable) / sizeof(DRVFN);
     pded->pdrvfn = DrvFunctionTable;
-#ifdef NVX_NT4_DROP_MASK
-    /* Diagnostic: on NT4, drop optional DDI entries selected by the mask
-       (bit = INDEX_Drv*). */
-    if (iEngineVersion < DDI_DRIVER_VERSION_NT5) {
-        static DRVFN nt4Table[sizeof(DrvFunctionTable) / sizeof(DRVFN)];
-        ULONG i, n = 0;
-        for (i = 0; i < sizeof(DrvFunctionTable) / sizeof(DRVFN); i++) {
-            ULONG idx = DrvFunctionTable[i].iFunc;
-            if (idx < 64 && (((unsigned long long)(NVX_NT4_DROP_MASK) >> idx) & 1)) continue;
-            nt4Table[n++] = DrvFunctionTable[i];
-        }
-        pded->c = n;
-        pded->pdrvfn = nt4Table;
-    }
-#endif
+
 #ifdef _WIN64
     pded->iDriverVersion = DDI_DRIVER_VERSION_NT5_01;
 #else

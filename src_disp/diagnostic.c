@@ -69,9 +69,6 @@ VOID NvxDispFlushMiniportLog(HANDLE hDriver)
     static CHAR chunk[4096];
     ULONG returned;
     if (!hDriver) return;
-#ifdef NVX_NT4_NO_DIAG_IOCTL
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) return;
-#endif
     for (int iter = 0; iter < 64; ++iter) {
         returned = 0;
         ULONG status = EngDeviceIoControl(hDriver, IOCTL_NVX_GET_LOG,
@@ -176,9 +173,6 @@ static VOID NvxDispDebugPrint(PCHAR format, ...)
 }
 VOID NvxDispLogEvent(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
 {
-#ifdef NVX_NT4_NO_LOG
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) return;
-#endif
     NvxDispDebugPrint("stage=%08lx v0=%08lx v1=%08lx v2=%08lx\n",
         stage, value0, value1, value2);
 #ifdef NVX_DISP_SERIAL_DIAGNOSTIC
@@ -217,9 +211,6 @@ VOID NvxDispFlushMiniportLog(HANDLE hDriver)
 {
     ULONG returned;
     NVX_DIAGNOSTIC_TRACE trace = {0,0,0,0};
-#ifdef NVX_NT4_NO_DIAG_IOCTL
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) return;
-#endif
     /* The miniport flushes its resident log when processing this IOCTL. */
     (void)EngDeviceIoControl(hDriver, IOCTL_NVX_DIAGNOSTIC_TRACE,
         &trace, sizeof(trace), NULL, 0, &returned);

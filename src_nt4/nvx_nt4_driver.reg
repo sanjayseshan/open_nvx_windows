@@ -1,0 +1,34 @@
+REGEDIT4
+
+; Display miniport service and its display driver binding. NT 4.0 regedit
+; widens hex(7) data from ANSI, so REG_MULTI_SZ bytes are written as ANSI
+; ("nvxdisp\0\0"), not UTF-16.
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\nvxmp]
+"Type"=dword:00000001
+"Start"=dword:00000001
+"ErrorControl"=dword:00000000
+"Group"="Video"
+"ImagePath"="System32\\drivers\\nvxmp.sys"
+
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\nvxmp\Device0]
+"InstalledDisplayDrivers"=hex(7):6e,76,78,64,69,73,70,00,00
+"VgaCompatible"=dword:00000000
+"DefaultSettings.BitsPerPel"=dword:00000020
+"DefaultSettings.XResolution"=dword:00000400
+"DefaultSettings.YResolution"=dword:00000300
+"DefaultSettings.VRefresh"=dword:0000003c
+"DefaultSettings.Flags"=dword:00000000
+"DefaultSettings.XPanning"=dword:00000000
+"DefaultSettings.YPanning"=dword:00000000
+
+; NT4 GDI reads the mode from the current hardware profile; without these
+; values it never loads the display driver. VRefresh must name a rate the
+; driver reports (1 = "default" matches nothing and GDI falls back to VGA).
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Hardware Profiles\Current\System\CurrentControlSet\Services\nvxmp\Device0]
+"DefaultSettings.BitsPerPel"=dword:00000020
+"DefaultSettings.XResolution"=dword:00000400
+"DefaultSettings.YResolution"=dword:00000300
+"DefaultSettings.VRefresh"=dword:0000003c
+"DefaultSettings.Flags"=dword:00000000
+"DefaultSettings.XPanning"=dword:00000000
+"DefaultSettings.YPanning"=dword:00000000

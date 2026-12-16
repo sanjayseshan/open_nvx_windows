@@ -146,6 +146,23 @@ openrm-production-driver: libvideoprt.a
 	cp $(OPENRM_FULL_DRIVER_OUT)/nvxmp-openrm.sys nvxmp.sys
 	cp $(OPENRM_FULL_DRIVER_OUT)/nvxmp-openrm32.sys nvxmp32.sys
 
+# Windows NT 4.0 x86 miniport: the production link plus the NT4 import shim
+# (src_nt4/nvx_nt4_shim.o) and a 4.0 subsystem stamp. src_nt4's `dist`
+# applies the NT4 PE version/checksum fixup.
+OPENRM_NT4_OUT ?= /tmp/nvx-openrm-nt4
+.PHONY: openrm-nt4-driver
+openrm-nt4-driver: libvideoprt.a
+	$(MAKE) -C ../src_nt4 all
+	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=4.0 \
+	NVX_EXTRA_LINK_OBJECTS=$(abspath ../src_nt4/build/nvx_nt4_shim.o) \
+	NVX_OPENRM_UNLOAD_STALE_WPR2=1 \
+	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
+	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
+	NVX_OPENRM_RELINK=$(OPENRM_RELINK) \
+	NVX_OPENRM_KEEP_OUTPUT=1 \
+	NVX_OPENRM_OUTPUT_DIR=$(OPENRM_NT4_OUT) \
+	./tools/compile_openrm_manifest.sh
+
 # Compile the upstream NVKMS and DPLib sources with both XP toolchains. This
 # validates source compatibility; linking/runtime still require XP OS shims.
 NVKMS_XP_OUT ?= /tmp/nvx-nvkms-xp

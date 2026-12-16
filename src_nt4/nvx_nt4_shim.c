@@ -139,6 +139,41 @@ void __stdcall MmFreeContiguousMemorySpecifyCache(void *BaseAddress,
 }
 NT4_IMP(MmFreeContiguousMemorySpecifyCache@12);
 
+/*
+ * NT4 has no MmAllocatePagesForMdl. Non-paged pool alone is far too small
+ * for RM/GSP plus Mesa's system buffers (every allocation, even 4 KiB,
+ * failed with NO_MEMORY a few frames into WGL gears). At IRQL <= APC_LEVEL
+ * back the MDL with paged pool locked by MmProbeAndLockPages; fall back to
+ * non-paged pool otherwise. Both kinds keep a valid system VA, so the MDL
+ * is marked MDL_SOURCE_IS_NONPAGED_POOL and kernel maps reuse that VA.
+ */
+#define NT4_MDL_PAGES_LOCKED 0x0002
+#define NT4_MDL_SOURCE_IS_NONPAGED_POOL 0x0004
+#define NT4_PAGED_LOCK_CAP (256u * 1024u * 1024u)
+
+extern void __stdcall MmProbeAndLockPages(NT4_MDL *Mdl, uint8_t AccessMode, uint32_t Operation);
+extern void __stdcall MmUnlockPages(NT4_MDL *Mdl);
+extern uint8_t __stdcall KeGetCurrentIrql(void);
+extern void LogStr(const char *s);
+extern void LogHex(uint64_t v);
+
+static volatile long g_nt4PagedLockedBytes;
+static volatile long g_nt4NonPagedBytes;
+static volatile long g_nt4AllocFailLogs;
+
+static void nt4_log_alloc_failure(size_t bytes)
+{
+    if (__sync_fetch_and_add(&g_nt4AllocFailLogs, 1) >= 16)
+        return;
+    LogStr("NVX [NT4-PAGES]: allocation failed bytes=");
+    LogHex(bytes);
+    LogStr(" paged-locked=");
+    LogHex((uint32_t)g_nt4PagedLockedBytes);
+    LogStr(" nonpaged=");
+    LogHex((uint32_t)g_nt4NonPagedBytes);
+    LogStr("\n");
+}
+
 NT4_MDL *__stdcall MmAllocatePagesForMdl(uint64_t LowAddress,
                                          uint64_t HighAddress,
                                          uint64_t SkipBytes,
@@ -149,24 +184,58 @@ NT4_MDL *__stdcall MmAllocatePagesForMdl(uint64_t LowAddress,
     (void)SkipBytes;
     if (TotalBytes == 0)
         return NULL;
+    TotalBytes = (TotalBytes + 0xFFFu) & ~(size_t)0xFFFu;
+
+    if (KeGetCurrentIrql() <= 1 /* APC_LEVEL */ &&
+        (uint32_t)g_nt4PagedLockedBytes + TotalBytes <= NT4_PAGED_LOCK_CAP) {
+        void *va = ExAllocatePoolWithTag(1 /* PagedPool */, TotalBytes, 0x5034544EU);
+        if (va) {
+            NT4_MDL *mdl = IoAllocateMdl(va, (uint32_t)TotalBytes, 0, 0, NULL);
+            if (mdl) {
+                /* Fault every page in first so the lock below only pins
+                 * resident pages. */
+                for (size_t off = 0; off < TotalBytes; off += 0x1000)
+                    ((volatile uint8_t *)va)[off] = 0;
+                MmProbeAndLockPages(mdl, 0 /* KernelMode */, 2 /* IoModifyAccess */);
+                mdl->MappedSystemVa = va;
+                mdl->MdlFlags |= NT4_MDL_SOURCE_IS_NONPAGED_POOL;
+                __sync_fetch_and_add(&g_nt4PagedLockedBytes, (long)TotalBytes);
+                return mdl;
+            }
+            ExFreePool(va);
+        }
+    }
+
     void *va = ExAllocatePoolWithTag(0 /* NonPagedPool */, TotalBytes, 0x4D34544EU);
-    if (!va)
+    if (!va) {
+        nt4_log_alloc_failure(TotalBytes);
         return NULL;
+    }
     NT4_MDL *mdl = IoAllocateMdl(va, (uint32_t)TotalBytes, 0, 0, NULL);
     if (!mdl) {
         ExFreePool(va);
         return NULL;
     }
     MmBuildMdlForNonPagedPool(mdl);
+    __sync_fetch_and_add(&g_nt4NonPagedBytes, (long)TotalBytes);
     return mdl;
 }
 NT4_IMP(MmAllocatePagesForMdl@28);
 
 void __stdcall MmFreePagesFromMdl(NT4_MDL *MemoryDescriptorList)
 {
-    if (!MemoryDescriptorList)
+    NT4_MDL *mdl = MemoryDescriptorList;
+    if (!mdl)
         return;
-    void *va = (void *)((uint8_t *)MemoryDescriptorList->StartVa + MemoryDescriptorList->ByteOffset);
+    void *va = (void *)((uint8_t *)mdl->StartVa + mdl->ByteOffset);
+    long bytes = (long)((mdl->ByteCount + 0xFFFu) & ~0xFFFu);
+    if (mdl->MdlFlags & NT4_MDL_PAGES_LOCKED) {
+        mdl->MdlFlags &= ~NT4_MDL_SOURCE_IS_NONPAGED_POOL;
+        MmUnlockPages(mdl);
+        __sync_fetch_and_sub(&g_nt4PagedLockedBytes, bytes);
+    } else {
+        __sync_fetch_and_sub(&g_nt4NonPagedBytes, bytes);
+    }
     if (va)
         ExFreePool(va);
 }
@@ -178,13 +247,14 @@ uint32_t __stdcall RtlRandomEx(uint32_t *Seed)
 }
 NT4_IMP(RtlRandomEx@4);
 
-/* XP-only export used by the dead-3D-client reaper. NT4 has no 3D clients and
- * no stable EPROCESS ExitStatus offset to read, so report STATUS_PENDING
- * (process still active); the reaper then never reclaims on NT4. */
+/* XP-only export used by the dead-3D-client reaper. NT4 has no stable
+ * EPROCESS ExitStatus offset; the miniport's process-exit notification
+ * (nvx_mdl.c) records exiting processes instead. Report exited (0) for
+ * those and STATUS_PENDING (still running) for every other process. */
+extern int NvxMdlProcessHasExited(void *process);
 int32_t __stdcall PsGetProcessExitStatus(void *Process)
 {
-    (void)Process;
-    return 0x103;
+    return NvxMdlProcessHasExited(Process) ? 0 : 0x103;
 }
 NT4_IMP(PsGetProcessExitStatus@4);
 

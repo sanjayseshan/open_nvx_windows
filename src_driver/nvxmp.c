@@ -7443,6 +7443,11 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
            " (OpenRM 535 unified v2; diagnostic trace profile H; full function trace, FWSEC DMA, channel-fence, and display-topology fixes)\n");
     LogStr("========================================\n");
 
+#if !defined(NVX_OPENRM_OS_WIN98)
+    /* NT4 only (no-op on XP): unmap leftover user mappings at process exit. */
+    NvxMdlInstallExitTracking();
+#endif
+
     VideoPortZeroMemory(&hwInitData, sizeof(VIDEO_HW_INITIALIZATION_DATA));
 
     hwInitData.HwInitDataSize = sizeof(VIDEO_HW_INITIALIZATION_DATA);

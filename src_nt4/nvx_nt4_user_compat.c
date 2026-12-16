@@ -101,7 +101,21 @@ static BOOL WINAPI nt4_GlobalMemoryStatusEx(NT4_MEMSTATUSEX *s)
     s->ullAvailExtendedVirtual = 0;
     return TRUE;
 }
+static BOOL WINAPI nt4_Module32First(HANDLE h, LPMODULEENTRY32 me)
+{
+    typedef BOOL (WINAPI *fn_t)(HANDLE, LPMODULEENTRY32);
+    fn_t f = (fn_t)nvx_real("kernel32.dll", "Module32First");
+    return f ? f(h, me) : FALSE;
+}
+static BOOL WINAPI nt4_Module32Next(HANDLE h, LPMODULEENTRY32 me)
+{
+    typedef BOOL (WINAPI *fn_t)(HANDLE, LPMODULEENTRY32);
+    fn_t f = (fn_t)nvx_real("kernel32.dll", "Module32Next");
+    return f ? f(h, me) : FALSE;
+}
 NVX_STD(AddVectoredExceptionHandler, 8, nt4_AddVEH);
+NVX_STD(Module32First, 8, nt4_Module32First);
+NVX_STD(Module32Next, 8, nt4_Module32Next);
 NVX_STD(RemoveVectoredExceptionHandler, 4, nt4_RemoveVEH);
 NVX_STD(CreateToolhelp32Snapshot, 8, nt4_Toolhelp);
 NVX_STD(Thread32First, 8, nt4_Thread32First);
@@ -147,6 +161,21 @@ static BOOL WINAPI nt4_EnumDisplaySettingsExA(LPCSTR dev, DWORD mode, DEVMODEA *
     fn_t f = (fn_t)nvx_real("user32.dll", "EnumDisplaySettingsExA");
     return f ? f(dev, mode, dm, fl) : EnumDisplaySettingsA(dev, mode, dm);
 }
+typedef BOOL (CALLBACK *NT4_MONENUMPROC)(HMONITOR, HDC, LPRECT, LPARAM);
+static BOOL WINAPI nt4_EnumDisplayMonitors(HDC dc, LPCRECT clip, NT4_MONENUMPROC cb, LPARAM data)
+{
+    typedef BOOL (WINAPI *fn_t)(HDC, LPCRECT, NT4_MONENUMPROC, LPARAM);
+    fn_t f = (fn_t)nvx_real("user32.dll", "EnumDisplayMonitors");
+    RECT r;
+    if (f) return f(dc, clip, cb, data);
+    if (!cb) return FALSE;
+    r.left = 0; r.top = 0;
+    r.right = GetSystemMetrics(SM_CXSCREEN);
+    r.bottom = GetSystemMetrics(SM_CYSCREEN);
+    cb(NT4_PRIMARY, dc, &r, data);
+    return TRUE;
+}
+NVX_STD(EnumDisplayMonitors, 16, nt4_EnumDisplayMonitors);
 NVX_STD(MonitorFromWindow, 8, nt4_MonitorFromWindow);
 NVX_STD(MonitorFromPoint, 12, nt4_MonitorFromPoint);
 NVX_STD(GetMonitorInfoA, 8, nt4_GetMonitorInfoA);
@@ -186,3 +215,79 @@ static void *nt4_aligned_realloc(void *p, size_t size, size_t align)
 NVX_CDECL(_aligned_malloc, nt4_aligned_malloc);
 NVX_CDECL(_aligned_free, nt4_aligned_free);
 NVX_CDECL(_aligned_realloc, nt4_aligned_realloc);
+
+/* ---- NT4 opengl32 swap routing (ICD only) ----
+ * XP opengl32 presents a driver pixel format by calling the ICD's
+ * DrvSwapBuffers, which is where Mesa presents. NT4 opengl32 has no such
+ * call: it swaps driver formats through GDI32!GdiSwapBuffers, i.e. the
+ * display driver, which never sees Mesa's back buffer. When the ICD is
+ * loaded on NT4, point opengl32's GdiSwapBuffers import at the ICD's own
+ * DrvSwapBuffers. Nine links this file too; it exports no DrvSwapBuffers
+ * and is left alone. */
+static HMODULE nvx_self_module(void)
+{
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery((void *)nvx_self_module, &mbi, sizeof(mbi)))
+        return NULL;
+    return (HMODULE)mbi.AllocationBase;
+}
+
+static int nvx_patch_import(HMODULE module, const char *dll, const char *fn,
+                            void *replacement)
+{
+    BYTE *base = (BYTE *)module;
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_DATA_DIRECTORY *dir;
+    IMAGE_IMPORT_DESCRIPTOR *imp;
+    if (!module || dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return 0;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir->VirtualAddress)
+        return 0;
+    for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir->VirtualAddress);
+         imp->Name; imp++) {
+        IMAGE_THUNK_DATA *names, *iat;
+        if (lstrcmpiA((const char *)(base + imp->Name), dll))
+            continue;
+        if (!imp->OriginalFirstThunk)
+            return 0; /* bound without a name table: cannot match by name */
+        names = (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk);
+        iat = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+        for (; names->u1.AddressOfData; names++, iat++) {
+            IMAGE_IMPORT_BY_NAME *byName;
+            DWORD old;
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal))
+                continue;
+            byName = (IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
+            if (strcmp((const char *)byName->Name, fn))
+                continue;
+            if (!VirtualProtect(&iat->u1.Function, sizeof(iat->u1.Function),
+                                PAGE_READWRITE, &old))
+                return 0;
+            iat->u1.Function = (ULONG_PTR)replacement;
+            VirtualProtect(&iat->u1.Function, sizeof(iat->u1.Function), old,
+                           &old);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+__attribute__((constructor)) static void nvx_nt4_route_swap(void)
+{
+    OSVERSIONINFOA v;
+    FARPROC swap;
+    memset(&v, 0, sizeof(v));
+    v.dwOSVersionInfoSize = sizeof(v);
+    if (!GetVersionExA(&v) || v.dwPlatformId != VER_PLATFORM_WIN32_NT ||
+        v.dwMajorVersion != 4)
+        return;
+    swap = GetProcAddress(nvx_self_module(), "DrvSwapBuffers");
+    if (!swap)
+        return;
+    if (!nvx_patch_import(GetModuleHandleA("opengl32.dll"), "gdi32.dll",
+                          "GdiSwapBuffers", (void *)swap))
+        OutputDebugStringA("NVX: NT4 GdiSwapBuffers routing not installed\n");
+}

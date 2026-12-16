@@ -4,6 +4,11 @@ CC32 = i686-w64-mingw32-gcc
 CFLAGS = -Wall -Wextra -O2 -m32 -fno-builtin -fno-stack-protector
 OUT_DIR = build
 DIST_DIR = ../dist_nt4
+# NT4 miniport: the OpenRM link with nvx_nt4_shim.o (see package.sh), never
+# the XP x86 miniport.
+NT4_MINIPORT ?= $(OUT_DIR)/openrm/nvxmp-openrm32.sys
+NT4_DISPLAY ?= ../src_disp/nvxdisp32.dll
+NT4_3D_DIR ?= ../dist_nt4_3d
 
 all: $(OUT_DIR)/nvx_nt4_shim.o
 
@@ -13,14 +18,26 @@ $(OUT_DIR):
 $(OUT_DIR)/nvx_nt4_shim.o: nvx_nt4_shim.c | $(OUT_DIR)
 	$(CC32) $(CFLAGS) -c -o $@ nvx_nt4_shim.c
 
+# NT4 refuses system images whose PE checksum is stale, so the 4.0 version
+# stamp is applied to copies and the checksum recomputed.
 dist: all
+	@test -s $(NT4_MINIPORT) || { echo "missing NT4 miniport $(NT4_MINIPORT)" >&2; exit 1; }
+	@test -s $(NT4_DISPLAY) || { echo "missing display DLL $(NT4_DISPLAY)" >&2; exit 1; }
 	mkdir -p $(DIST_DIR)
-	cp -f nvx_nt4.inf $(DIST_DIR)/
-	cp -f $(OUT_DIR)/nvx_nt4_shim.o $(DIST_DIR)/
-	@if [ -f ../src_driver/nvxmp32.sys ]; then cp -f ../src_driver/nvxmp32.sys $(DIST_DIR)/nvxmp.sys; elif [ -f ../dist32/nvxmp.sys ]; then cp -f ../dist32/nvxmp.sys $(DIST_DIR)/nvxmp.sys; fi
-	@if [ -f ../dist32/nvxdisp.dll ]; then cp -f ../dist32/nvxdisp.dll $(DIST_DIR)/nvxdisp.dll; fi
+	cp -f nvx_nt4.inf install.bat nvx_nt4_driver.reg $(DIST_DIR)/
+	cp -f $(NT4_MINIPORT) $(DIST_DIR)/nvxmp.sys
+	cp -f $(NT4_DISPLAY) $(DIST_DIR)/nvxdisp.dll
+	python3 tools/pe_nt4.py $(DIST_DIR)/nvxmp.sys
+	python3 tools/pe_nt4.py $(DIST_DIR)/nvxdisp.dll
+	rm -rf $(DIST_DIR)/3d
+	@if [ -s $(NT4_3D_DIR)/nvxogl32.dll ] && [ -s $(NT4_3D_DIR)/d3d9.dll ] && \
+	    [ -s $(NT4_3D_DIR)/mesa99.dll ]; then \
+	    mkdir -p $(DIST_DIR)/3d && \
+	    cp -f $(NT4_3D_DIR)/nvxogl32.dll $(NT4_3D_DIR)/d3d9.dll \
+	          $(NT4_3D_DIR)/mesa99.dll nvx_nt4_3d.reg $(DIST_DIR)/3d/ ; \
+	else echo "NT4 3D DLLs not found in $(NT4_3D_DIR); staging 2D only"; fi
 
 clean:
-	rm -rf $(OUT_DIR)
+	rm -rf $(OUT_DIR)/nvx_nt4_shim.o
 
 .PHONY: all dist clean

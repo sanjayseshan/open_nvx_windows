@@ -14,9 +14,6 @@ static VOID NvxGdiTrace(HANDLE hDriver, ULONG stage, ULONG a, ULONG b, ULONG c)
     ULONG returned=0;
     ULONG traceStatus;
     NvxDispLogEvent(stage,a,b,c);
-#ifdef NVX_NT4_NO_DIAG_IOCTL
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) return;
-#endif
     trace.Stage=stage;trace.Value0=a;trace.Value1=b;trace.Value2=c;
     traceStatus=EngDeviceIoControl(hDriver,IOCTL_NVX_DIAGNOSTIC_TRACE,
         &trace,sizeof(trace),NULL,0,&returned);
@@ -185,12 +182,7 @@ DrvGetModes(
         pdm->dmLogPixels = 96;
         pdm->dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
                         DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS | DM_LOGPIXELS;
-#ifdef NVX_NT4_PLAIN
-        if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) {
-            pdm->dmLogPixels = 0;
-            pdm->dmFields &= ~DM_LOGPIXELS;
-        }
-#endif
+
 
         ModeInfoPtr = (PVIDEO_MODE_INFORMATION)(((ULONG_PTR)ModeInfoPtr) + ModeInfoSize);
         pdm = (LPDEVMODEW)(((ULONG_PTR)pdm) + dmStride);
@@ -259,8 +251,7 @@ DrvEnablePDEV(
     ULONG ModeInfoSize;
     PVIDEO_MODE_INFORMATION ModeInfo, ModeInfoPtr, SelectedMode = NULL;
     /* Fill full-size local copies and hand win32k only as many bytes as it
-       owns: NT4's GDIINFO/DEVINFO are shorter than the XP structures, and
-       writing past them corrupts win32k state (garbage system metrics). */
+       owns: NT4's GDIINFO/DEVINFO are shorter than the XP structures. */
     GDIINFO giLocal;
     DEVINFO diLocal;
     PGDIINFO pGdiInfo = &giLocal;
@@ -288,8 +279,11 @@ DrvEnablePDEV(
     }
 
     /* Recover a saved low-resolution startup choice when this board has a
-       BIOS-validated 1080p format. The user requested a 1080p primary. */
-    if(pdm->dmPelsWidth<=800 && pdm->dmPelsHeight<=600) {
+       BIOS-validated 1080p format. The user requested a 1080p primary.
+       XP only: NT4 GDI and its Display applet must get the mode they ask for
+       (ChangeDisplaySettings and the applet's mode test). */
+    if(g_NvxEngineVersion>=DDI_DRIVER_VERSION_NT5 &&
+       pdm->dmPelsWidth<=800 && pdm->dmPelsHeight<=600) {
         PVIDEO_MODE_INFORMATION candidate=ModeInfo;
         for(ULONG i=0;i<ModeCount;i++) {
             if(candidate->Length && candidate->VisScreenWidth==1920 &&
@@ -359,8 +353,9 @@ DrvEnablePDEV(
     pGdiInfo->ulTechnology      = DT_RASDISPLAY;
     /* NT4 passes a DEVMODE whose dmLogPixels is 0 (only the DefaultSettings
        registry fields are filled) and the miniport leaves the physical size
-       at 0. A zero DPI/size makes win32k's system font and dialog base units
-       collapse (0-height taskbar, 32767-wide dialogs), so default to 96 DPI. */
+       at 0: default to 96 DPI and derive the size from it. (NT4's garbage
+       system metrics were caused by the missing RCDATA 1 OEM block, see
+       nvx_version.rc, not by these values.) */
     {
         ULONG dpi=pdm->dmLogPixels;
         ULONG xmm=SelectedMode->XMillimeter, ymm=SelectedMode->YMillimeter;
@@ -369,9 +364,6 @@ DrvEnablePDEV(
         if(!ymm) ymm=(SelectedMode->VisScreenHeight*254UL+dpi*5UL)/(dpi*10UL);
         pGdiInfo->ulHorzSize        = xmm;
         pGdiInfo->ulVertSize        = ymm;
-#ifdef NVX_NT4_PLAIN
-        if (g_NvxEngineVersion >= DDI_DRIVER_VERSION_NT5)
-#endif
         pdm->dmLogPixels            = (USHORT)dpi;
         pGdiInfo->ulLogPixelsX      = dpi;
         pGdiInfo->ulLogPixelsY      = dpi;
@@ -440,9 +432,7 @@ DrvEnablePDEV(
     pdi->lfAnsiVarFont   = AnsiVariableFont;
     pdi->lfAnsiFixFont   = AnsiFixedFont;
     pdi->cFonts          = 0;
-    /* NT4's halftone setup misbehaves with a zero dither cell and corrupts
-       USER's system metrics (0-height taskbar, 32767-wide dialogs); use the
-       standard 8x8 cell as the NT4 sample/WINVBE drivers do. */
+    /* Standard 8x8 dither cell, as the DDK sample drivers report. */
     pdi->cxDither        = 8;
     pdi->cyDither        = 8;
     pdi->hpalDefault     = 0;
@@ -521,19 +511,6 @@ DrvEnablePDEV(
     }
 
     EngFreeMem(ModeInfo);
-#ifdef NVX_NT4_DUMP_CAPS
-    {
-        ULONG k, *g = (ULONG *)&giLocal, *d = (ULONG *)&diLocal;
-        for (k = 0; k < cjCaps / 4 && k < sizeof(giLocal) / 4; k += 3)
-            NvxDispLogEvent(0x200 + k, g[k], g[k + 1], g[k + 2]);
-        for (k = 0; k < cjDevInfo / 4 && k < sizeof(diLocal) / 4; k += 3)
-            NvxDispLogEvent(0x300 + k, d[k], d[k + 1], d[k + 2]);
-        NvxDispLogEvent(0x3FF, pdm->dmSize, pdm->dmFields, pdm->dmDriverExtra);
-        g = (ULONG *)pdm;
-        for (k = 0; k < 0xD4 / 4; k += 3)
-            NvxDispLogEvent(0x400 + k, g[k], g[k + 1], g[k + 2]);
-    }
-#endif
     memcpy(pdevcaps, &giLocal, cjCaps < sizeof(giLocal) ? cjCaps : sizeof(giLocal));
     memcpy(pdiOut, &diLocal, cjDevInfo < sizeof(diLocal) ? cjDevInfo : sizeof(diLocal));
     return (DHPDEV)ppdev;
@@ -604,9 +581,6 @@ DrvEnableSurface(
     }
 
     outBytes=0;
-#ifdef NVX_NT4_NO_DIAG_IOCTL
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) ioctlStatus=1; else
-#endif
     ioctlStatus=EngDeviceIoControl(ppdev->hDriver,IOCTL_NVX_SCANOUT_GPU_VA,NULL,0,
                           &ppdev->ScreenGpuVaBase,sizeof(ppdev->ScreenGpuVaBase),&outBytes);
     NvxGdiTrace(ppdev->hDriver,11,ioctlStatus,outBytes,
@@ -615,9 +589,6 @@ DrvEnableSurface(
         NVX_3D_QUERY_CAPS caps;
         ULONG capsStatus,capsBytes=0;
         memset(&caps,0,sizeof(caps));
-#ifdef NVX_NT4_NO_DIAG_IOCTL
-        if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) capsStatus=1; else
-#endif
         capsStatus=EngDeviceIoControl(ppdev->hDriver,IOCTL_NVX_3D_QUERY_CAPS,
                                       NULL,0,&caps,sizeof(caps),&capsBytes);
         NvxGdiTrace(ppdev->hDriver,18,capsStatus,
@@ -646,16 +617,6 @@ DrvEnableSurface(
             DrvDisableSurface(dhpdev);
             return NULL;
         }
-#ifdef NVX_NT4_DIRECT_FB
-        if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) {
-            /* Diagnostic: unshadowed linear framebuffer, as WINVBE on NT4. */
-            ppdev->ScreenPtr=ppdev->MappedFramebuffer;
-            ppdev->DirectFramebuffer=TRUE;
-            ppdev->PresentedPixels=NULL;
-            ppdev->PresentationValid=FALSE;
-            goto nvx_surface_memory_done;
-        }
-#endif
         ppdev->ScreenPtr=EngAllocMem(FL_ZERO_MEMORY,framebufferBytes,ALLOC_TAG);
         if (!ppdev->ScreenPtr) {
             DrvDisableSurface(dhpdev);
@@ -672,9 +633,6 @@ DrvEnableSurface(
         NvxDispLogEvent(haveGpuScanout?17:19,haveGpuScanout,
                         framebufferBytes,ppdev->ModeIndex);
     }
-#ifdef NVX_NT4_DIRECT_FB
-nvx_surface_memory_done:
-#endif
     ppdev->PresentationValid=FALSE;
 
     switch (ppdev->BitsPerPixel)
@@ -702,10 +660,6 @@ nvx_surface_memory_done:
 
     /* Keep the GDI hooks: on v109 the unhooked primary surface stayed black. */
     flHooks = HOOK_BITBLT | HOOK_COPYBITS | HOOK_TEXTOUT | HOOK_SYNCHRONIZE;
-#ifdef NVX_NT4_HOOK_MASK
-    if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5)
-        flHooks &= NVX_NT4_HOOK_MASK;
-#endif
 
     if (!EngAssociateSurface(hSurface, ppdev->hDevEng, flHooks))
     {
@@ -717,12 +671,6 @@ nvx_surface_memory_done:
     ppdev->hSurfEng = hSurface;
     {
         SURFOBJ *screenSurface=EngLockSurface(hSurface);
-#ifdef NVX_NT4_NO_INITIAL_UPLOAD
-        if (screenSurface && g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) {
-            EngUnlockSurface(screenSurface);
-            screenSurface = NULL;
-        }
-#endif
         if (screenSurface) {
             RECTL fullScreen={0,0,(LONG)ppdev->ScreenWidth,
                               (LONG)ppdev->ScreenHeight};
