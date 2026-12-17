@@ -4,6 +4,33 @@
 #include <windows.h>
 #include <winioctl.h>
 #include "nvx_3d_abi.h"
+
+#if defined(NVX_NT31)
+UCHAR NTAPI NvxNt31GetCurrentIrql(VOID);
+VOID NTAPI NvxNt31FlushWriteBuffer(VOID);
+PVOID NTAPI NvxNt31AllocatePoolWithTag(ULONG PoolType, SIZE_T Bytes,
+                                      ULONG Tag);
+#define VideoPortGetCurrentIrql NvxNt31GetCurrentIrql
+#define KeGetCurrentIrql NvxNt31GetCurrentIrql
+#define KeStallExecutionProcessor VideoPortStallExecution
+#define ExAllocatePoolWithTag NvxNt31AllocatePoolWithTag
+#undef InterlockedCompareExchange
+#undef InterlockedDecrement
+#undef InterlockedExchange
+#undef InterlockedIncrement
+#undef InterlockedCompareExchangePointer
+#undef InterlockedExchangePointer
+#define InterlockedCompareExchange(Destination, Exchange, Comparand) \
+    __sync_val_compare_and_swap((Destination), (Comparand), (Exchange))
+#define InterlockedDecrement(Addend) __sync_sub_and_fetch((Addend), 1)
+#define InterlockedExchange(Target, Value) \
+    __sync_lock_test_and_set((Target), (Value))
+#define InterlockedIncrement(Addend) __sync_add_and_fetch((Addend), 1)
+#define InterlockedCompareExchangePointer(Destination, Exchange, Comparand) \
+    __sync_val_compare_and_swap((Destination), (Comparand), (Exchange))
+#define InterlockedExchangePointer(Target, Value) \
+    __sync_lock_test_and_set((Target), (Value))
+#endif
 #include "include/nvx_openrm_rmapi_abi.h"
 
 #define FILE_DEVICE_VIDEO 0x00000023
@@ -569,11 +596,24 @@ VP_STATUS VPAPI VideoPortGetAccessRanges(
     PULONG Slot
 );
 
+VP_STATUS VPAPI VideoPortVerifyAccessRanges(
+    PVOID HwDeviceExtension,
+    ULONG NumAccessRanges,
+    PVIDEO_ACCESS_RANGE AccessRanges
+);
+
 VOID VideoPortDebugPrint(
     VIDEO_DEBUG_LEVEL DebugPrintLevel,
     PCSTR DebugMessage,
     ...
 );
+
+#if defined(NVX_NT31)
+/* NT 3.1 has no VideoPortDebugPrint export; serial diagnostics remain active. */
+VOID NTAPI NvxNt31DebugPrint(VIDEO_DEBUG_LEVEL DebugPrintLevel,
+                             PCSTR DebugMessage, ...);
+#define VideoPortDebugPrint NvxNt31DebugPrint
+#endif
 
 typedef struct _VIDEO_X86_BIOS_ARGUMENTS {
     ULONG Eax;

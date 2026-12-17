@@ -1,4 +1,12 @@
 #include <ddk/wdm.h>
+#if defined(NVX_NT31)
+#undef KeGetCurrentIrql
+#define KeGetCurrentIrql NvxNt31GetCurrentIrql
+extern UCHAR NTAPI NvxNt31GetCurrentIrql(VOID);
+#undef ExAllocatePoolWithTag
+#define ExAllocatePoolWithTag NvxNt31AllocatePoolWithTag
+extern PVOID NTAPI NvxNt31AllocatePoolWithTag(ULONG, SIZE_T, ULONG);
+#endif
 #include "nvx_mdl.h"
 
 extern void LogStr(const char *text);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and assemble release packages for all supported OS/arch targets:
-#   xp-x64, xp-x86, 9x, nt4, vista-x64, vista-x86 (and optional universal installer).
+#   xp-x64, xp-x86, 9x, nt4, nt31, vista-x64, vista-x86 (and optional universal installer).
 # Pass target names or --targets=... to prune which packages are built.
 set -euo pipefail
 
@@ -22,6 +22,7 @@ Targets (default: all, or NVX_PACKAGE_TARGETS=all|xp):
   xp-x86 | 2k-x86     Build Windows 2000/XP/2003 x86 (XDDM) ZIP
   9x | win98          Build Windows 98 SE (experimental) ZIP
   nt4                 Build Windows NT 4.0 x86 (experimental) ZIP
+  nt31                Build Windows NT 3.1 x86 (experimental VBE/framebuffer) ZIP
   vista | wddm        Build both vista-x64 and vista-x86
   vista-x64 | wddm-x64 Build Windows Vista+ x64 (WDDM experimental) ZIP
   vista-x86 | wddm-x86 Build Windows Vista+ x86 (WDDM experimental) ZIP
@@ -78,13 +79,14 @@ WANT_XP_X64=0
 WANT_XP_X86=0
 WANT_9X=0
 WANT_NT4=0
+WANT_NT31=0
 WANT_VISTA_X64=0
 WANT_VISTA_X86=0
 
 for t in "${RAW_TARGETS[@]}"; do
     case "$t" in
         all)
-            WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1
+            WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1; WANT_NT31=1
             WANT_VISTA_X64=1; WANT_VISTA_X86=1
             ;;
         xp|2k|2k/xp|xddm)
@@ -101,6 +103,9 @@ for t in "${RAW_TARGETS[@]}"; do
             ;;
         nt4)
             WANT_NT4=1
+            ;;
+        nt31)
+            WANT_NT31=1
             ;;
         vista|wddm)
             WANT_VISTA_X64=1; WANT_VISTA_X86=1
@@ -124,7 +129,7 @@ done
 
 # If installer alone was requested, ensure all its underlying payloads are built.
 if [[ $WANT_INSTALLER -eq 1 && $WANT_XP_X64 -eq 0 && $WANT_XP_X86 -eq 0 && \
-      $WANT_9X -eq 0 && $WANT_NT4 -eq 0 && $WANT_VISTA_X64 -eq 0 && $WANT_VISTA_X86 -eq 0 ]]; then
+      $WANT_9X -eq 0 && $WANT_NT4 -eq 0 && $WANT_NT31 -eq 0 && $WANT_VISTA_X64 -eq 0 && $WANT_VISTA_X86 -eq 0 ]]; then
     WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1
     WANT_VISTA_X64=1; WANT_VISTA_X86=1
 fi
@@ -227,6 +232,11 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         NVX_MESA_ARCH=x86 NVX_MESA_NT4=1 "$ROOT/build/build_mesa_xp64.sh"
         NVX_NINE_NT4=1 "$ROOT/build/build_d3d9_nine.sh"
         make -C "$ROOT/src_nt4" dist
+    fi
+
+    if [[ $WANT_NT31 -eq 1 ]]; then
+        echo '==> Building Windows NT 3.1 VBE miniport and CSRSS display driver'
+        make -C "$ROOT/src_nt31" clean all dist
     fi
 
     # 4. Win98 SE OpenRM driver and 3D stack (Mesa ICD, Nine, legacy DDraw/D3D)
@@ -431,6 +441,10 @@ and newer (bcdedit /set testsigning on) and optional nvx_test.cer imported
 into Trusted Root / Trusted Publishers. No VNC files.
 EOF
     make_zip 'NVX-WindowsVista-x86-experimental' "$V86"
+fi
+
+if [[ $WANT_NT31 -eq 1 ]]; then
+    make_zip 'NVX-WindowsNT31-x86-VBE-framebuffer' "$ROOT/dist_nt31"
 fi
 
 if [[ $WANT_INSTALLER -eq 1 ]]; then

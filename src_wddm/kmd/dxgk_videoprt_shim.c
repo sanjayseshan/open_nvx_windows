@@ -31,8 +31,17 @@ extern int32_t __stdcall KeSetEvent(void *Event, int32_t Increment, uint8_t Wait
 extern void __stdcall KeClearEvent(void *Event);
 extern NTSTATUS_T __stdcall KeWaitForSingleObject(void *Object, uint32_t WaitReason, uint32_t WaitMode,
                                                   uint8_t Alertable, int64_t *Timeout);
+#if defined(__i386__)
+/* x86 ntoskrnl has no KeAcquireSpinLockRaiseToDpc export: the x86 kernel
+ * routines are HAL fastcalls (wdm.h maps KeAcquireSpinLock onto them). */
+extern uint8_t __attribute__((fastcall)) KfAcquireSpinLock(uint64_t *SpinLock);
+extern void __attribute__((fastcall)) KfReleaseSpinLock(uint64_t *SpinLock, uint8_t NewIrql);
+#define KeAcquireSpinLockRaiseToDpc(l) KfAcquireSpinLock(l)
+#define KeReleaseSpinLock(l, i) KfReleaseSpinLock((l), (i))
+#else
 extern uint8_t __stdcall KeAcquireSpinLockRaiseToDpc(uint64_t *SpinLock);
 extern void __stdcall KeReleaseSpinLock(uint64_t *SpinLock, uint8_t NewIrql);
+#endif
 extern void __stdcall KeInitializeDpc(void *Dpc, void *DeferredRoutine, void *DeferredContext);
 extern uint8_t __stdcall KeInsertQueueDpc(void *Dpc, void *SystemArgument1, void *SystemArgument2);
 
@@ -261,6 +270,7 @@ extern unsigned g_NvxHeadCount;
 
 /* Dual-view: after the primary is up, bring up the miniport's secondary extension and tell dxgkrnl child 1 is connected. */
 static int NvxVpEnsureMode(uint32_t head, uint32_t w, uint32_t h);
+extern void NvxRefreshAll(void);
 int NvxVpQueueJob(void (*fn)(void *), void *ctx);
 /* Modesets are slow (verbose NVKMS tracing); do them up front on the worker so the first Present does not outlive dxgkrnl's TDR timeout. */
 static void NvxVpModeJob(void *ctx)
@@ -269,6 +279,7 @@ static void NvxVpModeJob(void *ctx)
     NvxVpEnsureMode(0, 2560, 1440);
     if (g_NvxSecReady)
         NvxVpEnsureMode(1, 2560, 1440);
+    NvxRefreshAll(); /* presents that arrived before the modeset were dropped: push the whole desktop now */
 }
 
 static void NvxVpBringUpSecondary(void)
@@ -397,11 +408,16 @@ static uint64_t g_JobEvent[4];
 static int g_WorkerStarted;
 
 uint32_t NvxVpStartIoHead(uint32_t head, void *Vrp);
+static volatile uint32_t g_IoHead, g_IoActive, g_IoSeq;
+static volatile uint32_t g_NvxVpPollOn = 1;
 static uint32_t NvxVpIoctl(uint32_t head, uint32_t code, void *in, uint32_t inLen, void *out, uint32_t outLen, uint64_t *info)
 {
     NVX_SB sb = {0, 0};
     NVX_VRP v = { code, &sb, in, inLen, out, outLen };
-    uint32_t ok = NvxVpStartIoHead(head, &v);
+    uint32_t ok;
+    g_IoHead = head; g_IoActive = code; g_IoSeq++;
+    ok = NvxVpStartIoHead(head, &v);
+    g_IoActive = 0;
     if (info) *info = sb.Information;
     return ok ? sb.Status : 0xFFFFFFFFu;
 }
@@ -509,6 +525,38 @@ int NvxVpQueueJob(void (*fn)(void *), void *ctx)
     return ok;
 }
 
+extern void NvxPollTick(void);
+static void __stdcall NvxVpPoll(void *Ctx)
+{
+    (void)Ctx;
+    for (;;) {
+        int64_t d = -1000000LL; /* 100 ms */
+        KeDelayExecutionThread(0, 0, &d);
+        if (g_NvxVpPollOn)
+            NvxPollTick();
+    }
+}
+
+/* Watchdog: reports a miniport IOCTL that never returns, or a stalled present queue. */
+static void __stdcall NvxVpWatchdog(void *Ctx)
+{
+    uint32_t lastSeq = 0, lastTail = 0, rep = 0;
+    (void)Ctx;
+    for (;;) {
+        int64_t d = -30000000LL; /* 3 s */
+        KeDelayExecutionThread(0, 0, &d);
+        if (g_IoActive && g_IoSeq == lastSeq && rep < 8) {
+            nvx_wddm_serial_puts("NVX-WDDM: WATCHDOG stuck ioctl code="); nvx_wddm_serial_hex(g_IoActive);
+            nvx_wddm_serial_puts(" head="); nvx_wddm_serial_hex(g_IoHead); nvx_wddm_serial_puts("\n");
+            rep++;
+        } else if (!g_IoActive && g_JobHead != g_JobTail && g_JobTail == lastTail && rep < 8) {
+            nvx_wddm_serial_puts("NVX-WDDM: WATCHDOG job queue stalled depth="); nvx_wddm_serial_hex(g_JobHead - g_JobTail); nvx_wddm_serial_puts("\n");
+            rep++;
+        }
+        lastSeq = g_IoSeq; lastTail = g_JobTail;
+    }
+}
+
 static void NvxVpStartWorker(void)
 {
     void *h = 0;
@@ -518,6 +566,10 @@ static void NvxVpStartWorker(void)
     g_WorkerStarted = 1;
     if (PsCreateSystemThread(&h, 0x1FFFFF, NULL, NULL, NULL, (void *)NvxVpWorker, NULL) < 0) { g_WorkerStarted = 0; return; }
     if (h) ZwClose(h);
+    h = 0;
+    if (PsCreateSystemThread(&h, 0x1FFFFF, NULL, NULL, NULL, (void *)NvxVpWatchdog, NULL) >= 0 && h) ZwClose(h);
+    h = 0;
+    if (PsCreateSystemThread(&h, 0x1FFFFF, NULL, NULL, NULL, (void *)NvxVpPoll, NULL) >= 0 && h) ZwClose(h);
 }
 
 void *NvxVpDeviceExtension(void) { return g_Vp.HwExt; }

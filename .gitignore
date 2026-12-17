@@ -79,3 +79,6 @@ autoretry.out
 /dist_nt4/*.reg
 /dist_nt4/3d/
 /src_nt4/build/
+
+# Persistent build caches (Mesa Nine x64 for the WDDM UMD, hosted OpenRM KMD objects)
+/build/cache/

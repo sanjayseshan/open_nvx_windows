@@ -33,6 +33,9 @@ COMMON=(
     -include "$OPEN_GPU/src/common/nvlink/interface/nvlink.h"
     -include "$OPEN_GPU/src/common/sdk/nvidia/inc/ctrl/ctrl0000/ctrl0000unix.h"
 )
+if [[ "${NVX_NT31:-0}" == 1 ]]; then
+    COMMON+=(-DNVX_NT31=1 -DKeFlushWriteBuffer=NvxNt31FlushWriteBuffer)
+fi
 if [[ "${NVX_OPENRM_DIRECT_LINK:-0}" == 1 ]]; then
     # mingw COFF's .pdata/.xdata keep dead function references alive in an
     # ld -r probe. Suppress only diagnostic unwind records so --gc-sections
@@ -862,6 +865,10 @@ compile_arch() {
             continue
         fi
         adapter_flags=()
+        if [[ "${NVX_NT31:-0}" == 1 ]]; then
+            adapter_flags+=(-DNVX_NT31=1
+                )
+        fi
         if [[ "${NVX_OPENRM_WIN98:-0}" == 1 ]]; then
             # Compile the shared OpenRM adapters against the Win98 VxD ABI.
             # The upstream RM manifest remains the same; only the adapter
@@ -1272,6 +1279,10 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
         if [[ "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
             driver_flags+=(-DNVX_OPENRM_HAS_UPSTREAM_OSAPI=1)
         fi
+        if [[ "${NVX_NT31:-0}" == 1 ]]; then
+            driver_flags+=(-DNVX_NT31=1
+                -DKeFlushWriteBuffer=NvxNt31FlushWriteBuffer)
+        fi
         if [[ "${NVX_OPENRM_INCLUDE_UNIX_OS:-0}" == 1 ||
               "${NVX_OPENRM_INIT_SUPPORT:-0}" == 1 ]]; then
             driver_flags+=("-I$OUT/openrm-patched/src/common/inc")
@@ -1335,6 +1346,9 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
                 -fno-exceptions -fno-operator-names -fcheck-new
                 -ffreestanding -fno-builtin -DNDEBUG -D_LANGUAGE_C
                 -DNV_CPU_INTRINSICS_KERNEL -DNVX_OPENRM_FULL_RM=1)
+            if [[ "${NVX_NT31:-0}" == 1 ]]; then
+                dplib_flags+=(-DNVX_NT31=1)
+            fi
             if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
                 dplib_flags+=(-finstrument-functions)
             fi

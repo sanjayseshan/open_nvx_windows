@@ -2,6 +2,13 @@
 #define _NVX_GSP_H_
 
 #include "miniport.h"
+
+#if defined(NVX_NT31)
+ULONG NvxNt31ReadPciConfig(ULONG bus, ULONG slot, PVOID buffer,
+                           ULONG offset, ULONG length);
+ULONG NvxNt31WritePciConfig(ULONG bus, ULONG slot, PVOID buffer,
+                            ULONG offset, ULONG length);
+#endif
 #include "nvx_display.h"
 #include "nvx_gr_context.h"
 #include "nvx_3d_abi.h"

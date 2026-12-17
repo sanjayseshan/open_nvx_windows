@@ -54,8 +54,42 @@ $(OUT_DIR)/nvx_wddm64.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/w
 $(OUT_DIR)/nvx_wddm32.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o | $(OUT_DIR)
 	$(CC32) $(CFLAGS_KMD) -m32 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,_DriverEntry@8 -Ikmd -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o -lntoskrnl -lhal
 
-$(OUT_DIR)/nvx_umd64.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm_shim_abi.h | $(OUT_DIR)
-	$(CC64) $(CFLAGS_UMD) -m64 -o $@ umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c
+# x64 UMD is built against the real WDK d3dumddi.h (the 32-bit one is still the old placeholder).
+# Its rendering back end is Gallium Nine + softpipe from an x64 Mesa build (static libraries):
+#   NINE64_SRC   = Mesa 25.1.6 source tree (exported copy of submodules/x64/mesa, Windows build fixes applied)
+#   NINE64_BUILD = its meson build dir (-Dgallium-nine=true -Dgallium-drivers=softpipe -Ddefault_library=static)
+# Both live in the gitignored ../build/cache (not /tmp, which does not survive a
+# reboot) and are created by ../build/build_wddm_nine64.sh on first use.
+NINE64_SRC ?= $(abspath ../build/cache/mesa64-nine-src)
+NINE64_BUILD ?= $(abspath ../build/cache/mesa64-nine-build)
+NINE64_STAMP = $(NINE64_BUILD)/.nvx-nine64-ready
+NINE64_INC = -I$(NINE64_BUILD)/src/gallium/frontends/nine -I$(NINE64_SRC)/src/gallium/frontends/nine \
+	-I$(NINE64_SRC)/include/D3D9 -I$(NINE64_SRC)/src/gallium/include -I$(NINE64_BUILD)/include -I$(NINE64_SRC)/include \
+	-I$(NINE64_BUILD)/src -I$(NINE64_SRC)/src -I$(NINE64_BUILD)/src/gallium/auxiliary -I$(NINE64_SRC)/src/gallium/auxiliary \
+	-I$(NINE64_SRC)/src/gallium/drivers -I$(NINE64_BUILD)/src/compiler/nir -I$(NINE64_SRC)/src/compiler/nir \
+	-I$(NINE64_BUILD)/src/compiler -I$(NINE64_SRC)/src/compiler -I$(NINE64_BUILD)/src/util/format
+NINE64_DEFS = -DNDEBUG -std=c11 -DHAVE_SOFTPIPE -DHAVE_SWRAST -DHAVE_WINDOWS_PLATFORM -D_WINDOWS -D_WIN32_WINNT=0x0601 \
+	-DWINVER=0x0601 -DPIPE_SUBSYSTEM_WINDOWS_USER -D_USE_MATH_DEFINES -D__MSVCRT_VERSION__=0x0700 -DUSE_GCC_ATOMIC_BUILTINS \
+	-DHAVE_STRUCT_TIMESPEC -DWIN32_LEAN_AND_MEAN -DWINDOWS_NO_FUTEX -DHAVE___BUILTIN_EXPECT -DHAVE_FUNC_ATTRIBUTE_WEAK
+NINE64_LIBS = $(NINE64_BUILD)/src/gallium/frontends/nine/libnine_st.a $(NINE64_BUILD)/src/gallium/drivers/softpipe/libsoftpipe.a \
+	$(NINE64_BUILD)/src/gallium/auxiliary/libgallium.a $(NINE64_BUILD)/src/gallium/auxiliary/libgalliumvl_stub.a \
+	$(NINE64_BUILD)/src/compiler/nir/libnir.a $(NINE64_BUILD)/src/compiler/libcompiler.a $(NINE64_BUILD)/src/util/libmesa_util.a \
+	$(NINE64_BUILD)/src/util/libmesa_util_sse41.a $(NINE64_BUILD)/src/util/libxmlconfig.a $(NINE64_BUILD)/src/util/blake3/libblake3.a \
+	$(NINE64_BUILD)/src/c11/impl/libmesa_util_c11.a $(NINE64_BUILD)/subprojects/zlib-1.3.1/libz.a
+
+# Always ask the script; it rebuilds (and touches the stamp) only when the Mesa
+# submodule commit or the script changed, so the UMD relinks only then.
+.PHONY: nine64-libs
+nine64-libs:
+	NINE64_SRC=$(NINE64_SRC) NINE64_BUILD=$(NINE64_BUILD) ../build/build_wddm_nine64.sh
+$(NINE64_STAMP): nine64-libs
+
+$(OUT_DIR)/nine_bridge64.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(NINE64_STAMP) | $(OUT_DIR)
+	$(CC64) -c -O2 -Wall $(NINE64_INC) $(NINE64_DEFS) -Iumd -o $@ umd/nvx_nine_bridge.c
+
+$(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NINE64_STAMP) | $(OUT_DIR)
+	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o \
+		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
 
 $(OUT_DIR)/nvx_umd32.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm_shim_abi.h | $(OUT_DIR)
 	$(CC32) $(CFLAGS_UMD) -m32 -Wl,--kill-at -o $@ umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c
@@ -66,7 +100,7 @@ clean:
 .PHONY: all dist dist32 clean
 
 # ---- OpenRM-hosted KMD (x64): the XP/OpenRM miniport linked in via the VideoPort shim ----
-HOST_OUT ?= /tmp/nvx-openrm-wddm-hosted
+HOST_OUT ?= $(abspath ../build/cache/openrm-wddm-hosted)
 $(OUT_DIR)/kmd64.o: kmd/nvx_wddm_kmd.c include/wddm_shim_abi.h | $(OUT_DIR)
 	$(CC64) -c $(CFLAGS_KMD) -m64 -Ikmd -o $@ kmd/nvx_wddm_kmd.c
 $(OUT_DIR)/vpshim64.o: kmd/dxgk_videoprt_shim.c | $(OUT_DIR)
@@ -80,3 +114,12 @@ hosted64: $(OUT_DIR)/kmd64.o $(OUT_DIR)/vpshim64.o $(OUT_DIR)/vidpn64.o $(OUT_DI
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INIT_SUPPORT=1 \
 	NVX_OPENRM_BUILD_FULL_DRIVER=1 NVX_OPENRM_RELINK=0 NVX_OPENRM_KEEP_OUTPUT=1 \
 	NVX_OPENRM_OUTPUT_DIR=$(HOST_OUT) ./tools/compile_openrm_manifest.sh
+
+# Host-side check of the x64 UMD's GetCaps output against the Win7 d3d9.dll
+# HAL-enable rules (format table and caps), run under Wine. No VM or GPU needed.
+$(OUT_DIR)/nvx_umd_caps_check.exe: test/nvx_umd_caps_check.c include/wddm_sal.h | $(OUT_DIR)
+	$(CC64) -O1 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ test/nvx_umd_caps_check.c
+
+.PHONY: check-umd
+check-umd: $(OUT_DIR)/nvx_umd_caps_check.exe $(OUT_DIR)/nvx_umd64.dll
+	cd $(OUT_DIR) && WINEDEBUG=-all wine nvx_umd_caps_check.exe nvx_umd64.dll

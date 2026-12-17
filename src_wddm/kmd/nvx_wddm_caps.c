@@ -355,11 +355,47 @@ long NvxPresentFill(void *arg)
             NvxDbg("NVX-WDDM:   segid=", p->DmaBufferSegmentId);
         }
     }
+    {
+        static LONG po;
+        LONG k = InterlockedIncrement(&po);
+        if (k <= 24 || p->PatchLocationListOutSize < 2) {
+            static LONG small;
+            if (p->PatchLocationListOutSize >= 2 || InterlockedIncrement(&small) <= 24) {
+                NvxDbg("NVX-WDDM: presentfill n=", k);
+                NvxDbg("NVX-WDDM:   patchOutSize=", p->PatchLocationListOutSize);
+            }
+        }
+    }
+    {
+        static LONG pl;
+        LONG k = InterlockedIncrement(&pl);
+        if (k >= 100 && k < 112) {
+            UINT q;
+            NvxDbg("NVX-WDDM: presentlist n=", k);
+            for (q = 0; q < 2; q++) {
+                NvxDbg("NVX-WDDM:   l.h=", (ULONGLONG)(ULONG_PTR)p->pAllocationList[q].hDeviceSpecificAllocation);
+                NvxDbg("NVX-WDDM:   l.pa,seg=", ((ULONGLONG)p->pAllocationList[q].PhysicalAddress.QuadPart << 8) | p->pAllocationList[q].SegmentId);
+            }
+            NvxDbg("NVX-WDDM:   dmasize,priv=", ((ULONGLONG)p->DmaSize << 32) | p->DmaBufferPrivateDataSize);
+            NvxDbg("NVX-WDDM:   dma ptr=", (ULONGLONG)(ULONG_PTR)p->pDmaBuffer);
+            NvxDbg("NVX-WDDM:   dma word2,3=", ((ULONGLONG)d[2] << 32) | d[3]);
+        }
+    }
     zero(priv, sizeof(*priv));
     priv->magic = NVX_PRIV_MAGIC;
     priv->flags = p->Flags.Value;
     priv->src = p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].hDeviceSpecificAllocation;
     priv->dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].hDeviceSpecificAllocation;
+    /* Present-time allocation list: when dxgkrnl has the allocation resident in our segment (id 1) its
+     * offset is already known here, even if no Patch call follows (recycled, already-patched DMA buffer). */
+    if (p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].SegmentId == 1) {
+        priv->srcOff = (ULONGLONG)p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].PhysicalAddress.QuadPart;
+        priv->flags |= 0x40000000u;
+    }
+    if (p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].SegmentId == 1) {
+        priv->dstOff = (ULONGLONG)p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].PhysicalAddress.QuadPart;
+        priv->flags |= 0x20000000u;
+    }
     priv->sl = p->SrcRect.left; priv->st = p->SrcRect.top; priv->sr = p->SrcRect.right; priv->sb = p->SrcRect.bottom;
     priv->dl = p->DstRect.left; priv->dt = p->DstRect.top;
     d[0] = 0x4E565850u; d[1] = p->Flags.Value; d[2] = d[3] = 0;
@@ -385,6 +421,15 @@ long NvxPatchFill(void *arg)
     DXGKARG_PATCH *pa = (DXGKARG_PATCH *)arg;
     NVX_PRIV *priv = (NVX_PRIV *)((UCHAR *)pa->pDmaBufferPrivateData + pa->DmaBufferPrivateDataSubmissionStartOffset);
     UINT i;
+    {
+        static LONG pcall;
+        LONG k = InterlockedIncrement(&pcall);
+        if (k <= 30) {
+            NvxDbg("NVX-WDDM: patchcall n=", k);
+            NvxDbg("NVX-WDDM:   magic=", priv->magic);
+            NvxDbg("NVX-WDDM:   privstart,len=", ((ULONGLONG)pa->DmaBufferPrivateDataSubmissionStartOffset << 32) | pa->PatchLocationListSubmissionLength);
+        }
+    }
     if (priv->magic != NVX_PRIV_MAGIC)
         return 0;
     {
@@ -464,15 +509,44 @@ void NvxNoteSourceAddress(void *arg)
     if (g_PrimInfo[id]) NvxDbg("NVX-WDDM: primary wh=", ((ULONGLONG)g_PrimInfo[id]->Width << 32) | g_PrimInfo[id]->Height);
 }
 
+static LONG g_NeedFull[2];
+
+/* Uploads the complete primary of each active head (used once the modesets are done, and after a dropped upload). */
+static void NvxRefreshAllHead(UINT head)
+{
+    NVX_ALLOCINFO *pi = g_PrimInfo[head];
+    if (!pi || !g_SegVa || !NvxSegOk(g_PrimOff[head], (ULONGLONG)pi->Pitch * pi->Height))
+        return;
+    if (NvxVpScanoutUpload(head, pi->Width, pi->Height, (UCHAR *)g_SegVa + g_PrimOff[head], pi->Pitch, 0, pi->Height))
+        InterlockedExchange(&g_NeedFull[head], 0);
+    else
+        InterlockedExchange(&g_NeedFull[head], 1);
+}
+
+void NvxRefreshAll(void)
+{
+    UINT head;
+    for (head = 0; head < 2; head++) {
+        NVX_ALLOCINFO *pi = g_PrimInfo[head];
+        if (!pi || !g_SegVa || !NvxSegOk(g_PrimOff[head], (ULONGLONG)pi->Pitch * pi->Height))
+            continue;
+        if (NvxVpScanoutUpload(head, pi->Width, pi->Height, (UCHAR *)g_SegVa + g_PrimOff[head], pi->Pitch, 0, pi->Height))
+            InterlockedExchange(&g_NeedFull[head], 0);
+        else
+            InterlockedExchange(&g_NeedFull[head], 1);
+        NvxDbg("NVX-WDDM: refresh head=", head);
+    }
+}
+
 static void NvxPresentJob(void *ctx)
 {
     NVX_JOBCTX *j = (NVX_JOBCTX *)ctx;
     NVX_PRIV *p = &j->p;
     DXGK_PRESENTFLAGS fl;
     static LONG jn;
-    ULONGLONG srcOff = (p->flags & 0x80000000u) ? p->srcOff : g_LastSrcOff;
-    ULONGLONG dstOff = (p->flags & 0x80000000u) ? p->dstOff : g_LastDstOff;
-    fl.Value = p->flags & 0x7FFFFFFFu;
+    ULONGLONG srcOff = (p->flags & (0x80000000u | 0x40000000u)) ? p->srcOff : g_LastSrcOff;
+    ULONGLONG dstOff = (p->flags & (0x80000000u | 0x20000000u)) ? p->dstOff : g_LastDstOff;
+    fl.Value = p->flags & 0x1FFFFFFFu;
     if (g_SegVa) {
         UINT head;
         INT w = p->sr - p->sl, h = p->sb - p->st, y;
@@ -496,7 +570,15 @@ static void NvxPresentJob(void *ctx)
             for (head = 0; head < 2; head++)
                 if (g_PrimInfo[head] && ((fl.Blt && dstOff == g_PrimOff[head]) || (fl.Flip && srcOff == g_PrimOff[head])))
                     break;
-            if (head < 2) nMatch[head]++;
+            if (head < 2) {
+                nMatch[head]++;
+                if (nMatch[head] <= 12 && head == 1) {
+                    NvxDbg("NVX-WDDM: head1 present flags=", p->flags);
+                    NvxDbg("NVX-WDDM:   src,dst off=", (srcOff << 32) | (dstOff & 0xffffffffULL));
+                    NvxDbg("NVX-WDDM:   rect l,t=", ((ULONGLONG)(UINT)p->dl << 32) | (UINT)p->dt);
+                    NvxDbg("NVX-WDDM:   w,h=", ((ULONGLONG)(UINT)w << 32) | (UINT)h);
+                }
+            }
             else {
                 nMiss++;
                 if (nMiss <= 16) {
@@ -521,19 +603,82 @@ static void NvxPresentJob(void *ctx)
                         RtlCopyMemory((UCHAR *)g_SegVa + dstOff + (ULONGLONG)(p->dt + y) * pitch + (ULONGLONG)p->dl * 4,
                                       (UCHAR *)g_SegVa + srcOff + (ULONGLONG)(p->st + y) * pitch + (ULONGLONG)p->sl * 4,
                                       (SIZE_T)w * 4);
-                    NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + dstOff, pitch, (UINT)p->dt, (UINT)(p->dt + h));
+                    if (InterlockedCompareExchange(&g_NeedFull[head], 0, 1) == 1 ||
+                        !NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + dstOff, pitch, (UINT)p->dt, (UINT)(p->dt + h)))
+                        NvxRefreshAllHead(head);
                 }
                 break;
             }
             if (fl.Flip && srcOff == g_PrimOff[head]) {
                 if (NvxSegOk(srcOff, (ULONGLONG)pitch * H))
-                    NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + srcOff, pitch, 0, H);
+                    if (!NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + srcOff, pitch, 0, H))
+                        InterlockedExchange(&g_NeedFull[head], 1);
                 break;
             }
         }
     }
     NvxSignalFenceNow(j->iface, j->fence);
     ExFreePoolWithTag(j, NVX_TAG);
+}
+
+/* ---- Direct-draw sync -------------------------------------------------------------------------
+ * The primary is CpuVisible: GDI may draw into it directly, and dxgkrnl then sends no Present for
+ * that source (head 1 only ever got a handful). Our scanout is a copy, so a poll compares each head's
+ * primary with the last uploaded copy and uploads the changed row range. Runs on the present worker. */
+static UCHAR *g_PollCache[2];
+static LONG g_PollBusy;
+
+static void NvxPollJob(void *ctx)
+{
+    UINT head;
+    (void)ctx;
+    for (head = 0; head < 2; head++) {
+        NVX_ALLOCINFO *pi = g_PrimInfo[head];
+        UINT pitch, W, H, y, top, bottom;
+        const UCHAR *base;
+        if (!pi || !g_SegVa)
+            continue;
+        pitch = pi->Pitch; W = pi->Width; H = pi->Height;
+        if (!pitch || !W || !H || !NvxSegOk(g_PrimOff[head], (ULONGLONG)pitch * H))
+            continue;
+        if (!g_PollCache[head]) {
+            g_PollCache[head] = (UCHAR *)ExAllocatePoolWithTag(PagedPool, (SIZE_T)pitch * H, NVX_TAG);
+            if (!g_PollCache[head])
+                continue;
+            RtlZeroMemory(g_PollCache[head], (SIZE_T)pitch * H);
+        }
+        base = (const UCHAR *)g_SegVa + g_PrimOff[head];
+        top = H; bottom = 0;
+        for (y = 0; y < H; y++) {
+            if (RtlCompareMemory(base + (ULONGLONG)y * pitch, g_PollCache[head] + (ULONGLONG)y * pitch, (SIZE_T)W * 4) != (SIZE_T)W * 4) {
+                if (y < top) top = y;
+                bottom = y + 1;
+            }
+        }
+        if (top < bottom) {
+            static LONG pu[2], pf[2];
+            UINT okp = NvxVpScanoutUpload(head, W, H, base, pitch, top, bottom);
+            LONG n = okp ? ++pu[head] : ++pf[head];
+            if (n <= 6 || (n % 256) == 0) {
+                NvxDbg(okp ? "NVX-WDDM: poll upload ok head=" : "NVX-WDDM: poll upload FAIL head=", head);
+                NvxDbg("NVX-WDDM:   top,bottom=", ((ULONGLONG)top << 32) | bottom);
+                NvxDbg("NVX-WDDM:   count=", n);
+            }
+            if (okp)
+                RtlCopyMemory(g_PollCache[head] + (ULONGLONG)top * pitch, base + (ULONGLONG)top * pitch, (SIZE_T)(bottom - top) * pitch);
+        }
+    }
+    InterlockedExchange(&g_PollBusy, 0);
+}
+
+/* Called from the shim's poll thread; queues at most one sync job at a time. */
+void NvxPollTick(void)
+{
+    if (!g_SegVa || (!g_PrimInfo[0] && !g_PrimInfo[1]))
+        return;
+    if (InterlockedCompareExchange(&g_PollBusy, 1, 0) == 0)
+        if (!NvxVpQueueJob(NvxPollJob, NULL))
+            InterlockedExchange(&g_PollBusy, 0);
 }
 
 /* Queues the present work (CPU blit + scanout upload) and signals the fence when it finishes. */

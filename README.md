@@ -4,7 +4,7 @@ This project develops modern NVIDIA display drivers for Windows XP and Windows 9
 
 ### Driver version and XP packages
 
-Current NVX XP driver version: **535.113.01.512** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
+Current NVX XP driver version: **535.113.01.514** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
 
 
 
@@ -277,6 +277,7 @@ To prune which targets are built, pass target names (or `--targets=...`):
 ```sh
 ./package.sh xp              # XP x64 + x86
 ./package.sh nt4             # Windows NT 4.0 (miniport + DDI + OpenGL/Nine 3D)
+./package.sh nt31           # Windows NT 3.1 (VBE/framebuffer driver pair)
 ./package.sh 9x              # Windows 98 SE (OpenRM + Mesa ICD + Nine/DDraw)
 ./package.sh vista           # Windows Vista+ WDDM x64 + x86
 ./package.sh --with-installer xp-x64   # Also build universal .exe installer
@@ -355,7 +356,8 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 * Low color modes may not be avaliable
 * Not all DP refresh rates may show due to DP version
 * Some performance loss in 3d apps due to software translation overheads 
-* MS-DOS prompts may not work 
+* MS-DOS prompts may not work in Win 9x
+* No Aero, flaky, and slow performance in WDDM
 
 ---
 ## Credits & Acknowledgments

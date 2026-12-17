@@ -1,5 +1,20 @@
 /* Kernel timer primitives for upstream DPLib, isolated from C++/WDM headers. */
 #include <ddk/wdm.h>
+#if defined(NVX_NT31)
+#undef KeGetCurrentIrql
+#define KeGetCurrentIrql NvxNt31GetCurrentIrql
+extern UCHAR NTAPI NvxNt31GetCurrentIrql(VOID);
+#undef InterlockedCompareExchange
+#undef InterlockedDecrement
+#undef InterlockedExchange
+#undef InterlockedIncrement
+#define InterlockedCompareExchange(Destination, Exchange, Comparand) \
+    __sync_val_compare_and_swap((Destination), (Comparand), (Exchange))
+#define InterlockedDecrement(Addend) __sync_sub_and_fetch((Addend), 1)
+#define InterlockedExchange(Target, Value) \
+    __sync_lock_test_and_set((Target), (Value))
+#define InterlockedIncrement(Addend) __sync_add_and_fetch((Addend), 1)
+#endif
 #include <nvtypes.h>
 #include "nvx_dplib_timer.h"
 

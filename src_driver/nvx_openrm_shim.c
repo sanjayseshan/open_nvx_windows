@@ -69,8 +69,13 @@ static NvU32 nvx_os_read_pci(void *context,NvU32 offset,void *buffer,NvU32 bytes
 {
     PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)context;
     if(!dev||!buffer||offset>256U||bytes>256U-offset) return 0;
+#if defined(NVX_NT31)
+    return NvxNt31ReadPciConfig(dev->PciBusNumber,dev->PciSlot,buffer,
+                                offset,bytes);
+#else
     return VideoPortGetBusData(dev,PCIConfiguration,dev->PciSlot,buffer,
                                offset,bytes);
+#endif
 }
 
 static NvU32 nvx_os_write_pci(void *context,NvU32 offset,const void *buffer,
@@ -78,8 +83,13 @@ static NvU32 nvx_os_write_pci(void *context,NvU32 offset,const void *buffer,
 {
     PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)context;
     if(!dev||!buffer||offset>256U||bytes>256U-offset) return 0;
+#if defined(NVX_NT31)
+    return NvxNt31WritePciConfig(dev->PciBusNumber,dev->PciSlot,
+                                 (PVOID)buffer,offset,bytes);
+#else
     return VideoPortSetBusData(dev,PCIConfiguration,dev->PciSlot,
                                (PVOID)buffer,offset,bytes);
+#endif
 }
 
 static void *nvx_os_get_bar(void *context,NvU32 bar,NvU32 *bytes)

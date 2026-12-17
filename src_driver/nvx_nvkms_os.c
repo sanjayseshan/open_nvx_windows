@@ -1068,16 +1068,32 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
     /* The scanout slot is allocated once and reused, so size it for the
      * largest advertised mode. Sizing it for the first mode (NT4 starts at its
      * registry default, e.g. 1024x768) made every later, larger mode fail. */
-    allocBytes = requiredBytes;
-    for (modeIndex = 0; modeIndex < owner->NumModes; ++modeIndex) {
-        NvU64 modeBytes = (NvU64)owner->Modes[modeIndex].ScreenStride *
-                          owner->Modes[modeIndex].VisScreenHeight;
-        if (modeBytes > allocBytes)
-            allocBytes = modeBytes;
+    /* Each slot belongs to one head's mode list: slot 1 is the DualView
+     * secondary, whose modes live in its own extension. Sizing slot 1 from
+     * the primary's list (535.113.01.512) disagreed with MAP_VIDEO_MEMORY,
+     * which sizes it from the secondary's list, so whichever call came
+     * second was rejected and the second monitor never came up. */
+    {
+        PNVX_DEVICE_EXTENSION modeOwner = owner;
+        if (slot == 1U && owner->SecondaryDeviceExtension)
+            modeOwner = (PNVX_DEVICE_EXTENSION)owner->SecondaryDeviceExtension;
+        allocBytes = requiredBytes;
+        for (modeIndex = 0; modeIndex < modeOwner->NumModes; ++modeIndex) {
+            NvU64 modeBytes =
+                (NvU64)modeOwner->Modes[modeIndex].ScreenStride *
+                modeOwner->Modes[modeIndex].VisScreenHeight;
+            if (modeBytes > allocBytes)
+                allocBytes = modeBytes;
+        }
     }
+    /* An existing slot only has to hold the requested mode. */
     if (!nvx_openrm_get_scanout_surface(owner, slot, allocBytes,
                                         &rmClient, &rmMemory,
-                                        &allocationBytes)) {
+                                        &allocationBytes) &&
+        (allocBytes == requiredBytes ||
+         !nvx_openrm_get_scanout_surface(owner, slot, requiredBytes,
+                                         &rmClient, &rmMemory,
+                                         &allocationBytes))) {
         nvx_nvkms_lock_leave();
         LogStr("NVX [NVKMS]: RM scanout surface allocation failed bytes=");
         LogHex(requiredBytes);LogStr("\n");

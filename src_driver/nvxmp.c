@@ -401,6 +401,16 @@ void LogStr(const char *s) {
     if (length && s[length - 1] == '\n') NvxLogFlush();
 }
 
+#if defined(NVX_NT31)
+VOID NTAPI NvxNt31DebugPrint(VIDEO_DEBUG_LEVEL level,
+                             PCSTR format, ...)
+{
+    (void)level;
+    (void)format;
+    /* LogStr's COM1 path is available on NT 3.1; VideoPort debug output is not. */
+}
+#endif
+
 void LogHex(unsigned long long val) {
     char buf[19];
     int i;
@@ -421,6 +431,152 @@ static VOID NTAPI NvxHwVidDpcRoutine(PVOID HwDeviceExtension, PVOID Context)
     (void)Context;
     nvx_openrm_isr_dpc((PNVX_DEVICE_EXTENSION)HwDeviceExtension);
 }
+
+#if defined(NVX_NT31) && !defined(_WIN64)
+/* NT 3.1 VideoPort has no PCI bus-data helpers. Use PCI config mechanism #1,
+ * as the native NT 3.1 WINVBE miniport does, then claim the discovered BARs
+ * through the NT 3.1 VerifyAccessRanges service. */
+static ULONG NvxNt31PciRead32(ULONG bus, ULONG slot, ULONG reg)
+{
+    ULONG device = slot & 0x1F;
+    ULONG function = (slot >> 5) & 7;
+    ULONG address = 0x80000000UL | ((bus & 0xFF) << 16) |
+                    ((device & 0x1F) << 11) | (function << 8) | (reg & 0xFC);
+    ULONG value;
+    __asm__ __volatile__("outl %0, %%dx" : : "a"(address), "d"(0xCF8));
+    __asm__ __volatile__("inl %%dx, %0" : "=a"(value) : "d"(0xCFC));
+    return value;
+}
+
+/* NT 3.1 x86 has no KeGetCurrentIrql/VideoPortGetCurrentIrql export.
+ * Its x86 PCR keeps the current IRQL at offset 0x24 (the later XP path does
+ * not use this because HALs with APIC/ACPI need KeGetCurrentIrql). */
+UCHAR NTAPI NvxNt31GetCurrentIrql(VOID)
+{
+    UCHAR irql;
+    __asm__ __volatile__("movb %%fs:0x24, %0" : "=q"(irql));
+    return irql;
+}
+
+VOID NTAPI NvxNt31FlushWriteBuffer(VOID)
+{
+    /* Turing-capable x86 hosts support SFENCE; drain write-combined stores. */
+    __asm__ __volatile__("sfence" : : : "memory");
+}
+
+static VOID NvxNt31PciWrite32(ULONG bus, ULONG slot, ULONG reg, ULONG value)
+{
+    ULONG device = slot & 0x1F;
+    ULONG function = (slot >> 5) & 7;
+    ULONG address = 0x80000000UL | ((bus & 0xFF) << 16) |
+                    ((device & 0x1F) << 11) | (function << 8) | (reg & 0xFC);
+    __asm__ __volatile__("outl %0, %%dx" : : "a"(address), "d"(0xCF8));
+    __asm__ __volatile__("outl %0, %%dx" : : "a"(value), "d"(0xCFC));
+}
+
+static USHORT NvxNt31PciRead16(ULONG bus, ULONG device, ULONG reg)
+{
+    ULONG value = NvxNt31PciRead32(bus, device, reg);
+    return (USHORT)(value >> ((reg & 2) * 8));
+}
+
+ULONG NvxNt31ReadPciConfig(ULONG bus, ULONG slot, PVOID buffer,
+                           ULONG offset, ULONG length)
+{
+    ULONG done;
+    UCHAR *bytes = (UCHAR *)buffer;
+    if (!buffer || offset > 256 || length > 256 - offset)
+        return 0;
+    for (done = 0; done < length; ++done) {
+        ULONG reg = offset + done;
+        ULONG value = NvxNt31PciRead32(bus, slot, reg);
+        bytes[done] = (UCHAR)(value >> ((reg & 3) * 8));
+    }
+    return length;
+}
+
+ULONG NvxNt31WritePciConfig(ULONG bus, ULONG slot, PVOID buffer,
+                            ULONG offset, ULONG length)
+{
+    ULONG done;
+    const UCHAR *bytes = (const UCHAR *)buffer;
+    if (!buffer || offset > 256 || length > 256 - offset)
+        return 0;
+    for (done = 0; done < length; ++done) {
+        ULONG reg = offset + done;
+        ULONG address = 0x80000000UL | ((bus & 0xFF) << 16) |
+                        ((slot & 0x1F) << 11) | (((slot >> 5) & 7) << 8) |
+                        (reg & 0xFC);
+        ULONG value = bytes[done];
+        __asm__ __volatile__("outl %0, %%dx" : : "a"(address), "d"(0xCF8));
+        __asm__ __volatile__("outb %0, %%dx" : : "a"((UCHAR)value),
+                             "d"(0xCFC + (reg & 3)));
+    }
+    return length;
+}
+
+static VP_STATUS NvxNt31ClaimPciRanges(PVOID HwDeviceExtension,
+                                        ULONG bus, ULONG slot,
+                                        PVIDEO_ACCESS_RANGE ranges,
+                                        PULONG rangeCount)
+{
+    ULONG command = NvxNt31PciRead16(bus, slot, 0x04);
+    ULONG count = 0, bar;
+    NvxNt31PciWrite32(bus, slot, 0x04, (command & 0xFFFFUL) & ~7UL);
+    for (bar = 0; bar < 6; ++bar) {
+        ULONG reg = 0x10 + bar * 4;
+        ULONG originalLow = NvxNt31PciRead32(bus, slot, reg);
+        ULONG maskLow, flags = originalLow & 0xF;
+        ULONGLONG base, mask, length;
+        BOOLEAN isIo = (flags & 1) != 0;
+        BOOLEAN is64 = !isIo && ((flags >> 1) & 3) == 2;
+        ULONG originalHigh = 0, maskHigh = 0;
+        if (originalLow == 0 || originalLow == 0xFFFFFFFFUL)
+            continue;
+        if (is64 && bar == 5)
+            break;
+        if (is64)
+            originalHigh = NvxNt31PciRead32(bus, slot, reg + 4);
+        NvxNt31PciWrite32(bus, slot, reg, 0xFFFFFFFFUL);
+        if (is64)
+            NvxNt31PciWrite32(bus, slot, reg + 4, 0xFFFFFFFFUL);
+        maskLow = NvxNt31PciRead32(bus, slot, reg);
+        if (is64)
+            maskHigh = NvxNt31PciRead32(bus, slot, reg + 4);
+        NvxNt31PciWrite32(bus, slot, reg, originalLow);
+        if (is64)
+            NvxNt31PciWrite32(bus, slot, reg + 4, originalHigh);
+        if (isIo) {
+            base = originalLow & ~3UL;
+            mask = maskLow & ~3UL;
+        } else if (is64) {
+            base = ((ULONGLONG)originalHigh << 32) | (originalLow & ~0xFUL);
+            mask = ((ULONGLONG)maskHigh << 32) | (maskLow & ~0xFUL);
+        } else {
+            base = originalLow & ~0xFUL;
+            mask = maskLow & ~0xFUL;
+        }
+        length = (~mask) + 1;
+        if (!mask || !length || length > 0xFFFFFFFFUL)
+            goto next_bar;
+        ranges[count].RangeStart.QuadPart = base;
+        ranges[count].RangeLength = (ULONG)length;
+        ranges[count].RangeInIoSpace = isIo;
+        ranges[count].RangeVisible = TRUE;
+        ranges[count].RangeShareable = FALSE;
+        ranges[count].RangePassiveDecode = FALSE;
+        ++count;
+next_bar:
+        if (is64)
+            ++bar;
+    }
+    NvxNt31PciWrite32(bus, slot, 0x04, command & 0xFFFFUL);
+    *rangeCount = count;
+    if (!count)
+        return ERROR_INVALID_PARAMETER;
+    return VideoPortVerifyAccessRanges(HwDeviceExtension, count, ranges);
+}
+#endif
 
 VOID NvxOpenRmGpuLockReleased(VOID)
 {
@@ -851,25 +1007,22 @@ static VOID NvxInitPrimaryDisplayModes(PNVX_DEVICE_EXTENSION devExt) {
 /* Create VideoPort's DualView adapter only after OpenRM has discovered a
  * second EDID-backed connector. Creating it in HwFindAdapter unconditionally
  * leaves XP with a phantom Video1/display even on a single-monitor system. */
-static BOOLEAN NvxCreateSecondaryDisplay(PNVX_DEVICE_EXTENSION prim) {
+static PNVX_DEVICE_EXTENSION NvxAllocSecondaryDisplay(PNVX_DEVICE_EXTENSION prim,
+                                                     const char *when) {
     VP_STATUS status;
     PNVX_DEVICE_EXTENSION sec;
-    if (!prim || prim->IsSecondaryDisplay || prim->MonitorCount < 2 ||
-        !prim->MonitorIds[1] || prim->MonitorEdidBytes[1] < 128)
-        return FALSE;
-    if (prim->SecondaryDeviceExtension)
-        return TRUE;
-
     status = VideoPortCreateSecondaryDisplay(
         prim, &prim->SecondaryDeviceExtension, VIDEO_DUALVIEW_REMOVABLE);
-    LogStr("NVX [DUALVIEW]: deferred VideoPortCreateSecondaryDisplay status=");
+    LogStr("NVX [DUALVIEW]: ");LogStr(when);
+    LogStr(" VideoPortCreateSecondaryDisplay status=");
     LogHex(status);
     LogStr(" sec=");
     LogHex((unsigned long long)prim->SecondaryDeviceExtension);
     LogStr("\n");
-    if (status != NO_ERROR || !prim->SecondaryDeviceExtension)
-        return FALSE;
-
+    if (status != NO_ERROR || !prim->SecondaryDeviceExtension) {
+        prim->SecondaryDeviceExtension = NULL;
+        return NULL;
+    }
     sec = (PNVX_DEVICE_EXTENSION)prim->SecondaryDeviceExtension;
     sec->IsSecondaryDisplay = TRUE;
     sec->PrimaryDeviceExtension = prim;
@@ -882,6 +1035,20 @@ static BOOLEAN NvxCreateSecondaryDisplay(PNVX_DEVICE_EXTENSION prim) {
     sec->PciSlot = prim->PciSlot;
     sec->PciBusNumber = prim->PciBusNumber;
     sec->ActiveBpp = 32;
+    return sec;
+}
+
+static BOOLEAN NvxCreateSecondaryDisplay(PNVX_DEVICE_EXTENSION prim) {
+    PNVX_DEVICE_EXTENSION sec;
+    if (!prim || prim->IsSecondaryDisplay || prim->MonitorCount < 2 ||
+        !prim->MonitorIds[1] || prim->MonitorEdidBytes[1] < 128)
+        return FALSE;
+    if (prim->SecondaryDeviceExtension)
+        return TRUE;
+
+    sec = NvxAllocSecondaryDisplay(prim, "deferred");
+    if (!sec)
+        return FALSE;
     sec->MonitorCount = 1;
     sec->MonitorIds[0] = prim->MonitorIds[1];
     sec->MonitorEdidBytes[0] = prim->MonitorEdidBytes[1];
@@ -997,13 +1164,32 @@ VP_STATUS NTAPI HwVidFindAdapter(
 
     {
         ULONG ntMajor = 0, ntMinor = 0;
+#if defined(NVX_NT31)
+        ntMajor = 3;
+        ntMinor = 1;
+#else
         extern BOOLEAN NTAPI PsGetVersion(PULONG, PULONG, PULONG, PVOID);
         (void)PsGetVersion(&ntMajor, &ntMinor, NULL, NULL);
+#endif
         if (ntMajor > 0 && ntMajor < 5) {
             USHORT nt4Vendor = 0x10DE;
             USHORT nt4Device = 0;
             ULONG devNum;
             for (devNum = 0; devNum < 32 && nt4Device == 0; ++devNum) {
+#if defined(NVX_NT31)
+                USHORT vendor = NvxNt31PciRead16(ConfigInfo->SystemIoBusNumber,
+                                                 devNum, 0x00);
+                USHORT product = NvxNt31PciRead16(ConfigInfo->SystemIoBusNumber,
+                                                  devNum, 0x02);
+                ULONG classRev = NvxNt31PciRead32(ConfigInfo->SystemIoBusNumber,
+                                                  devNum, 0x08);
+                if (vendor == 0x10DE && product != 0xFFFF &&
+                    ((classRev >> 24) & 0xFF) == 0x03) {
+                    nt4Vendor = vendor;
+                    nt4Device = product;
+                    devExt->PciSlot = devNum;
+                }
+#else
                 USHORT ids[2] = {0, 0};
                 ULONG classRev = 0;
                 VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devNum,
@@ -1016,6 +1202,7 @@ VP_STATUS NTAPI HwVidFindAdapter(
                         devExt->PciSlot = devNum;
                     }
                 }
+#endif
             }
             if (nt4Device == 0) {
                 LogStr("NVX: NT4 no NVIDIA display adapter found on PCI\n");
@@ -1026,6 +1213,16 @@ VP_STATUS NTAPI HwVidFindAdapter(
             LogStr(" slot=");
             LogHex(devExt->PciSlot);
             LogStr("\n");
+#if defined(NVX_NT31)
+            {
+                ULONG rangeCount = 0;
+                status = NvxNt31ClaimPciRanges(HwDeviceExtension,
+                    ConfigInfo->SystemIoBusNumber, devExt->PciSlot,
+                    accessRanges, &rangeCount);
+                for (i = rangeCount; i < 8; ++i)
+                    VideoPortZeroMemory(&accessRanges[i], sizeof(accessRanges[i]));
+            }
+#else
             status = VideoPortGetAccessRanges(
                 HwDeviceExtension,
                 0,
@@ -1036,7 +1233,11 @@ VP_STATUS NTAPI HwVidFindAdapter(
                 &nt4Device,
                 &devExt->PciSlot
             );
+#endif
         } else {
+#if defined(NVX_NT31)
+            return ERROR_INVALID_PARAMETER;
+#else
             status = VideoPortGetAccessRanges(
                 HwDeviceExtension,
                 0,
@@ -1047,6 +1248,7 @@ VP_STATUS NTAPI HwVidFindAdapter(
                 NULL,
                 &devExt->PciSlot
             );
+#endif
         }
     }
     devExt->PciBusNumber=ConfigInfo->SystemIoBusNumber;
@@ -1069,11 +1271,24 @@ VP_STATUS NTAPI HwVidFindAdapter(
         USHORT pciDev[2] = {0, 0};
         UCHAR pciRevision = 0;
         UCHAR pciInterrupt[2] = {0, 0};
+#if defined(NVX_NT31)
+        pciDev[0] = NvxNt31PciRead16(ConfigInfo->SystemIoBusNumber,
+                                     devExt->PciSlot, 0x00);
+        pciDev[1] = NvxNt31PciRead16(ConfigInfo->SystemIoBusNumber,
+                                     devExt->PciSlot, 0x02);
+        pciRevision = (UCHAR)NvxNt31PciRead32(ConfigInfo->SystemIoBusNumber,
+                                              devExt->PciSlot, 0x08);
+        pciInterrupt[0] = (UCHAR)NvxNt31PciRead32(ConfigInfo->SystemIoBusNumber,
+                                                  devExt->PciSlot, 0x3C);
+        pciInterrupt[1] = (UCHAR)(NvxNt31PciRead32(ConfigInfo->SystemIoBusNumber,
+                                                   devExt->PciSlot, 0x3C) >> 8);
+#else
         VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devExt->PciSlot, pciDev, 0x00, sizeof(pciDev));
         VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devExt->PciSlot,
                             &pciRevision, 0x08, sizeof(pciRevision));
         VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devExt->PciSlot,
                             pciInterrupt, 0x3c, sizeof(pciInterrupt));
+#endif
         devExt->DeviceId=pciDev[1];
         devExt->RevisionId=pciRevision;
         LogStr("NVX: PCI Vendor: 0x");
@@ -1099,15 +1314,25 @@ VP_STATUS NTAPI HwVidFindAdapter(
     /* Ensure PCI Command Register has Memory Space & Bus Master enabled */
     {
         USHORT pciCmd = 0;
+#if defined(NVX_NT31)
+        pciCmd = NvxNt31PciRead16(ConfigInfo->SystemIoBusNumber,
+                                  devExt->PciSlot, 0x04);
+#else
         VideoPortGetBusData(HwDeviceExtension, PCIConfiguration, devExt->PciSlot,
                             &pciCmd, 0x04, sizeof(pciCmd));
+#endif
         LogStr("NVX: Initial PCI Command: 0x");
         LogHex(pciCmd);
         LogStr("\n");
         if ((pciCmd & 0x0006) != 0x0006) {
             pciCmd |= 0x0007; /* I/O + Memory + Bus Master */
+#if defined(NVX_NT31)
+            NvxNt31PciWrite32(ConfigInfo->SystemIoBusNumber, devExt->PciSlot,
+                              0x04, pciCmd | 0x0007);
+#else
             VideoPortSetBusData(HwDeviceExtension, PCIConfiguration, devExt->PciSlot,
                                 &pciCmd, 0x04, sizeof(pciCmd));
+#endif
             LogStr("NVX: Enabled PCI Memory & BusMastering: 0x");
             LogHex(pciCmd);
             LogStr("\n");
@@ -1172,6 +1397,24 @@ VP_STATUS NTAPI HwVidFindAdapter(
 
     if (!devExt->IsSecondaryDisplay) {
         devExt->SecondaryDeviceExtension = NULL;
+#if !defined(__VXDKERNEL__) && !defined(NVX_NT31)
+        /* XP/2003 VideoPort only wires a DualView secondary into the display
+         * stack when it is created here, in HwFindAdapter (.501 did this).
+         * Creating it later from HwInitialize (.507-.513) returns success but
+         * XP never attaches a display to it: the second monitor stayed dark.
+         * Its monitor data and modes are filled in after OpenRM discovery.
+         * NT 6 (the WDDM VideoPort shim) keeps the deferred creation, which
+         * only creates the second head when a second monitor is connected;
+         * NT4 has no DualView. On a single-monitor XP system the secondary
+         * exists with no modes. */
+        {
+            ULONG ntMajor = 0, ntMinor = 0;
+            extern BOOLEAN NTAPI PsGetVersion(PULONG, PULONG, PULONG, PVOID);
+            (void)PsGetVersion(&ntMajor, &ntMinor, NULL, NULL);
+            if (ntMajor == 5)
+                (void)NvxAllocSecondaryDisplay(devExt, "find-adapter");
+        }
+#endif
     }
 
     LogStr("NVX: HwVidFindAdapter returning NO_ERROR\n");
@@ -2737,7 +2980,7 @@ static BOOLEAN Nvx3dFillBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 gpuVa,
     return TRUE;
 }
 
-#if !defined(NVX_OPENRM_OS_WIN98)
+#if !defined(NVX_OPENRM_OS_WIN98) && !defined(NVX_NT31)
 extern void *NvxMdlMapKernelRangeUser(void *kernelVa, unsigned long bytes, void **mdlOut);
 extern void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual);
 #endif
@@ -4722,8 +4965,13 @@ BOOLEAN NTAPI HwVidStartIO(
                 if (modeBytes > maxSurfaceBytes)
                     maxSurfaceBytes = modeBytes;
             }
+            /* A slot created earlier (e.g. by the modeset) only has to hold
+               the current mode. */
             if (!nvx_openrm_alloc_scanout(rmOwner, slot, maxSurfaceBytes,
-                    &scanoutMemory, &scanoutContext, &scanoutOffset)) {
+                    &scanoutMemory, &scanoutContext, &scanoutOffset) &&
+                (maxSurfaceBytes == length ||
+                 !nvx_openrm_alloc_scanout(rmOwner, slot, length,
+                    &scanoutMemory, &scanoutContext, &scanoutOffset))) {
                 LogStr("NVX [OPENRM]: RM local scanout allocation failed for head=");
                 LogHex(slot);LogStr(" bytes=");LogHex(maxSurfaceBytes);
                 LogStr("\n");
@@ -7450,21 +7698,31 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
 
     VideoPortZeroMemory(&hwInitData, sizeof(VIDEO_HW_INITIALIZATION_DATA));
 
+#if defined(NVX_NT31)
+    /* NT 3.1's VIDEO_HW_INITIALIZATION_DATA ends after StartingDeviceNumber. */
+    hwInitData.HwInitDataSize = 0x20;
+#else
     hwInitData.HwInitDataSize = sizeof(VIDEO_HW_INITIALIZATION_DATA);
+#endif
     hwInitData.AdapterInterfaceType = PCIBus;
     hwInitData.HwFindAdapter = HwVidFindAdapter;
     hwInitData.HwInitialize = HwVidInitialize;
     hwInitData.HwInterrupt = HwVidInterrupt;
     hwInitData.HwStartIO = HwVidStartIO;
+#if !defined(NVX_NT31)
     hwInitData.HwResetHw = HwVidResetHw;
+#endif
     hwInitData.HwDeviceExtensionSize = sizeof(NVX_DEVICE_EXTENSION);
     hwInitData.StartingDeviceNumber = 0;
 
+#if !defined(NVX_NT31)
     hwInitData.HwSetPowerState = HwVidSetPowerState;
     hwInitData.HwGetPowerState = HwVidGetPowerState;
     hwInitData.HwGetVideoChildDescriptor = HwVidGetVideoChildDescriptor;
+#endif
 
     status = VideoPortInitialize(Context1, Context2, &hwInitData, NULL);
+#if !defined(NVX_NT31)
     if (status == 0xC0000059UL /* STATUS_REVISION_MISMATCH */) {
         static const ULONG nt4Sizes[] = { 44, 40, 36, 32 };
         for (ULONG si = 0; si < sizeof(nt4Sizes) / sizeof(nt4Sizes[0]); ++si) {
@@ -7474,10 +7732,16 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
                 break;
         }
     }
+#endif
     LogStr("NVX: VideoPortInitialize returned: ");
     LogHex(status);
     LogStr("\n");
 
+#if defined(NVX_NT31)
+    /* NT 3.1 has no WDM dispatch extension to patch after VideoPort init. */
+    NvxLogFlush();
+    return status;
+#else
 #if defined(__VXDKERNEL__) || defined(NVX_WDDM_HOSTED)
     /* WDDM-hosted: the KMD drives HwFindAdapter/HwInitialize itself. */
     NvxLogFlush();
@@ -7485,8 +7749,13 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
 #else
     if (status == 0) {
         ULONG ntMajor = 0, ntMinor = 0;
+#if defined(NVX_NT31)
+        ntMajor = 3;
+        ntMinor = 1;
+#else
         extern BOOLEAN NTAPI PsGetVersion(PULONG, PULONG, PULONG, PVOID);
         (void)PsGetVersion(&ntMajor, &ntMinor, NULL, NULL);
+#endif
         if (ntMajor > 0 && ntMajor < 5) {
             LogStr("NVX: NT4 detected; skipping XP PnP/Power dispatch hooks\n");
         } else {
@@ -7610,6 +7879,7 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
         }
     }
 #endif
+#endif /* !NVX_NT31 */
 
     NvxLogFlush();
     return status;

@@ -1164,6 +1164,25 @@ static void nvx_openrm_release_gsp_image_reserve(
     owner->OpenRmGspImageReserveDmaCommon = NV_FALSE;
 }
 
+/* Early (DriverEntry-time) contiguous reservation: WDDM's dxgkrnl and the KMD
+ * segment fragment <4 GB memory before StartDevice, so the 37 MB image block
+ * is taken first and handed to the owner later. */
+static void *g_EarlyGspMdl, *g_EarlyGspVa, *g_EarlyGspPfns;
+
+void nvx_openrm_prereserve_gsp_image(void)
+{
+    if (g_EarlyGspMdl)
+        return;
+    if (!NvxMdlAllocateRmBacking(NVX_OPENRM_GSP_IMAGE_RESERVE_BYTES,
+            0xffffffffULL, NV_TRUE, NVX_OPENRM_CACHE_CACHED,
+            &g_EarlyGspMdl, &g_EarlyGspVa, &g_EarlyGspPfns)) {
+        g_EarlyGspMdl = NULL;
+        LogStr("NVX [OPENRM-DMA]: early pre-reservation failed\n");
+        return;
+    }
+    LogStr("NVX [OPENRM-DMA]: early pre-reservation ready\n");
+}
+
 static NvBool nvx_openrm_reserve_gsp_image(PNVX_DEVICE_EXTENSION owner)
 {
     void *mdl = NULL;
@@ -1177,6 +1196,23 @@ static NvBool nvx_openrm_reserve_gsp_image(PNVX_DEVICE_EXTENSION owner)
         return NV_FALSE;
     if (owner->OpenRmGspImageReserveMdl)
         return NV_TRUE;
+
+    if (g_EarlyGspMdl) {
+        physicalBase = ((unsigned long long)((ULONG_PTR *)g_EarlyGspPfns)[0]) << 12;
+        if (physicalBase <= 0xffffffffULL &&
+            NVX_OPENRM_GSP_IMAGE_RESERVE_BYTES - 1ULL <=
+                0xffffffffULL - physicalBase) {
+            owner->OpenRmGspImageReserveDmaCommon = NV_FALSE;
+            owner->OpenRmGspImageReserveDmaAddress = 0;
+            owner->OpenRmGspImageReserveMdl = g_EarlyGspMdl;
+            owner->OpenRmGspImageReserveVirtual = g_EarlyGspVa;
+            owner->OpenRmGspImageReservePfns = g_EarlyGspPfns;
+            owner->OpenRmGspImageReserveBytes = NVX_OPENRM_GSP_IMAGE_RESERVE_BYTES;
+            g_EarlyGspMdl = g_EarlyGspVa = g_EarlyGspPfns = NULL;
+            LogStr("NVX [OPENRM-DMA]: using early pre-reserved GSP image\n");
+            return NV_TRUE;
+        }
+    }
 
     commonBuffer = NvxMdlAllocateRmDmaBacking(owner, owner->DmaAdapter,
             NVX_OPENRM_GSP_IMAGE_RESERVE_BYTES, NVX_OPENRM_CACHE_CACHED,

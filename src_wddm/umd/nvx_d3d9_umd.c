@@ -1,0 +1,2221 @@
+/*
+ * WDDM 1.0 / Win7 D3D9 user-mode driver (UMD) for Aero.
+ * Compiled against the real WDK d3dumddi.h. Resources, state, shaders and draws are forwarded
+ * to a Gallium Nine device on softpipe (nvx_nine_bridge.c); unimplemented DDIs are logging stubs.
+ * Reference structure only (no code taken from other WDDM drivers).
+ */
+#define D3D_UMD_INTERFACE_VERSION_OVERRIDE 1
+#define COBJMACROS
+#include <windows.h>
+#include <d3d9.h>
+#include <d3dumddi.h>
+#include "../include/nvx_escape.h"
+
+static HANDLE g_Log = INVALID_HANDLE_VALUE;
+static LONG g_LogN;
+
+/* Live log channel: D3DKMTEscape(NVX_ESC_LOG) to the KMD, which prints to the serial log. */
+typedef struct { HDC hDc; UINT hAdapter; LUID AdapterLuid; UINT VidPnSourceId; } NVX_KMT_OPENADAPTERFROMHDC;
+typedef struct { UINT hAdapter, hDevice, Type, Flags; void *pPrivateDriverData; UINT PrivateDriverDataSize; UINT hContext; } NVX_KMT_ESCAPE;
+typedef LONG (APIENTRY *PFN_OPENFROMHDC)(NVX_KMT_OPENADAPTERFROMHDC *);
+typedef LONG (APIENTRY *PFN_KMTESCAPE)(const NVX_KMT_ESCAPE *);
+static UINT g_KmtAdapter;
+static PFN_KMTESCAPE g_KmtEscape;
+static LONG g_KmtState; /* 0 untried, 1 ok, 2 failed */
+
+static void NvxUmdKlog(const char *text, int n)
+{
+    struct { NVX_ESCAPE h; char t[NVX_ESC_LOG_MAX]; } m;
+    NVX_KMT_ESCAPE e;
+    if (g_KmtState == 2)
+        return;
+    if (g_KmtState == 0) {
+        HMODULE g = GetModuleHandleA("gdi32.dll");
+        PFN_OPENFROMHDC open = g ? (PFN_OPENFROMHDC)GetProcAddress(g, "D3DKMTOpenAdapterFromHdc") : NULL;
+        NVX_KMT_OPENADAPTERFROMHDC oa;
+        HDC dc;
+        g_KmtState = 2;
+        if (!open) return;
+        ZeroMemory(&oa, sizeof(oa));
+        dc = GetDC(NULL);
+        oa.hDc = dc;
+        if (!dc || open(&oa) != 0) return;
+        g_KmtAdapter = oa.hAdapter;
+        g_KmtEscape = (PFN_KMTESCAPE)GetProcAddress(g, "D3DKMTEscape");
+        if (!g_KmtEscape) return;
+        g_KmtState = 1;
+    }
+    if (n > NVX_ESC_LOG_MAX) n = NVX_ESC_LOG_MAX;
+    ZeroMemory(&m.h, sizeof(m.h));
+    m.h.magic = NVX_ESC_MAGIC; m.h.op = NVX_ESC_LOG; m.h.arg2 = (unsigned)n;
+    CopyMemory(m.t, text, n);
+    ZeroMemory(&e, sizeof(e));
+    e.hAdapter = g_KmtAdapter;
+    e.pPrivateDriverData = &m;
+    e.PrivateDriverDataSize = (UINT)(sizeof(m.h) + n);
+    g_KmtEscape(&e);
+}
+
+static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long long b)
+{
+    char line[160];
+    DWORD w;
+    int n = 0;
+    const char *p;
+    LONG k = InterlockedIncrement(&g_LogN);
+    if (k > 4000)
+        return;
+    if (g_Log == INVALID_HANDLE_VALUE) {
+        HANDLE h = CreateFileA("C:\\nvx_umd.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        if (InterlockedCompareExchangePointer(&g_Log, h, INVALID_HANDLE_VALUE) != INVALID_HANDLE_VALUE && h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+    }
+    if (g_Log == INVALID_HANDLE_VALUE)
+        return;
+    for (p = fmt_name; *p && n < 100; ++p)
+        line[n++] = *p;
+    line[n++] = ' ';
+    {
+        int i;
+        for (i = 60; i >= 0; i -= 4) { int d = (int)((a >> i) & 15); line[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); }
+        line[n++] = ' ';
+        for (i = 60; i >= 0; i -= 4) { int d = (int)((b >> i) & 15); line[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); }
+    }
+    {
+        char k[180];
+        CopyMemory(k, "UMD ", 4);
+        CopyMemory(k + 4, line, n);
+        NvxUmdKlog(k, n + 4);
+    }
+    line[n++] = '\r'; line[n++] = '\n';
+    WriteFile(g_Log, line, (DWORD)n, &w, NULL);
+}
+
+/* Generic logging stub: x64 passes the first four arguments in registers, so one signature covers every DDI. */
+#define NVX_STUB(name) \
+    static __attribute__((unused)) HRESULT APIENTRY NvxUmd_##name(void *a, void *b, void *c, void *d) \
+    { (void)c; (void)d; NvxUmdLog(#name, (unsigned long long)(ULONG_PTR)a, (unsigned long long)(ULONG_PTR)b); return S_OK; }
+
+NVX_STUB(pfnSetRenderState)
+NVX_STUB(pfnUpdateWInfo)
+NVX_STUB(pfnValidateDevice)
+NVX_STUB(pfnSetTextureStageState)
+NVX_STUB(pfnSetTexture)
+NVX_STUB(pfnSetPixelShader)
+NVX_STUB(pfnSetPixelShaderConst)
+NVX_STUB(pfnSetStreamSourceUm)
+NVX_STUB(pfnSetIndices)
+NVX_STUB(pfnSetIndicesUm)
+NVX_STUB(pfnDrawPrimitive)
+NVX_STUB(pfnDrawIndexedPrimitive)
+NVX_STUB(pfnDrawRectPatch)
+NVX_STUB(pfnDrawTriPatch)
+NVX_STUB(pfnDrawPrimitive2)
+NVX_STUB(pfnDrawIndexedPrimitive2)
+NVX_STUB(pfnVolBlt)
+NVX_STUB(pfnBufBlt)
+NVX_STUB(pfnTexBlt)
+NVX_STUB(pfnStateSet)
+NVX_STUB(pfnSetPriority)
+NVX_STUB(pfnClear)
+NVX_STUB(pfnUpdatePalette)
+NVX_STUB(pfnSetPalette)
+NVX_STUB(pfnSetVertexShaderConst)
+NVX_STUB(pfnMultiplyTransform)
+NVX_STUB(pfnSetTransform)
+NVX_STUB(pfnSetViewport)
+NVX_STUB(pfnSetZRange)
+NVX_STUB(pfnSetMaterial)
+NVX_STUB(pfnSetLight)
+NVX_STUB(pfnCreateLight)
+NVX_STUB(pfnDestroyLight)
+NVX_STUB(pfnSetClipPlane)
+NVX_STUB(pfnGetInfo)
+NVX_STUB(pfnLock)
+NVX_STUB(pfnUnlock)
+NVX_STUB(pfnCreateResource)
+NVX_STUB(pfnDestroyResource)
+NVX_STUB(pfnSetDisplayMode)
+NVX_STUB(pfnPresent)
+NVX_STUB(pfnFlush)
+NVX_STUB(pfnCreateVertexShaderFunc)
+NVX_STUB(pfnDeleteVertexShaderFunc)
+NVX_STUB(pfnSetVertexShaderFunc)
+NVX_STUB(pfnCreateVertexShaderDecl)
+NVX_STUB(pfnDeleteVertexShaderDecl)
+NVX_STUB(pfnSetVertexShaderDecl)
+NVX_STUB(pfnSetVertexShaderConstI)
+NVX_STUB(pfnSetVertexShaderConstB)
+NVX_STUB(pfnSetScissorRect)
+NVX_STUB(pfnSetStreamSource)
+NVX_STUB(pfnSetStreamSourceFreq)
+NVX_STUB(pfnSetConvolutionKernelMono)
+NVX_STUB(pfnComposeRects)
+NVX_STUB(pfnBlt)
+NVX_STUB(pfnColorFill)
+NVX_STUB(pfnDepthFill)
+NVX_STUB(pfnCreateQuery)
+NVX_STUB(pfnDestroyQuery)
+NVX_STUB(pfnIssueQuery)
+NVX_STUB(pfnGetQueryData)
+NVX_STUB(pfnSetRenderTarget)
+NVX_STUB(pfnSetDepthStencil)
+NVX_STUB(pfnGenerateMipSubLevels)
+NVX_STUB(pfnSetPixelShaderConstI)
+NVX_STUB(pfnSetPixelShaderConstB)
+NVX_STUB(pfnCreatePixelShader)
+NVX_STUB(pfnDeletePixelShader)
+NVX_STUB(pfnCreateDecodeDevice)
+NVX_STUB(pfnDestroyDecodeDevice)
+NVX_STUB(pfnSetDecodeRenderTarget)
+NVX_STUB(pfnDecodeBeginFrame)
+NVX_STUB(pfnDecodeEndFrame)
+NVX_STUB(pfnDecodeExecute)
+NVX_STUB(pfnDecodeExtensionExecute)
+NVX_STUB(pfnCreateVideoProcessDevice)
+NVX_STUB(pfnDestroyVideoProcessDevice)
+NVX_STUB(pfnVideoProcessBeginFrame)
+NVX_STUB(pfnVideoProcessEndFrame)
+NVX_STUB(pfnSetVideoProcessRenderTarget)
+NVX_STUB(pfnVideoProcessBlt)
+NVX_STUB(pfnCreateExtensionDevice)
+NVX_STUB(pfnDestroyExtensionDevice)
+NVX_STUB(pfnExtensionExecute)
+NVX_STUB(pfnCreateOverlay)
+NVX_STUB(pfnUpdateOverlay)
+NVX_STUB(pfnFlipOverlay)
+NVX_STUB(pfnGetOverlayColorControls)
+NVX_STUB(pfnSetOverlayColorControls)
+NVX_STUB(pfnDestroyOverlay)
+NVX_STUB(pfnDestroyDevice)
+NVX_STUB(pfnQueryResourceResidency)
+NVX_STUB(pfnOpenResource)
+NVX_STUB(pfnGetCaptureAllocationHandle)
+NVX_STUB(pfnCaptureToSysMem)
+NVX_STUB(pfnLockAsync)
+NVX_STUB(pfnUnlockAsync)
+NVX_STUB(pfnRename)
+NVX_STUB(pfnCreateVideoProcessor)
+NVX_STUB(pfnSetVideoProcessBltState)
+NVX_STUB(pfnGetVideoProcessBltStatePrivate)
+NVX_STUB(pfnSetVideoProcessStreamState)
+NVX_STUB(pfnGetVideoProcessStreamStatePrivate)
+NVX_STUB(pfnVideoProcessBltHD)
+NVX_STUB(pfnDestroyVideoProcessor)
+NVX_STUB(pfnCreateAuthenticatedChannel)
+NVX_STUB(pfnAuthenticatedChannelKeyExchange)
+NVX_STUB(pfnQueryAuthenticatedChannel)
+NVX_STUB(pfnConfigureAuthenticatedChannel)
+NVX_STUB(pfnDestroyAuthenticatedChannel)
+NVX_STUB(pfnCreateCryptoSession)
+NVX_STUB(pfnCryptoSessionKeyExchange)
+NVX_STUB(pfnDestroyCryptoSession)
+NVX_STUB(pfnEncryptionBlt)
+NVX_STUB(pfnGetPitch)
+NVX_STUB(pfnStartSessionKeyRefresh)
+NVX_STUB(pfnFinishSessionKeyRefresh)
+NVX_STUB(pfnGetEncryptionBltKey)
+NVX_STUB(pfnDecryptionBlt)
+NVX_STUB(pfnResolveSharedResource)
+
+
+/* ---- Nine back end ---------------------------------------------------------------------------
+ * Every D3D9 DDI device owns one Gallium Nine IDirect3DDevice9 (softpipe). DDI resources map to
+ * Nine objects; draws and state go straight to the Nine device. Kernel allocations exist only
+ * where the kernel or another process must see the pixels: primaries, shared resources and
+ * render-target surfaces (possible Present sources). Their contents are copied between the Nine
+ * object and the allocation on the CPU (Present / Flush write back; first use per frame reads).
+ */
+#include "nvx_nine_bridge.h"
+
+typedef struct NVX_UMD_ADAPTER {
+    HANDLE hRtAdapter;
+    const D3DDDI_ADAPTERCALLBACKS *cb;
+    UINT interfaceVersion, version;
+} NVX_UMD_ADAPTER;
+
+#define NVX_MAX_SUBRES 96
+#define NVX_MAX_STREAMS 16
+
+typedef struct NVX_UMD_ALLOCINFO {
+    UINT Type, Width, Height, Format, Bpp, Pitch, SizeBytes, RefreshNum, RefreshDen, SourceId;
+} NVX_UMD_ALLOCINFO;
+
+enum { NVX_RK_SURF, NVX_RK_TEX, NVX_RK_CUBE, NVX_RK_VOL, NVX_RK_VB, NVX_RK_IB, NVX_RK_SYSMEM };
+
+typedef struct NVX_UMD_RES {
+    HANDLE hRt;                         /* runtime handle */
+    D3DKMT_HANDLE hKm;                  /* kernel resource handle (0 when none) */
+    UINT count;                         /* sub-resources */
+    UINT nAlloc;                        /* kernel allocations (0 or count) */
+    D3DKMT_HANDLE hAlloc[NVX_MAX_SUBRES];
+    NVX_UMD_ALLOCINFO info[NVX_MAX_SUBRES];
+    D3DDDI_RESOURCEFLAGS flags;
+    D3DDDIFORMAT format;
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID source;
+    UINT kind, levels, pool;
+    IUnknown *obj;                                  /* texture / surface 0 / buffer */
+    IDirect3DSurface9 *surf[NVX_MAX_SUBRES];        /* per sub-resource surface (2D kinds) */
+    IDirect3DVolume9 *vol[NVX_MAX_SUBRES];
+    const void *sysMem[NVX_MAX_SUBRES];             /* runtime-owned memory (SYSTEMMEM pool) */
+    UINT sysPitch[NVX_MAX_SUBRES];
+    UINT w[NVX_MAX_SUBRES], h[NVX_MAX_SUBRES], d[NVX_MAX_SUBRES];
+    UINT bufSize;
+    BOOL kmNewer;                       /* allocation content newer than the Nine copy */
+    BOOL nineNewer;                     /* Nine copy newer than the allocation */
+    UINT readFrame;
+    UINT lockMode[NVX_MAX_SUBRES];      /* 1 Nine lock, 2 KM lock, 3 sysmem */
+    BOOL opened;                        /* from OpenResource: the runtime owns the allocations */
+} NVX_UMD_RES;
+
+typedef struct NVX_UMD_DEVICE {
+    NVX_UMD_ADAPTER *adapter;
+    HANDLE hRtDevice;
+    const D3DDDI_DEVICECALLBACKS *cb;
+    HANDLE hContext;            /* kernel context created with pfnCreateContextCb */
+    IDirect3DDevice9 *nine;
+    CRITICAL_SECTION lock;
+    D3DVIEWPORT9 vp;
+    UINT frame;
+    NVX_UMD_RES *rt[4];
+    NVX_UMD_RES *ds;
+    /* user-memory streams / indices */
+    const BYTE *umStream[NVX_MAX_STREAMS];
+    UINT umStride[NVX_MAX_STREAMS];
+    IDirect3DVertexBuffer9 *umVb[NVX_MAX_STREAMS];
+    UINT umVbSize[NVX_MAX_STREAMS];
+    NVX_UMD_RES *stream[NVX_MAX_STREAMS];
+    UINT streamOff[NVX_MAX_STREAMS], streamStride[NVX_MAX_STREAMS];
+    const BYTE *umIndices;
+    UINT umIndexSize;
+    IDirect3DIndexBuffer9 *umIb;
+    UINT umIbSize;
+    D3DFORMAT umIbFmt;
+    NVX_UMD_RES *indices;
+    UINT indexStride;
+    NVX_UMD_RES *tex[32];
+    NVX_UMD_RES *kmList[256];   /* resources with allocations (write-back candidates) */
+    UINT kmCount;
+    LONG draws;
+} NVX_UMD_DEVICE;
+
+static UINT NvxUmdBpp(UINT fmt)
+{
+    switch (fmt) {
+    case D3DDDIFMT_R5G6B5: case D3DDDIFMT_X1R5G5B5: case D3DDDIFMT_A1R5G5B5: case D3DDDIFMT_A4R4G4B4:
+    case D3DDDIFMT_L16: case D3DDDIFMT_A8L8: case D3DDDIFMT_V8U8: case D3DDDIFMT_D16: case D3DDDIFMT_R16F:
+    case D3DDDIFMT_D16_LOCKABLE: case D3DDDIFMT_INDEX16: return 16;
+    case D3DDDIFMT_A8: case D3DDDIFMT_L8: case D3DDDIFMT_P8: case D3DDDIFMT_A4L4: return 8;
+    case D3DDDIFMT_A16B16G16R16F: case D3DDDIFMT_A16B16G16R16: case D3DDDIFMT_G32R32F: case D3DDDIFMT_Q16W16V16U16: return 64;
+    case D3DDDIFMT_A32B32G32R32F: return 128;
+    case D3DDDIFMT_R8G8B8: return 24;
+    case D3DDDIFMT_DXT1: return 4;
+    case D3DDDIFMT_DXT2: case D3DDDIFMT_DXT3: case D3DDDIFMT_DXT4: case D3DDDIFMT_DXT5: return 8;
+    default: return 32;
+    }
+}
+
+static BOOL NvxUmdIsDxt(UINT fmt)
+{
+    return fmt == D3DDDIFMT_DXT1 || fmt == D3DDDIFMT_DXT2 || fmt == D3DDDIFMT_DXT3 || fmt == D3DDDIFMT_DXT4 || fmt == D3DDDIFMT_DXT5;
+}
+
+/* Bytes in one row of blocks and number of block rows for a w x h surface. */
+static void NvxUmdRowInfo(UINT fmt, UINT w, UINT h, UINT *rowBytes, UINT *rows)
+{
+    if (NvxUmdIsDxt(fmt)) {
+        *rowBytes = ((w + 3) / 4) * (fmt == D3DDDIFMT_DXT1 ? 8 : 16);
+        *rows = (h + 3) / 4;
+    } else {
+        *rowBytes = w * NvxUmdBpp(fmt) / 8;
+        *rows = h;
+    }
+}
+
+static D3DPOOL NvxUmdPool(const D3DDDIARG_CREATERESOURCE *a, DWORD *usage)
+{
+    *usage = 0;
+    if (a->Flags.RenderTarget || a->Flags.Primary) *usage |= D3DUSAGE_RENDERTARGET;
+    if (a->Flags.ZBuffer) *usage |= D3DUSAGE_DEPTHSTENCIL;
+    if (a->Flags.Dynamic) *usage |= D3DUSAGE_DYNAMIC;
+    if (a->Flags.AutogenMipmap) *usage |= D3DUSAGE_AUTOGENMIPMAP;
+    if (a->Flags.WriteOnly) *usage |= D3DUSAGE_WRITEONLY;
+    if (a->Flags.Points) *usage |= D3DUSAGE_POINTS;
+    if (*usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_DYNAMIC))
+        return D3DPOOL_DEFAULT;
+    return D3DPOOL_MANAGED;
+}
+
+static void NvxUmdTrackKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, BOOL add)
+{
+    UINT i;
+    for (i = 0; i < dev->kmCount; i++)
+        if (dev->kmList[i] == r) {
+            if (!add)
+                dev->kmList[i] = dev->kmList[--dev->kmCount];
+            return;
+        }
+    if (add && dev->kmCount < 256)
+        dev->kmList[dev->kmCount++] = r;
+}
+
+/* ---- CPU access to a sub-resource, whatever backs it ---- */
+typedef struct NVX_MAP {
+    BYTE *p;
+    UINT pitch, slice;
+    UINT mode;                  /* 1 Nine LockRect, 2 KM lock, 3 sysmem, 4 Nine staging (RT), 5 volume */
+    IDirect3DSurface9 *stage;
+    IDirect3DSurface9 *surf;
+    BOOL write;
+} NVX_MAP;
+
+static HRESULT NvxKmLock(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub, BOOL readOnly, void **p)
+{
+    D3DDDICB_LOCK lk;
+    HRESULT hr;
+    ZeroMemory(&lk, sizeof(lk));
+    lk.hAllocation = r->hAlloc[sub];
+    lk.Flags.ReadOnly = readOnly ? 1 : 0;
+    hr = dev->cb->pfnLockCb(dev->hRtDevice, &lk);
+    if (SUCCEEDED(hr))
+        *p = lk.pData;
+    return hr;
+}
+
+static void NvxKmUnlock(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub)
+{
+    D3DDDICB_UNLOCK ul;
+    ul.NumAllocations = 1;
+    ul.phAllocations = &r->hAlloc[sub];
+    dev->cb->pfnUnlockCb(dev->hRtDevice, &ul);
+}
+
+/* Map the Nine side of a 2D sub-resource. */
+static HRESULT NvxNineMap(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub, BOOL write, NVX_MAP *m)
+{
+    D3DLOCKED_RECT lr;
+    HRESULT hr;
+    ZeroMemory(m, sizeof(*m));
+    m->write = write;
+    if (r->kind == NVX_RK_SYSMEM || (r->sysMem[sub] && !r->surf[sub])) {
+        m->p = (BYTE *)r->sysMem[sub];
+        m->pitch = r->sysPitch[sub];
+        m->mode = 3;
+        return m->p ? S_OK : E_FAIL;
+    }
+    if (r->kind == NVX_RK_VOL) {
+        D3DLOCKED_BOX lb;
+        if (!r->vol[sub])
+            return E_FAIL;
+        hr = IDirect3DVolume9_LockBox(r->vol[sub], &lb, NULL, write ? 0 : D3DLOCK_READONLY);
+        if (FAILED(hr))
+            return hr;
+        m->p = lb.pBits; m->pitch = lb.RowPitch; m->slice = lb.SlicePitch; m->mode = 5;
+        m->surf = (IDirect3DSurface9 *)r->vol[sub];
+        return S_OK;
+    }
+    if (!r->surf[sub])
+        return E_FAIL;
+    m->surf = r->surf[sub];
+    hr = IDirect3DSurface9_LockRect(r->surf[sub], &lr, NULL, write ? 0 : D3DLOCK_READONLY);
+    if (SUCCEEDED(hr)) {
+        m->p = lr.pBits; m->pitch = lr.Pitch; m->mode = 1;
+        return S_OK;
+    }
+    /* Not lockable (render-target texture level): go through a system-memory copy. */
+    hr = IDirect3DDevice9_CreateOffscreenPlainSurface(dev->nine, r->w[sub], r->h[sub], (D3DFORMAT)r->format,
+                                                      D3DPOOL_SYSTEMMEM, &m->stage, NULL);
+    if (FAILED(hr))
+        return hr;
+    if (!write || 1)
+        IDirect3DDevice9_GetRenderTargetData(dev->nine, r->surf[sub], m->stage);
+    hr = IDirect3DSurface9_LockRect(m->stage, &lr, NULL, 0);
+    if (FAILED(hr)) {
+        IDirect3DSurface9_Release(m->stage);
+        return hr;
+    }
+    m->p = lr.pBits; m->pitch = lr.Pitch; m->mode = 4;
+    return S_OK;
+}
+
+static void NvxNineUnmap(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub, NVX_MAP *m)
+{
+    (void)r; (void)sub;
+    switch (m->mode) {
+    case 1: IDirect3DSurface9_UnlockRect(m->surf); break;
+    case 5: IDirect3DVolume9_UnlockBox((IDirect3DVolume9 *)m->surf); break;
+    case 4:
+        IDirect3DSurface9_UnlockRect(m->stage);
+        if (m->write)
+            IDirect3DDevice9_UpdateSurface(dev->nine, m->stage, NULL, m->surf, NULL);
+        IDirect3DSurface9_Release(m->stage);
+        break;
+    default: break;
+    }
+}
+
+static void NvxCopyRows(BYTE *dst, UINT dpitch, const BYTE *src, UINT spitch, UINT rowBytes, UINT rows)
+{
+    UINT y;
+    if (dpitch == spitch && dpitch == rowBytes) {
+        CopyMemory(dst, src, (SIZE_T)rowBytes * rows);
+        return;
+    }
+    for (y = 0; y < rows; y++)
+        CopyMemory(dst + (SIZE_T)y * dpitch, src + (SIZE_T)y * spitch, rowBytes);
+}
+
+/* Allocation -> Nine (toNine) or Nine -> allocation, every sub-resource. */
+static void NvxSyncKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, BOOL toNine)
+{
+    UINT i;
+    if (!r->nAlloc)
+        return;
+    for (i = 0; i < r->nAlloc; i++) {
+        void *kp;
+        NVX_MAP m;
+        UINT rowBytes, rows;
+        if (r->kind == NVX_RK_VB || r->kind == NVX_RK_IB || r->kind == NVX_RK_VOL)
+            continue;
+        if (FAILED(NvxKmLock(dev, r, i, !toNine, &kp)))
+            continue;
+        if (SUCCEEDED(NvxNineMap(dev, r, i, toNine, &m))) {
+            NvxUmdRowInfo(r->format, r->w[i], r->h[i], &rowBytes, &rows);
+            if (toNine)
+                NvxCopyRows(m.p, m.pitch, (BYTE *)kp, r->info[i].Pitch, rowBytes, rows);
+            else
+                NvxCopyRows((BYTE *)kp, r->info[i].Pitch, m.p, m.pitch, rowBytes, rows);
+            NvxNineUnmap(dev, r, i, &m);
+        }
+        NvxKmUnlock(dev, r, i);
+    }
+}
+
+static void NvxWriteBackAll(NVX_UMD_DEVICE *dev)
+{
+    UINT i;
+    for (i = 0; i < dev->kmCount; i++) {
+        NVX_UMD_RES *r = dev->kmList[i];
+        if (r->nineNewer) {
+            NvxSyncKm(dev, r, FALSE);
+            r->nineNewer = FALSE;
+        }
+    }
+}
+
+/* Shared resources may be written by other processes / the kernel: refresh once per frame. */
+static void NvxRefreshShared(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r)
+{
+    if (!r || !r->nAlloc || !(r->flags.SharedResource || r->kmNewer))
+        return;
+    if (r->nineNewer)
+        return;
+    if (r->readFrame == dev->frame + 1 && !r->kmNewer)
+        return;
+    NvxSyncKm(dev, r, TRUE);
+    r->readFrame = dev->frame + 1;
+    r->kmNewer = FALSE;
+}
+
+static void NvxMarkRtDirty(NVX_UMD_DEVICE *dev)
+{
+    UINT i;
+    for (i = 0; i < 4; i++)
+        if (dev->rt[i] && dev->rt[i]->nAlloc)
+            dev->rt[i]->nineNewer = TRUE;
+    if (dev->ds && dev->ds->nAlloc)
+        dev->ds->nineNewer = TRUE;
+}
+
+/* ---- resources ---- */
+static HRESULT NvxUmdCreateKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_CREATERESOURCE *a)
+{
+    D3DDDICB_ALLOCATE al;
+    D3DDDI_ALLOCATIONINFO *ai;
+    UINT i;
+    HRESULT hr;
+    ai = (D3DDDI_ALLOCATIONINFO *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*ai) * a->SurfCount);
+    if (!ai)
+        return E_OUTOFMEMORY;
+    for (i = 0; i < a->SurfCount; i++) {
+        NVX_UMD_ALLOCINFO *n = &r->info[i];
+        const D3DDDI_SURFACEINFO *si = &a->pSurfList[i];
+        UINT rowBytes, rows;
+        n->Type = 4;
+        n->Width = si->Width;
+        n->Height = si->Height ? si->Height : 1;
+        n->Format = a->Format;
+        n->Bpp = NvxUmdBpp(a->Format);
+        if (a->Flags.VertexBuffer || a->Flags.IndexBuffer) {
+            n->Pitch = si->Width;
+            n->SizeBytes = si->Width;
+        } else {
+            NvxUmdRowInfo(a->Format, n->Width, n->Height, &rowBytes, &rows);
+            n->Pitch = (rowBytes + 63) & ~63U;
+            n->SizeBytes = n->Pitch * rows * (si->Depth ? si->Depth : 1);
+        }
+        n->RefreshNum = a->RefreshRate.Numerator;
+        n->RefreshDen = a->RefreshRate.Denominator ? a->RefreshRate.Denominator : 1000;
+        n->SourceId = a->Flags.Primary ? a->VidPnSourceId : (UINT)-1;
+        ai[i].pPrivateDriverData = n;
+        ai[i].PrivateDriverDataSize = sizeof(*n);
+        ai[i].VidPnSourceId = a->VidPnSourceId;
+        ai[i].Flags.Primary = a->Flags.Primary ? 1 : 0;
+    }
+    ZeroMemory(&al, sizeof(al));
+    al.hResource = a->hResource;
+    al.NumAllocations = a->SurfCount;
+    al.pAllocationInfo = ai;
+    hr = dev->cb->pfnAllocateCb(dev->hRtDevice, &al);
+    if (SUCCEEDED(hr)) {
+        r->hKm = al.hKMResource;
+        for (i = 0; i < a->SurfCount; i++)
+            r->hAlloc[i] = ai[i].hAllocation;
+        r->nAlloc = a->SurfCount;
+    }
+    HeapFree(GetProcessHeap(), 0, ai);
+    return hr;
+}
+
+static HRESULT NvxUmdCreateNine(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_CREATERESOURCE *a)
+{
+    IDirect3DDevice9 *nd = dev->nine;
+    const D3DDDI_SURFACEINFO *s0 = &a->pSurfList[0];
+    D3DFORMAT fmt = (D3DFORMAT)a->Format;
+    DWORD usage;
+    D3DPOOL pool = NvxUmdPool(a, &usage);
+    UINT i;
+    HRESULT hr = S_OK;
+
+    for (i = 0; i < a->SurfCount; i++) {
+        r->w[i] = a->pSurfList[i].Width;
+        r->h[i] = a->pSurfList[i].Height ? a->pSurfList[i].Height : 1;
+        r->d[i] = a->pSurfList[i].Depth ? a->pSurfList[i].Depth : 1;
+    }
+    if (a->Pool == D3DDDIPOOL_SYSTEMMEM && !a->Flags.Primary) {
+        /* Runtime-owned memory: keep pointers only; the data is copied when used. */
+        r->kind = NVX_RK_SYSMEM;
+        for (i = 0; i < a->SurfCount; i++) {
+            r->sysMem[i] = a->pSurfList[i].pSysMem;
+            r->sysPitch[i] = a->pSurfList[i].SysMemPitch;
+        }
+        if (a->Flags.VertexBuffer || a->Flags.IndexBuffer)
+            r->bufSize = s0->Width;
+        return S_OK;
+    }
+    r->pool = pool;
+    if (a->Flags.VertexBuffer) {
+        IDirect3DVertexBuffer9 *vb;
+        r->kind = NVX_RK_VB;
+        r->bufSize = s0->Width;
+        hr = IDirect3DDevice9_CreateVertexBuffer(nd, s0->Width, usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY | D3DUSAGE_POINTS),
+                                                 0, pool, &vb, NULL);
+        r->obj = (IUnknown *)vb;
+    } else if (a->Flags.IndexBuffer) {
+        IDirect3DIndexBuffer9 *ib;
+        r->kind = NVX_RK_IB;
+        r->bufSize = s0->Width;
+        hr = IDirect3DDevice9_CreateIndexBuffer(nd, s0->Width, usage & (D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY),
+                                                a->Format == D3DDDIFMT_INDEX32 ? D3DFMT_INDEX32 : D3DFMT_INDEX16, pool, &ib, NULL);
+        r->obj = (IUnknown *)ib;
+    } else if (a->Flags.Volume) {
+        IDirect3DVolumeTexture9 *vt;
+        r->kind = NVX_RK_VOL;
+        r->levels = a->SurfCount;
+        hr = IDirect3DDevice9_CreateVolumeTexture(nd, s0->Width, s0->Height, s0->Depth, r->levels, usage & ~D3DUSAGE_WRITEONLY,
+                                                  fmt, pool, &vt, NULL);
+        if (SUCCEEDED(hr)) {
+            r->obj = (IUnknown *)vt;
+            for (i = 0; i < r->levels; i++)
+                IDirect3DVolumeTexture9_GetVolumeLevel(vt, i, &r->vol[i]);
+        }
+    } else if (a->Flags.CubeMap) {
+        IDirect3DCubeTexture9 *ct;
+        UINT f, l;
+        r->kind = NVX_RK_CUBE;
+        r->levels = a->SurfCount / 6;
+        if (!r->levels) r->levels = 1;
+        hr = IDirect3DDevice9_CreateCubeTexture(nd, s0->Width, r->levels, usage & ~(D3DUSAGE_WRITEONLY | D3DUSAGE_POINTS),
+                                                fmt, pool, &ct, NULL);
+        if (SUCCEEDED(hr)) {
+            r->obj = (IUnknown *)ct;
+            for (f = 0; f < 6; f++)
+                for (l = 0; l < r->levels && f * r->levels + l < NVX_MAX_SUBRES; l++)
+                    IDirect3DCubeTexture9_GetCubeMapSurface(ct, (D3DCUBEMAP_FACES)f, l, &r->surf[f * r->levels + l]);
+        }
+    } else if (a->Flags.Texture) {
+        IDirect3DTexture9 *t;
+        r->kind = NVX_RK_TEX;
+        r->levels = a->SurfCount;
+        if (usage & D3DUSAGE_AUTOGENMIPMAP)
+            r->levels = 0;
+        hr = IDirect3DDevice9_CreateTexture(nd, s0->Width, r->h[0], r->levels, usage & ~(D3DUSAGE_WRITEONLY | D3DUSAGE_POINTS),
+                                            fmt, pool, &t, NULL);
+        if (SUCCEEDED(hr)) {
+            r->obj = (IUnknown *)t;
+            r->levels = IDirect3DTexture9_GetLevelCount(t);
+            for (i = 0; i < a->SurfCount && i < r->levels; i++)
+                IDirect3DTexture9_GetSurfaceLevel(t, i, &r->surf[i]);
+        }
+    } else {
+        r->kind = NVX_RK_SURF;
+        for (i = 0; i < a->SurfCount && SUCCEEDED(hr); i++) {
+            if (a->Flags.ZBuffer)
+                hr = IDirect3DDevice9_CreateDepthStencilSurface(nd, r->w[i], r->h[i], fmt, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                                                &r->surf[i], NULL);
+            else if (a->Flags.RenderTarget || a->Flags.Primary)
+                hr = IDirect3DDevice9_CreateRenderTarget(nd, r->w[i], r->h[i], fmt, D3DMULTISAMPLE_NONE, 0, TRUE,
+                                                         &r->surf[i], NULL);
+            else
+                hr = IDirect3DDevice9_CreateOffscreenPlainSurface(nd, r->w[i], r->h[i], fmt,
+                                                                  D3DPOOL_SYSTEMMEM, &r->surf[i], NULL);
+        }
+        if (SUCCEEDED(hr) && r->surf[0]) {
+            r->obj = (IUnknown *)r->surf[0];
+            IUnknown_AddRef(r->obj);
+        }
+    }
+    if (FAILED(hr))
+        return hr;
+    /* Initial data. */
+    for (i = 0; i < a->SurfCount; i++) {
+        const D3DDDI_SURFACEINFO *si = &a->pSurfList[i];
+        if (!si->pSysMem)
+            continue;
+        if (r->kind == NVX_RK_VB || r->kind == NVX_RK_IB) {
+            void *p;
+            HRESULT lh = r->kind == NVX_RK_VB ? IDirect3DVertexBuffer9_Lock((IDirect3DVertexBuffer9 *)r->obj, 0, 0, &p, 0)
+                                              : IDirect3DIndexBuffer9_Lock((IDirect3DIndexBuffer9 *)r->obj, 0, 0, &p, 0);
+            if (SUCCEEDED(lh)) {
+                CopyMemory(p, si->pSysMem, r->bufSize);
+                if (r->kind == NVX_RK_VB) IDirect3DVertexBuffer9_Unlock((IDirect3DVertexBuffer9 *)r->obj);
+                else IDirect3DIndexBuffer9_Unlock((IDirect3DIndexBuffer9 *)r->obj);
+            }
+        } else {
+            NVX_MAP m;
+            if (SUCCEEDED(NvxNineMap(dev, r, i, TRUE, &m))) {
+                UINT rowBytes, rows, z;
+                NvxUmdRowInfo(a->Format, r->w[i], r->h[i], &rowBytes, &rows);
+                for (z = 0; z < (r->kind == NVX_RK_VOL ? r->d[i] : 1); z++)
+                    NvxCopyRows(m.p + (SIZE_T)z * m.slice, m.pitch, (const BYTE *)si->pSysMem + (SIZE_T)z * si->SysMemSlicePitch,
+                                si->SysMemPitch ? si->SysMemPitch : rowBytes, rowBytes, rows);
+                NvxNineUnmap(dev, r, i, &m);
+            }
+        }
+    }
+    return S_OK;
+}
+
+static void NvxUmdFreeNine(NVX_UMD_RES *r)
+{
+    UINT i;
+    for (i = 0; i < NVX_MAX_SUBRES; i++) {
+        if (r->surf[i]) { IDirect3DSurface9_Release(r->surf[i]); r->surf[i] = NULL; }
+        if (r->vol[i]) { IDirect3DVolume9_Release(r->vol[i]); r->vol[i] = NULL; }
+    }
+    if (r->obj) { IUnknown_Release(r->obj); r->obj = NULL; }
+}
+
+static HRESULT APIENTRY NvxUmdCreateResource(HANDLE hDevice, D3DDDIARG_CREATERESOURCE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r;
+    HRESULT hr;
+    if (!dev || !a || !a->pSurfList || !a->SurfCount || a->SurfCount > NVX_MAX_SUBRES)
+        return E_INVALIDARG;
+    r = (NVX_UMD_RES *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r));
+    if (!r)
+        return E_OUTOFMEMORY;
+    r->hRt = a->hResource;
+    r->count = a->SurfCount;
+    r->flags = a->Flags;
+    r->format = a->Format;
+    r->source = a->VidPnSourceId;
+    EnterCriticalSection(&dev->lock);
+    hr = dev->nine ? NvxUmdCreateNine(dev, r, a) : E_FAIL;
+    if (SUCCEEDED(hr) && (a->Flags.Primary || a->Flags.SharedResource ||
+                          (a->Flags.RenderTarget && !a->Flags.Texture && r->kind == NVX_RK_SURF))) {
+        hr = NvxUmdCreateKm(dev, r, a);
+        if (SUCCEEDED(hr))
+            NvxUmdTrackKm(dev, r, TRUE);
+    }
+    LeaveCriticalSection(&dev->lock);
+    NvxUmdLog("CreateResource fmt/hr", a->Format, (unsigned long long)(unsigned)hr);
+    NvxUmdLog("CreateResource flags/size", a->Flags.Value, ((unsigned long long)a->pSurfList[0].Width << 32) | a->pSurfList[0].Height);
+    if (FAILED(hr)) {
+        NvxUmdFreeNine(r);
+        HeapFree(GetProcessHeap(), 0, r);
+        return hr;
+    }
+    a->hResource = (HANDLE)r;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdOpenResource(HANDLE hDevice, D3DDDIARG_OPENRESOURCE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r;
+    const NVX_UMD_ALLOCINFO *n;
+    IDirect3DTexture9 *t = NULL;
+    HRESULT hr;
+    UINT i;
+    if (!dev || !a || !a->NumAllocations || a->NumAllocations > NVX_MAX_SUBRES)
+        return E_INVALIDARG;
+    n = (const NVX_UMD_ALLOCINFO *)a->pOpenAllocationInfo[0].pPrivateDriverData;
+    if (!n || a->pOpenAllocationInfo[0].PrivateDriverDataSize < sizeof(*n)) {
+        NvxUmdLog("OpenResource bad private data size", a->pOpenAllocationInfo[0].PrivateDriverDataSize, 0);
+        return E_INVALIDARG;
+    }
+    r = (NVX_UMD_RES *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r));
+    if (!r)
+        return E_OUTOFMEMORY;
+    r->hRt = a->hResource;
+    r->count = a->NumAllocations;
+    r->nAlloc = a->NumAllocations;
+    r->hKm = a->hKMResource;
+    r->format = (D3DDDIFORMAT)n->Format;
+    r->opened = TRUE;
+    r->flags.SharedResource = 1;
+    r->flags.Texture = 1;
+    r->kind = NVX_RK_TEX;
+    for (i = 0; i < a->NumAllocations; i++) {
+        const NVX_UMD_ALLOCINFO *ni = (const NVX_UMD_ALLOCINFO *)a->pOpenAllocationInfo[i].pPrivateDriverData;
+        r->hAlloc[i] = a->pOpenAllocationInfo[i].hAllocation;
+        if (ni && a->pOpenAllocationInfo[i].PrivateDriverDataSize >= sizeof(*ni))
+            r->info[i] = *ni;
+        else
+            r->info[i] = *n;
+        r->w[i] = r->info[i].Width;
+        r->h[i] = r->info[i].Height;
+        r->d[i] = 1;
+    }
+    EnterCriticalSection(&dev->lock);
+    /* A render-target texture so the opener can both sample and render to it. */
+    hr = IDirect3DDevice9_CreateTexture(dev->nine, r->w[0], r->h[0], 1, D3DUSAGE_RENDERTARGET, (D3DFORMAT)r->format,
+                                        D3DPOOL_DEFAULT, &t, NULL);
+    if (FAILED(hr))
+        hr = IDirect3DDevice9_CreateTexture(dev->nine, r->w[0], r->h[0], 1, 0, (D3DFORMAT)r->format, D3DPOOL_MANAGED, &t, NULL);
+    if (SUCCEEDED(hr)) {
+        r->obj = (IUnknown *)t;
+        r->levels = 1;
+        IDirect3DTexture9_GetSurfaceLevel(t, 0, &r->surf[0]);
+        r->kmNewer = TRUE;
+        NvxUmdTrackKm(dev, r, TRUE);
+    }
+    LeaveCriticalSection(&dev->lock);
+    NvxUmdLog("OpenResource fmt/hr", r->format, (unsigned long long)(unsigned)hr);
+    NvxUmdLog("OpenResource size", r->w[0], r->h[0]);
+    if (FAILED(hr)) {
+        HeapFree(GetProcessHeap(), 0, r);
+        return hr;
+    }
+    a->hResource = (HANDLE)r;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDestroyResource(HANDLE hDevice, HANDLE hResource)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = (NVX_UMD_RES *)hResource;
+    UINT i;
+    if (!dev || !r)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxUmdTrackKm(dev, r, FALSE);
+    for (i = 0; i < 4; i++) if (dev->rt[i] == r) dev->rt[i] = NULL;
+    if (dev->ds == r) dev->ds = NULL;
+    for (i = 0; i < NVX_MAX_STREAMS; i++) if (dev->stream[i] == r) dev->stream[i] = NULL;
+    if (dev->indices == r) dev->indices = NULL;
+    for (i = 0; i < 32; i++) if (dev->tex[i] == r) dev->tex[i] = NULL;
+    NvxUmdFreeNine(r);
+    LeaveCriticalSection(&dev->lock);
+    if (r->nAlloc && !r->opened) {
+        D3DDDICB_DEALLOCATE d;
+        ZeroMemory(&d, sizeof(d));
+        d.NumAllocations = r->nAlloc;
+        d.HandleList = r->hAlloc;
+        d.hResource = r->hRt;
+        dev->cb->pfnDeallocateCb(dev->hRtDevice, &d);
+    }
+    HeapFree(GetProcessHeap(), 0, r);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdLock(HANDLE hDevice, D3DDDIARG_LOCK *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
+    UINT sub;
+    HRESULT hr = S_OK;
+    if (!dev || !r || a->SubResourceIndex >= r->count)
+        return E_INVALIDARG;
+    sub = a->SubResourceIndex;
+    if (a->Flags.NotifyOnly)
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    if (r->kind == NVX_RK_VB || r->kind == NVX_RK_IB) {
+        DWORD fl = 0;
+        UINT off = a->Flags.RangeValid ? a->Range.Offset : 0;
+        UINT size = a->Flags.RangeValid ? a->Range.Size : 0;
+        void *p;
+        if (a->Flags.Discard) fl |= D3DLOCK_DISCARD;
+        if (a->Flags.NoOverwrite) fl |= D3DLOCK_NOOVERWRITE;
+        if (a->Flags.ReadOnly) fl |= D3DLOCK_READONLY;
+        if (r->pool != D3DPOOL_DEFAULT) fl &= ~(D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE);
+        hr = r->kind == NVX_RK_VB ? IDirect3DVertexBuffer9_Lock((IDirect3DVertexBuffer9 *)r->obj, off, size, &p, fl)
+                                  : IDirect3DIndexBuffer9_Lock((IDirect3DIndexBuffer9 *)r->obj, off, size, &p, fl);
+        if (SUCCEEDED(hr)) {
+            a->pSurfData = p;
+            a->Pitch = r->bufSize;
+            a->SlicePitch = r->bufSize;
+            r->lockMode[sub] = 1;
+        }
+    } else if (r->kind == NVX_RK_SYSMEM) {
+        a->pSurfData = (void *)r->sysMem[sub];
+        a->Pitch = r->sysPitch[sub];
+        r->lockMode[sub] = 3;
+    } else if (r->kind == NVX_RK_VOL) {
+        D3DLOCKED_BOX lb;
+        D3DBOX box;
+        if (a->Flags.BoxValid) {
+            box.Left = a->Box.Left; box.Top = a->Box.Top; box.Front = a->Box.Front;
+            box.Right = a->Box.Right; box.Bottom = a->Box.Bottom; box.Back = a->Box.Back;
+        }
+        hr = IDirect3DVolume9_LockBox(r->vol[sub], &lb, a->Flags.BoxValid ? &box : NULL,
+                                      (a->Flags.ReadOnly ? D3DLOCK_READONLY : 0) | (a->Flags.Discard ? D3DLOCK_DISCARD : 0));
+        if (SUCCEEDED(hr)) {
+            a->pSurfData = lb.pBits; a->Pitch = lb.RowPitch; a->SlicePitch = lb.SlicePitch;
+            r->lockMode[sub] = 5;
+        }
+    } else {
+        D3DLOCKED_RECT lr;
+        if (r->kmNewer || (r->nAlloc && r->flags.SharedResource))
+            NvxRefreshShared(dev, r);
+        hr = r->surf[sub] ? IDirect3DSurface9_LockRect(r->surf[sub], &lr, a->Flags.AreaValid ? &a->Area : NULL,
+                                                       (a->Flags.ReadOnly ? D3DLOCK_READONLY : 0) |
+                                                       (a->Flags.Discard && r->pool == D3DPOOL_DEFAULT ? D3DLOCK_DISCARD : 0))
+                          : E_FAIL;
+        if (SUCCEEDED(hr)) {
+            a->pSurfData = lr.pBits; a->Pitch = lr.Pitch; a->SlicePitch = 0;
+            r->lockMode[sub] = 1;
+        } else if (r->nAlloc) {
+            /* Fall back to the kernel allocation. */
+            void *p;
+            if (r->nineNewer) { NvxSyncKm(dev, r, FALSE); r->nineNewer = FALSE; }
+            hr = NvxKmLock(dev, r, sub, a->Flags.ReadOnly, &p);
+            if (SUCCEEDED(hr)) {
+                UINT off = 0;
+                if (a->Flags.AreaValid)
+                    off = (UINT)a->Area.top * r->info[sub].Pitch + (UINT)a->Area.left * (r->info[sub].Bpp / 8);
+                a->pSurfData = (BYTE *)p + off;
+                a->Pitch = r->info[sub].Pitch;
+                a->SlicePitch = r->info[sub].SizeBytes;
+                r->lockMode[sub] = 2;
+            }
+        }
+    }
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr))
+        NvxUmdLog("Lock FAIL hr/kind", (unsigned long long)(unsigned)hr, r->kind);
+    return hr;
+}
+
+static HRESULT APIENTRY NvxUmdUnlock(HANDLE hDevice, CONST D3DDDIARG_UNLOCK *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
+    UINT sub;
+    if (!dev || !r || a->SubResourceIndex >= r->count)
+        return E_INVALIDARG;
+    if (a->Flags.NotifyOnly)
+        return S_OK;
+    sub = a->SubResourceIndex;
+    EnterCriticalSection(&dev->lock);
+    switch (r->lockMode[sub]) {
+    case 1:
+        if (r->kind == NVX_RK_VB) IDirect3DVertexBuffer9_Unlock((IDirect3DVertexBuffer9 *)r->obj);
+        else if (r->kind == NVX_RK_IB) IDirect3DIndexBuffer9_Unlock((IDirect3DIndexBuffer9 *)r->obj);
+        else {
+            IDirect3DSurface9_UnlockRect(r->surf[sub]);
+            if (r->nAlloc) r->nineNewer = TRUE;
+        }
+        break;
+    case 5: IDirect3DVolume9_UnlockBox(r->vol[sub]); break;
+    case 2: NvxKmUnlock(dev, r, sub); r->kmNewer = TRUE; break;
+    default: break;
+    }
+    r->lockMode[sub] = 0;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+/* ---- copies ---- */
+static HRESULT NvxCpuCopyRect(NVX_UMD_DEVICE *dev, NVX_UMD_RES *s, UINT ss, const RECT *sr, NVX_UMD_RES *d, UINT ds, POINT dp)
+{
+    NVX_MAP ms, md;
+    HRESULT hr;
+    UINT bpp, rowBytes, rows, y0, x0b, dy0, dx0b;
+    if (s->format != d->format && NvxUmdBpp(s->format) != NvxUmdBpp(d->format))
+        return E_NOTIMPL;
+    hr = NvxNineMap(dev, s, ss, FALSE, &ms);
+    if (FAILED(hr))
+        return hr;
+    hr = NvxNineMap(dev, d, ds, TRUE, &md);
+    if (FAILED(hr)) {
+        NvxNineUnmap(dev, s, ss, &ms);
+        return hr;
+    }
+    bpp = NvxUmdBpp(s->format);
+    if (NvxUmdIsDxt(s->format)) {
+        UINT bb = s->format == D3DDDIFMT_DXT1 ? 8 : 16;
+        rowBytes = ((UINT)(sr->right - sr->left + 3) / 4) * bb;
+        rows = (UINT)(sr->bottom - sr->top + 3) / 4;
+        x0b = (UINT)sr->left / 4 * bb; y0 = (UINT)sr->top / 4;
+        dx0b = (UINT)dp.x / 4 * bb; dy0 = (UINT)dp.y / 4;
+    } else {
+        rowBytes = (UINT)(sr->right - sr->left) * bpp / 8;
+        rows = (UINT)(sr->bottom - sr->top);
+        x0b = (UINT)sr->left * bpp / 8; y0 = (UINT)sr->top;
+        dx0b = (UINT)dp.x * bpp / 8; dy0 = (UINT)dp.y;
+    }
+    NvxCopyRows(md.p + (SIZE_T)dy0 * md.pitch + dx0b, md.pitch, ms.p + (SIZE_T)y0 * ms.pitch + x0b, ms.pitch, rowBytes, rows);
+    NvxNineUnmap(dev, d, ds, &md);
+    NvxNineUnmap(dev, s, ss, &ms);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdBlt(HANDLE hDevice, CONST D3DDDIARG_BLT *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
+    NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
+    HRESULT hr = E_FAIL;
+    if (!dev || !s || !d || a->SrcSubResourceIndex >= s->count || a->DstSubResourceIndex >= d->count)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxRefreshShared(dev, s);
+    if (s->surf[a->SrcSubResourceIndex] && d->surf[a->DstSubResourceIndex] && d->pool == D3DPOOL_DEFAULT &&
+        (s->pool == D3DPOOL_DEFAULT)) {
+        hr = IDirect3DDevice9_StretchRect(dev->nine, s->surf[a->SrcSubResourceIndex], &a->SrcRect,
+                                          d->surf[a->DstSubResourceIndex], &a->DstRect,
+                                          a->Flags.Linear ? D3DTEXF_LINEAR : D3DTEXF_POINT);
+    }
+    if (FAILED(hr) && a->SrcRect.right - a->SrcRect.left == a->DstRect.right - a->DstRect.left &&
+        a->SrcRect.bottom - a->SrcRect.top == a->DstRect.bottom - a->DstRect.top) {
+        POINT p = { a->DstRect.left, a->DstRect.top };
+        hr = NvxCpuCopyRect(dev, s, a->SrcSubResourceIndex, &a->SrcRect, d, a->DstSubResourceIndex, p);
+    }
+    if (SUCCEEDED(hr) && d->nAlloc)
+        d->nineNewer = TRUE;
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr))
+        NvxUmdLog("Blt FAIL hr/fmts", (unsigned long long)(unsigned)hr, ((unsigned long long)s->format << 32) | d->format);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdTexBlt(HANDLE hDevice, CONST D3DDDIARG_TEXBLT *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
+    NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
+    UINT l, levels, sbase = 0, dbase = 0;
+    if (!dev || !s || !d)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    levels = d->kind == NVX_RK_CUBE ? d->levels : d->count;
+    if (s->kind == NVX_RK_CUBE || d->kind == NVX_RK_CUBE) {
+        sbase = a->CubeMapFace * (s->kind == NVX_RK_CUBE ? s->levels : s->count / 6);
+        dbase = a->CubeMapFace * d->levels;
+    }
+    /* Mip chains line up from the top unless the source has more levels. */
+    for (l = 0; l < levels; l++) {
+        UINT si = sbase + l, di = dbase + l;
+        RECT sr;
+        POINT dp;
+        if (si >= s->count || di >= d->count)
+            break;
+        sr.left = a->SrcRect.left >> l; sr.top = a->SrcRect.top >> l;
+        sr.right = a->SrcRect.right >> l; sr.bottom = a->SrcRect.bottom >> l;
+        if (sr.right <= sr.left) sr.right = sr.left + 1;
+        if (sr.bottom <= sr.top) sr.bottom = sr.top + 1;
+        if ((UINT)sr.right > s->w[si]) sr.right = s->w[si];
+        if ((UINT)sr.bottom > s->h[si]) sr.bottom = s->h[si];
+        dp.x = a->DstPoint.x >> l; dp.y = a->DstPoint.y >> l;
+        NvxCpuCopyRect(dev, s, si, &sr, d, di, dp);
+    }
+    if (d->nAlloc)
+        d->nineNewer = TRUE;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdBufBlt(HANDLE hDevice, CONST D3DDDIARG_BUFFERBLT *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
+    NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
+    const BYTE *sp = NULL;
+    void *dpv = NULL;
+    HRESULT hr;
+    if (!dev || !s || !d)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    if (s->kind == NVX_RK_SYSMEM)
+        sp = (const BYTE *)s->sysMem[0];
+    else if (s->kind == NVX_RK_VB)
+        IDirect3DVertexBuffer9_Lock((IDirect3DVertexBuffer9 *)s->obj, 0, 0, (void **)&sp, D3DLOCK_READONLY);
+    else if (s->kind == NVX_RK_IB)
+        IDirect3DIndexBuffer9_Lock((IDirect3DIndexBuffer9 *)s->obj, 0, 0, (void **)&sp, D3DLOCK_READONLY);
+    hr = d->kind == NVX_RK_VB ? IDirect3DVertexBuffer9_Lock((IDirect3DVertexBuffer9 *)d->obj, 0, 0, &dpv, 0)
+       : d->kind == NVX_RK_IB ? IDirect3DIndexBuffer9_Lock((IDirect3DIndexBuffer9 *)d->obj, 0, 0, &dpv, 0) : E_FAIL;
+    if (SUCCEEDED(hr) && sp)
+        CopyMemory((BYTE *)dpv + a->Offset, sp + a->SrcRange.Offset, a->SrcRange.Size);
+    if (SUCCEEDED(hr)) {
+        if (d->kind == NVX_RK_VB) IDirect3DVertexBuffer9_Unlock((IDirect3DVertexBuffer9 *)d->obj);
+        else IDirect3DIndexBuffer9_Unlock((IDirect3DIndexBuffer9 *)d->obj);
+    }
+    if (s->kind == NVX_RK_VB) IDirect3DVertexBuffer9_Unlock((IDirect3DVertexBuffer9 *)s->obj);
+    else if (s->kind == NVX_RK_IB) IDirect3DIndexBuffer9_Unlock((IDirect3DIndexBuffer9 *)s->obj);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdColorFill(HANDLE hDevice, CONST D3DDDIARG_COLORFILL *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
+    HRESULT hr = E_FAIL;
+    if (!dev || !r || a->SubResourceIndex >= r->count)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    if (r->surf[a->SubResourceIndex] && r->pool == D3DPOOL_DEFAULT)
+        hr = IDirect3DDevice9_ColorFill(dev->nine, r->surf[a->SubResourceIndex], &a->DstRect, a->Color);
+    if (FAILED(hr) && NvxUmdBpp(r->format) == 32) {
+        NVX_MAP m;
+        if (SUCCEEDED(NvxNineMap(dev, r, a->SubResourceIndex, TRUE, &m))) {
+            LONG x, y;
+            for (y = a->DstRect.top; y < a->DstRect.bottom; y++)
+                for (x = a->DstRect.left; x < a->DstRect.right; x++)
+                    ((UINT *)(m.p + (SIZE_T)y * m.pitch))[x] = a->Color;
+            NvxNineUnmap(dev, r, a->SubResourceIndex, &m);
+            hr = S_OK;
+        }
+    }
+    if (r->nAlloc)
+        r->nineNewer = TRUE;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdGenerateMipSubLevels(HANDLE hDevice, CONST D3DDDIARG_GENERATEMIPSUBLEVELS *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
+    if (!dev || !r || !r->obj || (r->kind != NVX_RK_TEX && r->kind != NVX_RK_CUBE))
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DBaseTexture9_GenerateMipSubLevels((IDirect3DBaseTexture9 *)r->obj);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+/* ---- state ---- */
+static HRESULT APIENTRY NvxUmdSetRenderState(HANDLE hDevice, CONST D3DDDIARG_RENDERSTATE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    if (a->State == D3DDDIRS_SCENECAPTURE || a->State == D3DDDIRS_ZVISIBLE || a->State == D3DDDIRS_DELETERTPATCH)
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetRenderState(dev->nine, (D3DRENDERSTATETYPE)a->State, a->Value);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetTextureStageState(HANDLE hDevice, CONST D3DDDIARG_TEXTURESTAGESTATE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    DWORD samp = 0;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    switch (a->State) {
+    case D3DDDITSS_ADDRESSU: samp = D3DSAMP_ADDRESSU; break;
+    case D3DDDITSS_ADDRESSV: samp = D3DSAMP_ADDRESSV; break;
+    case D3DDDITSS_ADDRESSW: samp = D3DSAMP_ADDRESSW; break;
+    case D3DDDITSS_BORDERCOLOR: samp = D3DSAMP_BORDERCOLOR; break;
+    case D3DDDITSS_MAGFILTER: samp = D3DSAMP_MAGFILTER; break;
+    case D3DDDITSS_MINFILTER: samp = D3DSAMP_MINFILTER; break;
+    case D3DDDITSS_MIPFILTER: samp = D3DSAMP_MIPFILTER; break;
+    case D3DDDITSS_MIPMAPLODBIAS: samp = D3DSAMP_MIPMAPLODBIAS; break;
+    case D3DDDITSS_MAXMIPLEVEL: samp = D3DSAMP_MAXMIPLEVEL; break;
+    case D3DDDITSS_MAXANISOTROPY: samp = D3DSAMP_MAXANISOTROPY; break;
+    case D3DDDITSS_SRGBTEXTURE: samp = D3DSAMP_SRGBTEXTURE; break;
+    case D3DDDITSS_ELEMENTINDEX: samp = D3DSAMP_ELEMENTINDEX; break;
+    case D3DDDITSS_DMAPOFFSET: samp = D3DSAMP_DMAPOFFSET; break;
+    default: break;
+    }
+    EnterCriticalSection(&dev->lock);
+    if (samp)
+        IDirect3DDevice9_SetSamplerState(dev->nine, a->Stage, (D3DSAMPLERSTATETYPE)samp, a->Value);
+    else if (a->Stage < 8 && a->State < 33 && a->State != D3DDDITSS_TEXTUREMAP)
+        IDirect3DDevice9_SetTextureStageState(dev->nine, a->Stage, (D3DTEXTURESTAGESTATETYPE)a->State, a->Value);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetTexture(HANDLE hDevice, UINT stage, HANDLE hTex)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = (NVX_UMD_RES *)hTex;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    if (stage < 32)
+        dev->tex[stage] = r;
+    if (r)
+        NvxRefreshShared(dev, r);
+    IDirect3DDevice9_SetTexture(dev->nine, stage, (r && r->kind != NVX_RK_SURF) ? (IDirect3DBaseTexture9 *)r->obj : NULL);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetViewport(HANDLE hDevice, CONST D3DDDIARG_VIEWPORTINFO *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->vp.X = a->X; dev->vp.Y = a->Y; dev->vp.Width = a->Width; dev->vp.Height = a->Height;
+    IDirect3DDevice9_SetViewport(dev->nine, &dev->vp);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetZRange(HANDLE hDevice, CONST D3DDDIARG_ZRANGE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->vp.MinZ = a->MinZ; dev->vp.MaxZ = a->MaxZ;
+    if (dev->vp.Width && dev->vp.Height)
+        IDirect3DDevice9_SetViewport(dev->nine, &dev->vp);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetScissorRect(HANDLE hDevice, CONST RECT *rc)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !rc)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetScissorRect(dev->nine, rc);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetRenderTarget(HANDLE hDevice, CONST D3DDDIARG_SETRENDERTARGET *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hRenderTarget : NULL;
+    HRESULT hr;
+    if (!dev || !a || a->RenderTargetIndex >= 4)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->rt[a->RenderTargetIndex] = r;
+    if (r)
+        NvxRefreshShared(dev, r);
+    hr = IDirect3DDevice9_SetRenderTarget(dev->nine, a->RenderTargetIndex,
+                                          (r && a->SubResourceIndex < r->count) ? r->surf[a->SubResourceIndex] : NULL);
+    /* Nine resets the viewport on SetRenderTarget; the runtime sends its own afterwards. */
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr))
+        NvxUmdLog("SetRenderTarget FAIL", (unsigned long long)(unsigned)hr, a->RenderTargetIndex);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetDepthStencil(HANDLE hDevice, CONST D3DDDIARG_SETDEPTHSTENCIL *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hZBuffer : NULL;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->ds = r;
+    IDirect3DDevice9_SetDepthStencilSurface(dev->nine, r ? r->surf[0] : NULL);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+/* ---- shaders ---- */
+static HRESULT APIENTRY NvxUmdCreatePixelShader(HANDLE hDevice, D3DDDIARG_CREATEPIXELSHADER *a, CONST UINT *code)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    IDirect3DPixelShader9 *ps = NULL;
+    HRESULT hr;
+    if (!dev || !a || !code)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    hr = IDirect3DDevice9_CreatePixelShader(dev->nine, (const DWORD *)code, &ps);
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr)) {
+        NvxUmdLog("CreatePixelShader FAIL", (unsigned long long)(unsigned)hr, code[0]);
+        return hr;
+    }
+    a->ShaderHandle = (HANDLE)ps;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDeletePixelShader(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !h)
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DPixelShader9_Release((IDirect3DPixelShader9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetPixelShader(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetPixelShader(dev->nine, (IDirect3DPixelShader9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdCreateVertexShaderFunc(HANDLE hDevice, D3DDDIARG_CREATEVERTEXSHADERFUNC *a, CONST UINT *code)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    IDirect3DVertexShader9 *vs = NULL;
+    HRESULT hr;
+    if (!dev || !a || !code)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    hr = IDirect3DDevice9_CreateVertexShader(dev->nine, (const DWORD *)code, &vs);
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr)) {
+        NvxUmdLog("CreateVertexShader FAIL", (unsigned long long)(unsigned)hr, code[0]);
+        return hr;
+    }
+    a->ShaderHandle = (HANDLE)vs;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDeleteVertexShaderFunc(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !h)
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DVertexShader9_Release((IDirect3DVertexShader9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetVertexShaderFunc(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetVertexShader(dev->nine, (IDirect3DVertexShader9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdCreateVertexShaderDecl(HANDLE hDevice, D3DDDIARG_CREATEVERTEXSHADERDECL *a,
+                                                     CONST D3DDDIVERTEXELEMENT *el)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    D3DVERTEXELEMENT9 e[MAXD3DDECLLENGTH + 1];
+    IDirect3DVertexDeclaration9 *decl = NULL;
+    UINT i, n;
+    HRESULT hr;
+    static const D3DVERTEXELEMENT9 end = D3DDECL_END();
+    if (!dev || !a)
+        return E_INVALIDARG;
+    n = a->NumVertexElements;
+    if (n > MAXD3DDECLLENGTH)
+        n = MAXD3DDECLLENGTH;
+    for (i = 0; i < n; i++) {
+        e[i].Stream = el[i].Stream; e[i].Offset = el[i].Offset; e[i].Type = el[i].Type;
+        e[i].Method = el[i].Method; e[i].Usage = el[i].Usage; e[i].UsageIndex = el[i].UsageIndex;
+    }
+    e[n] = end;
+    EnterCriticalSection(&dev->lock);
+    hr = IDirect3DDevice9_CreateVertexDeclaration(dev->nine, e, &decl);
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr)) {
+        NvxUmdLog("CreateVertexDecl FAIL", (unsigned long long)(unsigned)hr, n);
+        return hr;
+    }
+    a->ShaderHandle = (HANDLE)decl;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDeleteVertexShaderDecl(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !h)
+        return S_OK;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DVertexDeclaration9_Release((IDirect3DVertexDeclaration9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetVertexShaderDecl(HANDLE hDevice, HANDLE h)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetVertexDeclaration(dev->nine, (IDirect3DVertexDeclaration9 *)h);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+#define NVX_CONST_FN(Name, Arg, T, Call)                                                         \
+    static HRESULT APIENTRY Name(HANDLE hDevice, CONST Arg *a, CONST T *data)                    \
+    {                                                                                            \
+        NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;                                         \
+        if (!dev || !a)                                                                          \
+            return E_INVALIDARG;                                                                 \
+        EnterCriticalSection(&dev->lock);                                                        \
+        Call(dev->nine, a->Register, (const void *)data, a->Count);                              \
+        LeaveCriticalSection(&dev->lock);                                                        \
+        return S_OK;                                                                             \
+    }
+
+NVX_CONST_FN(NvxUmdSetVsConstF, D3DDDIARG_SETVERTEXSHADERCONST, VOID, IDirect3DDevice9_SetVertexShaderConstantF)
+NVX_CONST_FN(NvxUmdSetVsConstI, D3DDDIARG_SETVERTEXSHADERCONSTI, INT, IDirect3DDevice9_SetVertexShaderConstantI)
+NVX_CONST_FN(NvxUmdSetVsConstB, D3DDDIARG_SETVERTEXSHADERCONSTB, BOOL, IDirect3DDevice9_SetVertexShaderConstantB)
+NVX_CONST_FN(NvxUmdSetPsConstF, D3DDDIARG_SETPIXELSHADERCONST, FLOAT, IDirect3DDevice9_SetPixelShaderConstantF)
+NVX_CONST_FN(NvxUmdSetPsConstI, D3DDDIARG_SETPIXELSHADERCONSTI, INT, IDirect3DDevice9_SetPixelShaderConstantI)
+NVX_CONST_FN(NvxUmdSetPsConstB, D3DDDIARG_SETPIXELSHADERCONSTB, BOOL, IDirect3DDevice9_SetPixelShaderConstantB)
+
+/* ---- streams / indices ---- */
+static HRESULT APIENTRY NvxUmdSetStreamSource(HANDLE hDevice, CONST D3DDDIARG_SETSTREAMSOURCE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hVertexBuffer : NULL;
+    if (!dev || !a || a->Stream >= NVX_MAX_STREAMS)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->stream[a->Stream] = r;
+    dev->streamOff[a->Stream] = a->Offset;
+    dev->streamStride[a->Stream] = a->Stride;
+    dev->umStream[a->Stream] = NULL;
+    if (r && r->kind == NVX_RK_SYSMEM) {
+        dev->umStream[a->Stream] = (const BYTE *)r->sysMem[0] + a->Offset;
+        dev->umStride[a->Stream] = a->Stride;
+    } else {
+        IDirect3DDevice9_SetStreamSource(dev->nine, a->Stream, r ? (IDirect3DVertexBuffer9 *)r->obj : NULL, a->Offset, a->Stride);
+    }
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetStreamSourceUm(HANDLE hDevice, CONST D3DDDIARG_SETSTREAMSOURCEUM *a, CONST VOID *p)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a || a->Stream >= NVX_MAX_STREAMS)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->stream[a->Stream] = NULL;
+    dev->umStream[a->Stream] = (const BYTE *)p;
+    dev->umStride[a->Stream] = a->Stride;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetStreamSourceFreq(HANDLE hDevice, CONST D3DDDIARG_SETSTREAMSOURCEFREQ *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetStreamSourceFreq(dev->nine, a->Stream, a->Divider);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetIndices(HANDLE hDevice, CONST D3DDDIARG_SETINDICES *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hIndexBuffer : NULL;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->indices = r;
+    dev->indexStride = a->Stride;
+    dev->umIndices = NULL;
+    if (r && r->kind == NVX_RK_SYSMEM) {
+        dev->umIndices = (const BYTE *)r->sysMem[0];
+        dev->umIndexSize = a->Stride;
+    } else {
+        IDirect3DDevice9_SetIndices(dev->nine, r ? (IDirect3DIndexBuffer9 *)r->obj : NULL);
+    }
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetIndicesUm(HANDLE hDevice, UINT indexSize, CONST VOID *p)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    dev->indices = NULL;
+    dev->umIndices = (const BYTE *)p;
+    dev->umIndexSize = indexSize;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static UINT NvxVertexCount(D3DPRIMITIVETYPE t, UINT prims)
+{
+    switch (t) {
+    case D3DPT_POINTLIST: return prims;
+    case D3DPT_LINELIST: return prims * 2;
+    case D3DPT_LINESTRIP: return prims + 1;
+    case D3DPT_TRIANGLELIST: return prims * 3;
+    case D3DPT_TRIANGLESTRIP: case D3DPT_TRIANGLEFAN: return prims + 2;
+    default: return prims * 3;
+    }
+}
+
+/* Upload user-memory streams covering vertices [0, endVertex). */
+static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
+{
+    UINT s;
+    for (s = 0; s < NVX_MAX_STREAMS; s++) {
+        UINT bytes;
+        void *p;
+        if (!dev->umStream[s])
+            continue;
+        bytes = endVertex * dev->umStride[s];
+        if (!bytes)
+            bytes = dev->umStride[s];
+        if (dev->umVbSize[s] < bytes) {
+            UINT sz = bytes < 65536 ? 65536 : bytes * 2;
+            if (dev->umVb[s])
+                IDirect3DVertexBuffer9_Release(dev->umVb[s]);
+            dev->umVb[s] = NULL;
+            dev->umVbSize[s] = 0;
+            if (FAILED(IDirect3DDevice9_CreateVertexBuffer(dev->nine, sz, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0,
+                                                           D3DPOOL_DEFAULT, &dev->umVb[s], NULL)))
+                continue;
+            dev->umVbSize[s] = sz;
+        }
+        if (SUCCEEDED(IDirect3DVertexBuffer9_Lock(dev->umVb[s], 0, bytes, &p, D3DLOCK_DISCARD))) {
+            CopyMemory(p, dev->umStream[s], bytes);
+            IDirect3DVertexBuffer9_Unlock(dev->umVb[s]);
+        }
+        IDirect3DDevice9_SetStreamSource(dev->nine, s, dev->umVb[s], 0, dev->umStride[s]);
+    }
+}
+
+static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSize, UINT count)
+{
+    UINT bytes = count * indexSize;
+    D3DFORMAT f = indexSize == 4 ? D3DFMT_INDEX32 : D3DFMT_INDEX16;
+    void *p;
+    if (!src || !bytes)
+        return FALSE;
+    if (dev->umIbSize < bytes || dev->umIbFmt != f) {
+        UINT sz = bytes < 65536 ? 65536 : bytes * 2;
+        if (dev->umIb)
+            IDirect3DIndexBuffer9_Release(dev->umIb);
+        dev->umIb = NULL;
+        dev->umIbSize = 0;
+        if (FAILED(IDirect3DDevice9_CreateIndexBuffer(dev->nine, sz, D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, f, D3DPOOL_DEFAULT,
+                                                      &dev->umIb, NULL)))
+            return FALSE;
+        dev->umIbSize = sz;
+        dev->umIbFmt = f;
+    }
+    if (FAILED(IDirect3DIndexBuffer9_Lock(dev->umIb, 0, bytes, &p, D3DLOCK_DISCARD)))
+        return FALSE;
+    CopyMemory(p, src, bytes);
+    IDirect3DIndexBuffer9_Unlock(dev->umIb);
+    IDirect3DDevice9_SetIndices(dev->nine, dev->umIb);
+    return TRUE;
+}
+
+static void NvxPreDraw(NVX_UMD_DEVICE *dev)
+{
+    UINT i;
+    for (i = 0; i < 32; i++)
+        if (dev->tex[i] && dev->tex[i]->nAlloc)
+            NvxRefreshShared(dev, dev->tex[i]);
+}
+
+static void NvxPostDraw(NVX_UMD_DEVICE *dev, HRESULT hr)
+{
+    LONG n = InterlockedIncrement(&dev->draws);
+    NvxMarkRtDirty(dev);
+    if (FAILED(hr) || n <= 4 || (n & 1023) == 0)
+        NvxUmdLog("Draw hr/count", (unsigned long long)(unsigned)hr, (unsigned long long)n);
+}
+
+static HRESULT APIENTRY NvxUmdDrawPrimitive(HANDLE hDevice, CONST D3DDDIARG_DRAWPRIMITIVE *a, CONST UINT *flags)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
+    (void)flags;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxPreDraw(dev);
+    NvxBindUmStreams(dev, a->VStart + NvxVertexCount(a->PrimitiveType, a->PrimitiveCount));
+    hr = IDirect3DDevice9_DrawPrimitive(dev->nine, a->PrimitiveType, a->VStart, a->PrimitiveCount);
+    NvxPostDraw(dev, hr);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDrawPrimitive2(HANDLE hDevice, CONST D3DDDIARG_DRAWPRIMITIVE2 *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    UINT stride, start;
+    HRESULT hr;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    stride = dev->umStream[0] ? dev->umStride[0] : dev->streamStride[0];
+    start = stride ? a->FirstVertexOffset / stride : 0;
+    NvxPreDraw(dev);
+    NvxBindUmStreams(dev, start + NvxVertexCount(a->PrimitiveType, a->PrimitiveCount));
+    hr = IDirect3DDevice9_DrawPrimitive(dev->nine, a->PrimitiveType, start, a->PrimitiveCount);
+    NvxPostDraw(dev, hr);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive(HANDLE hDevice, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    UINT start = a ? a->StartIndex : 0;
+    HRESULT hr;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxPreDraw(dev);
+    NvxBindUmStreams(dev, (UINT)((INT)a->MinIndex + a->BaseVertexIndex) + a->NumVertices);
+    if (dev->umIndices) {
+        UINT cnt = NvxVertexCount(a->PrimitiveType, a->PrimitiveCount);
+        NvxBindUmIndices(dev, dev->umIndices + (SIZE_T)a->StartIndex * dev->umIndexSize, dev->umIndexSize, cnt);
+        start = 0;
+    }
+    hr = IDirect3DDevice9_DrawIndexedPrimitive(dev->nine, a->PrimitiveType, a->BaseVertexIndex, a->MinIndex, a->NumVertices,
+                                               start, a->PrimitiveCount);
+    NvxPostDraw(dev, hr);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive2(HANDLE hDevice, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE2 *a, UINT indexSize,
+                                                    CONST VOID *indices, CONST UINT *flags)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    UINT stride, cnt;
+    INT base;
+    HRESULT hr = E_FAIL;
+    (void)flags;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    stride = dev->umStream[0] ? dev->umStride[0] : dev->streamStride[0];
+    base = stride ? a->BaseVertexOffset / (INT)stride : 0;
+    cnt = NvxVertexCount(a->PrimitiveType, a->PrimitiveCount);
+    NvxPreDraw(dev);
+    NvxBindUmStreams(dev, (UINT)((INT)a->MinIndex + base) + a->NumVertices);
+    if (NvxBindUmIndices(dev, (const BYTE *)indices + a->StartIndexOffset, indexSize, cnt))
+        hr = IDirect3DDevice9_DrawIndexedPrimitive(dev->nine, a->PrimitiveType, base, a->MinIndex, a->NumVertices, 0,
+                                                   a->PrimitiveCount);
+    NvxPostDraw(dev, hr);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdClear(HANDLE hDevice, CONST D3DDDIARG_CLEAR *a, UINT n, CONST RECT *rects)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    hr = IDirect3DDevice9_Clear(dev->nine, n, (const D3DRECT *)rects, a->Flags & 7, a->FillColor, a->FillDepth, a->FillStencil);
+    NvxMarkRtDirty(dev);
+    LeaveCriticalSection(&dev->lock);
+    if (FAILED(hr))
+        NvxUmdLog("Clear FAIL", (unsigned long long)(unsigned)hr, a->Flags);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetClipPlane(HANDLE hDevice, CONST D3DDDIARG_SETCLIPPLANE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetClipPlane(dev->nine, a->Index, a->Plane);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetTransform(HANDLE hDevice, CONST D3DDDIARG_SETTRANSFORM *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_SetTransform(dev->nine, a->TransformType, &a->Matrix);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdValidateDevice(HANDLE hDevice, D3DDDIARG_VALIDATETEXTURESTAGESTATE *a)
+{
+    (void)hDevice;
+    if (a)
+        a->NumPasses = 1;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdGetInfo(HANDLE hDevice, UINT id, VOID *p, UINT size)
+{
+    (void)hDevice; (void)id;
+    if (p && size)
+        ZeroMemory(p, size);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdFlush(HANDLE hDevice)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxWriteBackAll(dev);
+    dev->frame++;
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+/* Queries: only EVENT is advertised. Nine renders synchronously enough that an event is signalled
+ * as soon as it is issued. */
+typedef struct NVX_UMD_QUERY { D3DDDIQUERYTYPE type; } NVX_UMD_QUERY;
+
+static HRESULT APIENTRY NvxUmdCreateQuery(HANDLE hDevice, D3DDDIARG_CREATEQUERY *a)
+{
+    NVX_UMD_QUERY *q;
+    (void)hDevice;
+    if (!a)
+        return E_INVALIDARG;
+    NvxUmdLog("CreateQuery type", a->QueryType, 0);
+    if (a->QueryType != D3DDDIQUERYTYPE_EVENT)
+        return D3DERR_NOTAVAILABLE;
+    q = (NVX_UMD_QUERY *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*q));
+    if (!q)
+        return E_OUTOFMEMORY;
+    q->type = a->QueryType;
+    a->hQuery = (HANDLE)q;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdDestroyQuery(HANDLE hDevice, HANDLE hQuery)
+{
+    (void)hDevice;
+    if (hQuery)
+        HeapFree(GetProcessHeap(), 0, hQuery);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdIssueQuery(HANDLE hDevice, CONST D3DDDIARG_ISSUEQUERY *a)
+{
+    (void)hDevice; (void)a;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdGetQueryData(HANDLE hDevice, CONST D3DDDIARG_GETQUERYDATA *a)
+{
+    (void)hDevice;
+    if (!a)
+        return E_INVALIDARG;
+    if (a->pData)
+        *(BOOL *)a->pData = TRUE;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
+    NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
+    D3DDDICB_PRESENT pr;
+    HRESULT hr;
+    static LONG n;
+    LONG k;
+    if (!dev || !s)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    NvxWriteBackAll(dev);
+    dev->frame++;
+    LeaveCriticalSection(&dev->lock);
+    if (!s->nAlloc) {
+        NvxUmdLog("Present src without allocation", s->kind, s->flags.Value);
+        return S_OK;
+    }
+    ZeroMemory(&pr, sizeof(pr));
+    pr.hSrcAllocation = s->hAlloc[a->SrcSubResourceIndex < s->nAlloc ? a->SrcSubResourceIndex : 0];
+    pr.hDstAllocation = (d && d->nAlloc) ? d->hAlloc[a->DstSubResourceIndex < d->nAlloc ? a->DstSubResourceIndex : 0] : 0;
+    pr.hContext = dev->hContext;
+    hr = dev->cb->pfnPresentCb(dev->hRtDevice, &pr);
+    k = InterlockedIncrement(&n);
+    if (FAILED(hr) || k <= 8 || (k & 255) == 0)
+        NvxUmdLog("Present hr/n", (unsigned long long)(unsigned)hr, (unsigned long long)k);
+    return hr;
+}
+
+static HRESULT APIENTRY NvxUmdDestroyDevice(HANDLE hDevice)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    UINT i;
+    NvxUmdLog("DestroyDevice", (unsigned long long)(ULONG_PTR)hDevice, 0);
+    if (!dev)
+        return S_OK;
+    for (i = 0; i < NVX_MAX_STREAMS; i++)
+        if (dev->umVb[i])
+            IDirect3DVertexBuffer9_Release(dev->umVb[i]);
+    if (dev->umIb)
+        IDirect3DIndexBuffer9_Release(dev->umIb);
+    if (dev->nine)
+        IDirect3DDevice9_Release(dev->nine);
+    DeleteCriticalSection(&dev->lock);
+    HeapFree(GetProcessHeap(), 0, dev);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdStateSet(HANDLE hDevice, D3DDDIARG_STATESET *a)
+{
+    (void)hDevice;
+    if (a)
+        NvxUmdLog("StateSet op/type", a->Operation, a->StateBlockType);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *a)
+{
+    D3DDDI_DEVICEFUNCS *f;
+    NVX_UMD_DEVICE *dev;
+    NvxUmdLog("CreateDevice", (unsigned long long)(ULONG_PTR)hAdapter, a ? a->Interface : 0);
+    if (!a || !a->pDeviceFuncs)
+        return E_INVALIDARG;
+    dev = (NVX_UMD_DEVICE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*dev));
+    if (!dev)
+        return E_OUTOFMEMORY;
+    InitializeCriticalSection(&dev->lock);
+    dev->adapter = (NVX_UMD_ADAPTER *)hAdapter;
+    dev->hRtDevice = a->hDevice;
+    dev->cb = a->pCallbacks;
+    dev->vp.MaxZ = 1.0f;
+    dev->nine = (IDirect3DDevice9 *)nvx_nine_create_device(64, 64, 0);
+    NvxUmdLog("CreateDevice nine", (unsigned long long)(ULONG_PTR)dev->nine, 0);
+    if (!dev->nine) {
+        const char *e = nvx_nine_last_error();
+        NvxUmdLog(e && *e ? e : "nine device creation failed", 0, 0);
+        DeleteCriticalSection(&dev->lock);
+        HeapFree(GetProcessHeap(), 0, dev);
+        return E_FAIL;
+    }
+    f = a->pDeviceFuncs;
+    ZeroMemory(f, sizeof(*f));
+    if (dev->cb && dev->cb->pfnCreateContextCb) {
+        D3DDDICB_CREATECONTEXT cc;
+        HRESULT hr;
+        ZeroMemory(&cc, sizeof(cc));
+        hr = dev->cb->pfnCreateContextCb(dev->hRtDevice, &cc);
+        NvxUmdLog("CreateContext hr", (unsigned long long)(unsigned)hr, (unsigned long long)(ULONG_PTR)cc.hContext);
+        if (SUCCEEDED(hr)) {
+            dev->hContext = cc.hContext;
+            a->pCommandBuffer = cc.pCommandBuffer;
+            a->CommandBufferSize = cc.CommandBufferSize;
+            a->pAllocationList = cc.pAllocationList;
+            a->AllocationListSize = cc.AllocationListSize;
+            a->pPatchLocationList = cc.pPatchLocationList;
+            a->PatchLocationListSize = cc.PatchLocationListSize;
+        }
+    }
+
+    f->pfnSetRenderState = NvxUmdSetRenderState;
+    f->pfnUpdateWInfo = (void *)NvxUmd_pfnUpdateWInfo;
+    f->pfnValidateDevice = NvxUmdValidateDevice;
+    f->pfnSetTextureStageState = NvxUmdSetTextureStageState;
+    f->pfnSetTexture = NvxUmdSetTexture;
+    f->pfnSetPixelShader = NvxUmdSetPixelShader;
+    f->pfnSetPixelShaderConst = NvxUmdSetPsConstF;
+    f->pfnSetStreamSourceUm = NvxUmdSetStreamSourceUm;
+    f->pfnSetIndices = NvxUmdSetIndices;
+    f->pfnSetIndicesUm = NvxUmdSetIndicesUm;
+    f->pfnDrawPrimitive = NvxUmdDrawPrimitive;
+    f->pfnDrawIndexedPrimitive = NvxUmdDrawIndexedPrimitive;
+    f->pfnDrawRectPatch = (void *)NvxUmd_pfnDrawRectPatch;
+    f->pfnDrawTriPatch = (void *)NvxUmd_pfnDrawTriPatch;
+    f->pfnDrawPrimitive2 = NvxUmdDrawPrimitive2;
+    f->pfnDrawIndexedPrimitive2 = NvxUmdDrawIndexedPrimitive2;
+    f->pfnVolBlt = (void *)NvxUmd_pfnVolBlt;
+    f->pfnBufBlt = NvxUmdBufBlt;
+    f->pfnTexBlt = NvxUmdTexBlt;
+    f->pfnStateSet = NvxUmdStateSet;
+    f->pfnSetPriority = (void *)NvxUmd_pfnSetPriority;
+    f->pfnClear = NvxUmdClear;
+    f->pfnUpdatePalette = (void *)NvxUmd_pfnUpdatePalette;
+    f->pfnSetPalette = (void *)NvxUmd_pfnSetPalette;
+    f->pfnSetVertexShaderConst = NvxUmdSetVsConstF;
+    f->pfnMultiplyTransform = (void *)NvxUmd_pfnMultiplyTransform;
+    f->pfnSetTransform = NvxUmdSetTransform;
+    f->pfnSetViewport = NvxUmdSetViewport;
+    f->pfnSetZRange = NvxUmdSetZRange;
+    f->pfnSetMaterial = (void *)NvxUmd_pfnSetMaterial;
+    f->pfnSetLight = (void *)NvxUmd_pfnSetLight;
+    f->pfnCreateLight = (void *)NvxUmd_pfnCreateLight;
+    f->pfnDestroyLight = (void *)NvxUmd_pfnDestroyLight;
+    f->pfnSetClipPlane = NvxUmdSetClipPlane;
+    f->pfnGetInfo = NvxUmdGetInfo;
+    f->pfnLock = NvxUmdLock;
+    f->pfnUnlock = NvxUmdUnlock;
+    f->pfnCreateResource = NvxUmdCreateResource;
+    f->pfnDestroyResource = NvxUmdDestroyResource;
+    f->pfnSetDisplayMode = (void *)NvxUmd_pfnSetDisplayMode;
+    f->pfnPresent = NvxUmdPresent;
+    f->pfnFlush = NvxUmdFlush;
+    f->pfnCreateVertexShaderFunc = NvxUmdCreateVertexShaderFunc;
+    f->pfnDeleteVertexShaderFunc = NvxUmdDeleteVertexShaderFunc;
+    f->pfnSetVertexShaderFunc = NvxUmdSetVertexShaderFunc;
+    f->pfnCreateVertexShaderDecl = NvxUmdCreateVertexShaderDecl;
+    f->pfnDeleteVertexShaderDecl = NvxUmdDeleteVertexShaderDecl;
+    f->pfnSetVertexShaderDecl = NvxUmdSetVertexShaderDecl;
+    f->pfnSetVertexShaderConstI = NvxUmdSetVsConstI;
+    f->pfnSetVertexShaderConstB = NvxUmdSetVsConstB;
+    f->pfnSetScissorRect = NvxUmdSetScissorRect;
+    f->pfnSetStreamSource = NvxUmdSetStreamSource;
+    f->pfnSetStreamSourceFreq = NvxUmdSetStreamSourceFreq;
+    f->pfnSetConvolutionKernelMono = (void *)NvxUmd_pfnSetConvolutionKernelMono;
+    f->pfnComposeRects = (void *)NvxUmd_pfnComposeRects;
+    f->pfnBlt = NvxUmdBlt;
+    f->pfnColorFill = NvxUmdColorFill;
+    f->pfnDepthFill = (void *)NvxUmd_pfnDepthFill;
+    f->pfnCreateQuery = NvxUmdCreateQuery;
+    f->pfnDestroyQuery = NvxUmdDestroyQuery;
+    f->pfnIssueQuery = NvxUmdIssueQuery;
+    f->pfnGetQueryData = NvxUmdGetQueryData;
+    f->pfnSetRenderTarget = NvxUmdSetRenderTarget;
+    f->pfnSetDepthStencil = NvxUmdSetDepthStencil;
+    f->pfnGenerateMipSubLevels = NvxUmdGenerateMipSubLevels;
+    f->pfnSetPixelShaderConstI = NvxUmdSetPsConstI;
+    f->pfnSetPixelShaderConstB = NvxUmdSetPsConstB;
+    f->pfnCreatePixelShader = NvxUmdCreatePixelShader;
+    f->pfnDeletePixelShader = NvxUmdDeletePixelShader;
+    f->pfnCreateDecodeDevice = (void *)NvxUmd_pfnCreateDecodeDevice;
+    f->pfnDestroyDecodeDevice = (void *)NvxUmd_pfnDestroyDecodeDevice;
+    f->pfnSetDecodeRenderTarget = (void *)NvxUmd_pfnSetDecodeRenderTarget;
+    f->pfnDecodeBeginFrame = (void *)NvxUmd_pfnDecodeBeginFrame;
+    f->pfnDecodeEndFrame = (void *)NvxUmd_pfnDecodeEndFrame;
+    f->pfnDecodeExecute = (void *)NvxUmd_pfnDecodeExecute;
+    f->pfnDecodeExtensionExecute = (void *)NvxUmd_pfnDecodeExtensionExecute;
+    f->pfnCreateVideoProcessDevice = (void *)NvxUmd_pfnCreateVideoProcessDevice;
+    f->pfnDestroyVideoProcessDevice = (void *)NvxUmd_pfnDestroyVideoProcessDevice;
+    f->pfnVideoProcessBeginFrame = (void *)NvxUmd_pfnVideoProcessBeginFrame;
+    f->pfnVideoProcessEndFrame = (void *)NvxUmd_pfnVideoProcessEndFrame;
+    f->pfnSetVideoProcessRenderTarget = (void *)NvxUmd_pfnSetVideoProcessRenderTarget;
+    f->pfnVideoProcessBlt = (void *)NvxUmd_pfnVideoProcessBlt;
+    f->pfnCreateExtensionDevice = (void *)NvxUmd_pfnCreateExtensionDevice;
+    f->pfnDestroyExtensionDevice = (void *)NvxUmd_pfnDestroyExtensionDevice;
+    f->pfnExtensionExecute = (void *)NvxUmd_pfnExtensionExecute;
+    f->pfnCreateOverlay = (void *)NvxUmd_pfnCreateOverlay;
+    f->pfnUpdateOverlay = (void *)NvxUmd_pfnUpdateOverlay;
+    f->pfnFlipOverlay = (void *)NvxUmd_pfnFlipOverlay;
+    f->pfnGetOverlayColorControls = (void *)NvxUmd_pfnGetOverlayColorControls;
+    f->pfnSetOverlayColorControls = (void *)NvxUmd_pfnSetOverlayColorControls;
+    f->pfnDestroyOverlay = (void *)NvxUmd_pfnDestroyOverlay;
+    f->pfnQueryResourceResidency = (void *)NvxUmd_pfnQueryResourceResidency;
+    f->pfnOpenResource = NvxUmdOpenResource;
+    f->pfnGetCaptureAllocationHandle = (void *)NvxUmd_pfnGetCaptureAllocationHandle;
+    f->pfnCaptureToSysMem = (void *)NvxUmd_pfnCaptureToSysMem;
+    f->pfnLockAsync = (void *)NvxUmd_pfnLockAsync;
+    f->pfnUnlockAsync = (void *)NvxUmd_pfnUnlockAsync;
+    f->pfnRename = (void *)NvxUmd_pfnRename;
+    f->pfnCreateVideoProcessor = (void *)NvxUmd_pfnCreateVideoProcessor;
+    f->pfnSetVideoProcessBltState = (void *)NvxUmd_pfnSetVideoProcessBltState;
+    f->pfnGetVideoProcessBltStatePrivate = (void *)NvxUmd_pfnGetVideoProcessBltStatePrivate;
+    f->pfnSetVideoProcessStreamState = (void *)NvxUmd_pfnSetVideoProcessStreamState;
+    f->pfnGetVideoProcessStreamStatePrivate = (void *)NvxUmd_pfnGetVideoProcessStreamStatePrivate;
+    f->pfnVideoProcessBltHD = (void *)NvxUmd_pfnVideoProcessBltHD;
+    f->pfnDestroyVideoProcessor = (void *)NvxUmd_pfnDestroyVideoProcessor;
+    f->pfnCreateAuthenticatedChannel = (void *)NvxUmd_pfnCreateAuthenticatedChannel;
+    f->pfnAuthenticatedChannelKeyExchange = (void *)NvxUmd_pfnAuthenticatedChannelKeyExchange;
+    f->pfnQueryAuthenticatedChannel = (void *)NvxUmd_pfnQueryAuthenticatedChannel;
+    f->pfnConfigureAuthenticatedChannel = (void *)NvxUmd_pfnConfigureAuthenticatedChannel;
+    f->pfnDestroyAuthenticatedChannel = (void *)NvxUmd_pfnDestroyAuthenticatedChannel;
+    f->pfnCreateCryptoSession = (void *)NvxUmd_pfnCreateCryptoSession;
+    f->pfnCryptoSessionKeyExchange = (void *)NvxUmd_pfnCryptoSessionKeyExchange;
+    f->pfnDestroyCryptoSession = (void *)NvxUmd_pfnDestroyCryptoSession;
+    f->pfnEncryptionBlt = (void *)NvxUmd_pfnEncryptionBlt;
+    f->pfnGetPitch = (void *)NvxUmd_pfnGetPitch;
+    f->pfnStartSessionKeyRefresh = (void *)NvxUmd_pfnStartSessionKeyRefresh;
+    f->pfnFinishSessionKeyRefresh = (void *)NvxUmd_pfnFinishSessionKeyRefresh;
+    f->pfnGetEncryptionBltKey = (void *)NvxUmd_pfnGetEncryptionBltKey;
+    f->pfnDecryptionBlt = (void *)NvxUmd_pfnDecryptionBlt;
+    f->pfnResolveSharedResource = (void *)NvxUmd_pfnResolveSharedResource;
+    f->pfnDestroyDevice = NvxUmdDestroyDevice;
+    a->hDevice = (HANDLE)dev;
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdCloseAdapter(HANDLE hAdapter)
+{
+    NvxUmdLog("CloseAdapter", (unsigned long long)(ULONG_PTR)hAdapter, 0);
+    if (hAdapter)
+        HeapFree(GetProcessHeap(), 0, hAdapter);
+    return S_OK;
+}
+
+/* ---- caps ---------------------------------------------------------------------------------
+ * Values describe a Shader Model 3.0 / D3D9-class device (what Gallium Nine / wined3d expose).
+ * The set is conservative: it is what the Win7 DWM (Aero) path checks, nothing more. */
+typedef struct { D3DDDIFORMAT f; UINT ops; } NVX_FMT;
+/* Runtime rules (Win7 d3d9.dll, CEnum format validation): FORMATOP_3DACCELERATION only on
+ * DISPLAYMODE formats and never on a format with alpha; otherwise the whole HAL is disabled. */
+#define FO_TEX     (FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_VERTEXTEXTURE | FORMATOP_SRGBREAD | FORMATOP_AUTOGENMIPMAP)
+#define FO_RT      (FORMATOP_OFFSCREEN_RENDERTARGET | FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_SRGBWRITE)
+#define FO_DISPLAY (FORMATOP_DISPLAYMODE | FORMATOP_3DACCELERATION)
+static const NVX_FMT g_Fmts[] = {
+    { D3DDDIFMT_X8R8G8B8,    FO_TEX | FO_RT | FO_DISPLAY | FORMATOP_OFFSCREENPLAIN | FORMATOP_CONVERT_TO_ARGB },
+    { D3DDDIFMT_A8R8G8B8,    FO_TEX | FO_RT | FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET | FORMATOP_OFFSCREENPLAIN | FORMATOP_CONVERT_TO_ARGB },
+    { D3DDDIFMT_A8B8G8R8,    FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_X8B8G8R8,    FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A2R10G10B10, FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A2B10G10R10, FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_R5G6B5,      FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_X1R5G5B5,    FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A1R5G5B5,    FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A4R4G4B4,    FO_TEX | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A8,          FO_TEX | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_L8,          FO_TEX | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A8L8,        FO_TEX | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_L16,         FO_TEX | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_V8U8,        FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_Q8W8V8U8,    FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_V16U16,      FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_G16R16,      FO_TEX | FO_RT },
+    { D3DDDIFMT_A16B16G16R16, FO_TEX | FO_RT },
+    { D3DDDIFMT_A16B16G16R16F, FO_TEX | FO_RT },
+    { D3DDDIFMT_A32B32G32R32F, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_OFFSCREEN_RENDERTARGET | FORMATOP_SAME_FORMAT_RENDERTARGET },
+    { D3DDDIFMT_R16F,        FO_TEX | FO_RT },
+    { D3DDDIFMT_R32F,        FO_TEX | FO_RT },
+    { D3DDDIFMT_G16R16F,     FO_TEX | FO_RT },
+    { D3DDDIFMT_G32R32F,     FO_TEX | FO_RT },
+    { D3DDDIFMT_DXT1,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
+    { D3DDDIFMT_DXT2,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
+    { D3DDDIFMT_DXT3,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
+    { D3DDDIFMT_DXT4,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
+    { D3DDDIFMT_DXT5,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
+    { D3DDDIFMT_D16,         FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D24X8,       FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D24S8,       FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D32,         FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D16_LOCKABLE, FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D32F_LOCKABLE, FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+};
+#define NVX_NFMT ((UINT)(sizeof(g_Fmts) / sizeof(g_Fmts[0])))
+
+static void NvxFillD3D9Caps(D3DCAPS9 *c)
+{
+    ZeroMemory(c, sizeof(*c));
+    c->DeviceType = D3DDEVTYPE_HAL;
+    c->AdapterOrdinal = 0;
+    c->Caps = D3DCAPS_READ_SCANLINE;
+    c->Caps2 = D3DCAPS2_CANAUTOGENMIPMAP | D3DCAPS2_DYNAMICTEXTURES | D3DCAPS2_FULLSCREENGAMMA | D3DCAPS2_CANMANAGERESOURCE |
+               0x80000000L /* D3DCAPS2_CANSHARERESOURCE: D3D9Ex shared surfaces, needed by DWM */;
+    c->Caps3 = D3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD | D3DCAPS3_COPY_TO_VIDMEM | D3DCAPS3_COPY_TO_SYSTEMMEM | D3DCAPS3_LINEAR_TO_SRGB_PRESENTATION;
+    c->PresentationIntervals = D3DPRESENT_INTERVAL_ONE | D3DPRESENT_INTERVAL_TWO | D3DPRESENT_INTERVAL_THREE | D3DPRESENT_INTERVAL_FOUR | D3DPRESENT_INTERVAL_IMMEDIATE;
+    c->CursorCaps = D3DCURSORCAPS_COLOR;
+    c->DevCaps = D3DDEVCAPS_EXECUTESYSTEMMEMORY | D3DDEVCAPS_EXECUTEVIDEOMEMORY | D3DDEVCAPS_TLVERTEXSYSTEMMEMORY |
+                 D3DDEVCAPS_TLVERTEXVIDEOMEMORY | D3DDEVCAPS_TEXTURESYSTEMMEMORY | D3DDEVCAPS_TEXTUREVIDEOMEMORY |
+                 D3DDEVCAPS_DRAWPRIMTLVERTEX | D3DDEVCAPS_CANRENDERAFTERFLIP | D3DDEVCAPS_DRAWPRIMITIVES2 |
+                 D3DDEVCAPS_DRAWPRIMITIVES2EX | D3DDEVCAPS_HWTRANSFORMANDLIGHT | D3DDEVCAPS_PUREDEVICE |
+                 D3DDEVCAPS_HWRASTERIZATION | D3DDEVCAPS_QUINTICRTPATCHES | D3DDEVCAPS_RTPATCHES;
+    c->PrimitiveMiscCaps = D3DPMISCCAPS_MASKZ | D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW |
+                 D3DPMISCCAPS_COLORWRITEENABLE | D3DPMISCCAPS_CLIPPLANESCALEDPOINTS | D3DPMISCCAPS_CLIPTLVERTS |
+                 D3DPMISCCAPS_TSSARGTEMP | D3DPMISCCAPS_BLENDOP | D3DPMISCCAPS_INDEPENDENTWRITEMASKS |
+                 D3DPMISCCAPS_PERSTAGECONSTANT | D3DPMISCCAPS_FOGANDSPECULARALPHA | D3DPMISCCAPS_SEPARATEALPHABLEND |
+                 D3DPMISCCAPS_MRTINDEPENDENTBITDEPTHS | D3DPMISCCAPS_MRTPOSTPIXELSHADERBLENDING | D3DPMISCCAPS_FOGVERTEXCLAMPED;
+    c->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST | D3DPRASTERCAPS_FOGVERTEX | D3DPRASTERCAPS_FOGTABLE |
+                 D3DPRASTERCAPS_MIPMAPLODBIAS | D3DPRASTERCAPS_ZBUFFERLESSHSR | D3DPRASTERCAPS_FOGRANGE |
+                 D3DPRASTERCAPS_ANISOTROPY | D3DPRASTERCAPS_WFOG | D3DPRASTERCAPS_ZFOG | D3DPRASTERCAPS_COLORPERSPECTIVE |
+                 D3DPRASTERCAPS_SCISSORTEST | D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS | D3DPRASTERCAPS_DEPTHBIAS |
+                 D3DPRASTERCAPS_MULTISAMPLE_TOGGLE;
+    c->ZCmpCaps = c->AlphaCmpCaps = D3DPCMPCAPS_NEVER | D3DPCMPCAPS_LESS | D3DPCMPCAPS_EQUAL | D3DPCMPCAPS_LESSEQUAL |
+                 D3DPCMPCAPS_GREATER | D3DPCMPCAPS_NOTEQUAL | D3DPCMPCAPS_GREATEREQUAL | D3DPCMPCAPS_ALWAYS;
+    c->SrcBlendCaps = c->DestBlendCaps = D3DPBLENDCAPS_ZERO | D3DPBLENDCAPS_ONE | D3DPBLENDCAPS_SRCCOLOR | D3DPBLENDCAPS_INVSRCCOLOR |
+                 D3DPBLENDCAPS_SRCALPHA | D3DPBLENDCAPS_INVSRCALPHA | D3DPBLENDCAPS_DESTALPHA | D3DPBLENDCAPS_INVDESTALPHA |
+                 D3DPBLENDCAPS_DESTCOLOR | D3DPBLENDCAPS_INVDESTCOLOR | D3DPBLENDCAPS_SRCALPHASAT |
+                 D3DPBLENDCAPS_BOTHSRCALPHA | D3DPBLENDCAPS_BOTHINVSRCALPHA | D3DPBLENDCAPS_BLENDFACTOR;
+    c->ShadeCaps = D3DPSHADECAPS_COLORGOURAUDRGB | D3DPSHADECAPS_SPECULARGOURAUDRGB | D3DPSHADECAPS_ALPHAGOURAUDBLEND | D3DPSHADECAPS_FOGGOURAUD;
+    c->TextureCaps = D3DPTEXTURECAPS_PERSPECTIVE | D3DPTEXTURECAPS_ALPHA | D3DPTEXTURECAPS_PROJECTED | D3DPTEXTURECAPS_CUBEMAP |
+                 D3DPTEXTURECAPS_VOLUMEMAP | D3DPTEXTURECAPS_MIPMAP | D3DPTEXTURECAPS_MIPVOLUMEMAP | D3DPTEXTURECAPS_MIPCUBEMAP |
+                 D3DPTEXTURECAPS_TEXREPEATNOTSCALEDBYSIZE; /* no POW2 => full non-power-of-2 support */
+    c->TextureFilterCaps = c->CubeTextureFilterCaps = c->VolumeTextureFilterCaps =
+                 D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MINFANISOTROPIC |
+                 D3DPTFILTERCAPS_MIPFPOINT | D3DPTFILTERCAPS_MIPFLINEAR | D3DPTFILTERCAPS_MAGFPOINT |
+                 D3DPTFILTERCAPS_MAGFLINEAR | D3DPTFILTERCAPS_MAGFANISOTROPIC;
+    c->VertexTextureFilterCaps = D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MAGFPOINT | D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
+    c->TextureAddressCaps = c->VolumeTextureAddressCaps = D3DPTADDRESSCAPS_WRAP | D3DPTADDRESSCAPS_MIRROR | D3DPTADDRESSCAPS_CLAMP |
+                 D3DPTADDRESSCAPS_BORDER | D3DPTADDRESSCAPS_INDEPENDENTUV | D3DPTADDRESSCAPS_MIRRORONCE;
+    c->LineCaps = D3DLINECAPS_TEXTURE | D3DLINECAPS_ZTEST | D3DLINECAPS_BLEND | D3DLINECAPS_ALPHACMP | D3DLINECAPS_FOG;
+    c->MaxTextureWidth = c->MaxTextureHeight = 16384;
+    c->MaxVolumeExtent = 2048;
+    c->MaxTextureRepeat = 8192;
+    c->MaxTextureAspectRatio = 16384;
+    c->MaxAnisotropy = 16;
+    c->MaxVertexW = 1e10f;
+    c->GuardBandLeft = c->GuardBandTop = -1e8f;
+    c->GuardBandRight = c->GuardBandBottom = 1e8f;
+    c->ExtentsAdjust = 0.0f;
+    c->StencilCaps = D3DSTENCILCAPS_KEEP | D3DSTENCILCAPS_ZERO | D3DSTENCILCAPS_REPLACE | D3DSTENCILCAPS_INCRSAT |
+                 D3DSTENCILCAPS_DECRSAT | D3DSTENCILCAPS_INVERT | D3DSTENCILCAPS_INCR | D3DSTENCILCAPS_DECR | D3DSTENCILCAPS_TWOSIDED;
+    c->FVFCaps = D3DFVFCAPS_PSIZE | 8;
+    c->TextureOpCaps = 0x03ffffff & ~0; /* every D3DTEXOPCAPS_* bit */
+    c->MaxTextureBlendStages = 8;
+    c->MaxSimultaneousTextures = 8;
+    c->VertexProcessingCaps = D3DVTXPCAPS_TEXGEN | D3DVTXPCAPS_MATERIALSOURCE7 | D3DVTXPCAPS_DIRECTIONALLIGHTS |
+                 D3DVTXPCAPS_POSITIONALLIGHTS | D3DVTXPCAPS_LOCALVIEWER | D3DVTXPCAPS_TWEENING | D3DVTXPCAPS_TEXGEN_SPHEREMAP;
+    c->MaxActiveLights = 8;
+    c->MaxUserClipPlanes = 8;
+    c->MaxVertexBlendMatrices = 4;
+    c->MaxVertexBlendMatrixIndex = 255;
+    c->MaxPointSize = 256.0f;
+    c->MaxPrimitiveCount = 0x555555;
+    c->MaxVertexIndex = 0xFFFFFF;
+    c->MaxStreams = 16;
+    c->MaxStreamStride = 508;
+    c->VertexShaderVersion = D3DVS_VERSION(3, 0);
+    c->MaxVertexShaderConst = 256;
+    c->PixelShaderVersion = D3DPS_VERSION(3, 0);
+    c->PixelShader1xMaxValue = 65504.0f;
+    c->DevCaps2 = D3DDEVCAPS2_STREAMOFFSET | D3DDEVCAPS2_VERTEXELEMENTSCANSHARESTREAMOFFSET |
+                 D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES | D3DDEVCAPS2_DMAPNPATCH | D3DDEVCAPS2_ADAPTIVETESSRTPATCH;
+    c->MasterAdapterOrdinal = 0;
+    c->AdapterOrdinalInGroup = 0;
+    c->NumberOfAdaptersInGroup = 1;
+    c->DeclTypes = D3DDTCAPS_UBYTE4 | D3DDTCAPS_UBYTE4N | D3DDTCAPS_SHORT2N | D3DDTCAPS_SHORT4N | D3DDTCAPS_USHORT2N |
+                 D3DDTCAPS_USHORT4N | D3DDTCAPS_UDEC3 | D3DDTCAPS_DEC3N | D3DDTCAPS_FLOAT16_2 | D3DDTCAPS_FLOAT16_4;
+    c->NumSimultaneousRTs = 4;
+    c->StretchRectFilterCaps = D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MAGFPOINT | D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
+    c->VS20Caps.Caps = D3DVS20CAPS_PREDICATION;
+    c->VS20Caps.DynamicFlowControlDepth = 24;
+    c->VS20Caps.NumTemps = 32;
+    c->VS20Caps.StaticFlowControlDepth = 4;
+    c->PS20Caps.Caps = D3DPS20CAPS_ARBITRARYSWIZZLE | D3DPS20CAPS_GRADIENTINSTRUCTIONS | D3DPS20CAPS_PREDICATION |
+                 D3DPS20CAPS_NODEPENDENTREADLIMIT | D3DPS20CAPS_NOTEXINSTRUCTIONLIMIT;
+    c->PS20Caps.DynamicFlowControlDepth = 24;
+    c->PS20Caps.NumTemps = 32;
+    c->PS20Caps.StaticFlowControlDepth = 4;
+    c->PS20Caps.NumInstructionSlots = 512;
+    c->VertexTextureFilterCaps |= 0;
+    c->MaxVShaderInstructionsExecuted = 65535;
+    c->MaxPShaderInstructionsExecuted = 65535;
+    c->MaxVertexShader30InstructionSlots = 32768;
+    c->MaxPixelShader30InstructionSlots = 32768;
+}
+
+static HRESULT APIENTRY NvxUmdGetCaps(HANDLE hAdapter, CONST D3DDDIARG_GETCAPS *g)
+{
+    (void)hAdapter;
+    if (!g)
+        return E_INVALIDARG;
+    NvxUmdLog("GetCaps", (unsigned long long)g->Type, g->DataSize);
+    if (g->pData && g->DataSize)
+        ZeroMemory(g->pData, g->DataSize);
+    switch (g->Type) {
+    case D3DDDICAPS_GETD3D9CAPS:
+        if (g->DataSize < sizeof(D3DCAPS9))
+            return E_INVALIDARG;
+        NvxFillD3D9Caps((D3DCAPS9 *)g->pData);
+        return S_OK;
+    case D3DDDICAPS_GETFORMATCOUNT:
+        if (g->DataSize < sizeof(UINT))
+            return E_INVALIDARG;
+        *(UINT *)g->pData = NVX_NFMT;
+        return S_OK;
+    case D3DDDICAPS_GETFORMATDATA: {
+        UINT n = g->DataSize / (UINT)sizeof(FORMATOP), i;
+        FORMATOP *o = (FORMATOP *)g->pData;
+        if (n > NVX_NFMT)
+            n = NVX_NFMT;
+        for (i = 0; i < n; i++) {
+            o[i].Format = g_Fmts[i].f;
+            o[i].Operations = g_Fmts[i].ops;
+        }
+        return S_OK;
+    }
+    case D3DDDICAPS_GETMULTISAMPLEQUALITYLEVELS: {
+        DDIMULTISAMPLEQUALITYLEVELSDATA *m = (DDIMULTISAMPLEQUALITYLEVELSDATA *)g->pData;
+        if (g->DataSize < sizeof(*m))
+            return E_INVALIDARG;
+        m->QualityLevels = (m->MsType == D3DDDIMULTISAMPLE_NONE) ? 1 : 0;
+        return S_OK;
+    }
+    case D3DDDICAPS_GETD3DQUERYCOUNT:
+        if (g->DataSize >= sizeof(UINT))
+            *(UINT *)g->pData = 1;
+        return S_OK;
+    case D3DDDICAPS_GETD3DQUERYDATA:
+        if (g->DataSize >= sizeof(D3DDDIQUERYTYPE))
+            *(D3DDDIQUERYTYPE *)g->pData = D3DDDIQUERYTYPE_EVENT;
+        return S_OK;
+    default:
+        return S_OK; /* zero-filled */
+    }
+}
+
+__declspec(dllexport) HRESULT APIENTRY OpenAdapter(D3DDDIARG_OPENADAPTER *o)
+{
+    NVX_UMD_ADAPTER *ad;
+    static D3DDDI_ADAPTERFUNCS funcs;
+    if (!o)
+        return E_INVALIDARG;
+    NvxUmdLog("OpenAdapter", o->Interface, o->Version);
+    {
+        char path[MAX_PATH];
+        DWORD len = GetModuleFileNameA(NULL, path, sizeof(path));
+        if (len && len < sizeof(path)) {
+            const char *b = path + len;
+            while (b > path && b[-1] != '\\') b--;
+            NvxUmdLog(b, GetCurrentProcessId(), 0);
+        }
+    }
+    ad = (NVX_UMD_ADAPTER *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*ad));
+    if (!ad)
+        return E_OUTOFMEMORY;
+    ad->hRtAdapter = o->hAdapter;
+    ad->cb = o->pAdapterCallbacks;
+    ad->interfaceVersion = o->Interface;
+    ad->version = o->Version;
+    funcs.pfnGetCaps = NvxUmdGetCaps;
+    funcs.pfnCreateDevice = NvxUmdCreateDevice;
+    funcs.pfnCloseAdapter = NvxUmdCloseAdapter;
+    *o->pAdapterFuncs = funcs;
+    o->hAdapter = (HANDLE)ad;
+    o->DriverVersion = D3D_UMD_INTERFACE_VERSION;
+    return S_OK;
+}

@@ -7,7 +7,7 @@ if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
 echo  Installing NVIDIA OpenRM XDDM + OpenGL + DirectX (WinXP x64)
-echo  Version: 535.113.01.512
+echo  Version: 535.113.01.514
 echo  Source Folder: %SRC_DIR%
 echo ==========================================================
 echo.

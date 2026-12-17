@@ -1,0 +1,16 @@
+/* Opaque interface between the WDDM D3D9 UMD and its Gallium Nine back end. */
+#ifndef NVX_NINE_BRIDGE_H
+#define NVX_NINE_BRIDGE_H
+
+/* Creates the softpipe screen and NineAdapter9 once per process. 1 on success. */
+int nvx_nine_init(void);
+/* Text of the last failure, for logging. */
+const char *nvx_nine_last_error(void);
+/* Returns an IDirect3DDevice9 * (as void *) or NULL. flags = D3DCREATE_* (0 = default). */
+void *nvx_nine_create_device(unsigned width, unsigned height, unsigned flags);
+/* Fills a D3DCAPS9 with what Nine reports for the HAL device. */
+int nvx_nine_get_caps(void *caps9);
+/* NineAdapter9_CheckDeviceFormat wrapper; 1 when supported. */
+int nvx_nine_check_format(unsigned adapter_fmt, unsigned usage, unsigned rtype, unsigned fmt);
+
+#endif

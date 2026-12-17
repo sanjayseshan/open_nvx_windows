@@ -3,7 +3,7 @@ Signature   = "$Windows NT$"
 Class       = Display
 ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
-DriverVer   = 12/15/2026, 535.113.01.512
+DriverVer   = 12/17/2026, 535.113.01.514
 
 [DestinationDirs]
 DefaultDestDir = 12

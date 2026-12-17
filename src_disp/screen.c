@@ -179,9 +179,14 @@ DrvGetModes(
         pdm->dmPelsHeight = ModeInfoPtr->VisScreenHeight;
         pdm->dmDisplayFrequency = ModeInfoPtr->Frequency;
         pdm->dmDisplayFlags = 0;
-        pdm->dmLogPixels = 96;
         pdm->dmFields = DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
-                        DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS | DM_LOGPIXELS;
+                        DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS;
+        /* NT4 only: XP keeps the .511 mode list unchanged so its DualView
+           attach matches the same DEVMODE fields. */
+        if (g_NvxEngineVersion < DDI_DRIVER_VERSION_NT5) {
+            pdm->dmLogPixels = 96;
+            pdm->dmFields |= DM_LOGPIXELS;
+        }
 
 
         ModeInfoPtr = (PVIDEO_MODE_INFORMATION)(((ULONG_PTR)ModeInfoPtr) + ModeInfoSize);

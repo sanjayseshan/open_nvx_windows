@@ -153,6 +153,22 @@ void NV_API_CALL nv_destroy_nano_timer(nv_state_t *nv,
 #else
 #include <ddk/wdm.h>
 
+#if defined(NVX_NT31)
+#undef KeGetCurrentIrql
+#define KeGetCurrentIrql NvxNt31GetCurrentIrql
+extern unsigned char __attribute__((stdcall)) NvxNt31GetCurrentIrql(void);
+#undef InterlockedCompareExchange
+#undef InterlockedDecrement
+#undef InterlockedExchange
+#undef InterlockedIncrement
+#define InterlockedCompareExchange(Destination, Exchange, Comparand) \
+    __sync_val_compare_and_swap((Destination), (Comparand), (Exchange))
+#define InterlockedDecrement(Addend) __sync_sub_and_fetch((Addend), 1)
+#define InterlockedExchange(Target, Value) \
+    __sync_lock_test_and_set((Target), (Value))
+#define InterlockedIncrement(Addend) __sync_add_and_fetch((Addend), 1)
+#endif
+
 extern void *nvx_rm_alloc(NvLength bytes);
 extern void nvx_rm_free(void *pointer);
 

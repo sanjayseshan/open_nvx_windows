@@ -188,6 +188,7 @@ static NTSTATUS NvxDxgkInitializeShim(void *DriverObject, void *RegistryPath,
 
 /* Hosted XP/OpenRM miniport (src_driver/nvxmp.c) via the VideoPort shim. */
 extern uint32_t NvxMiniportDriverEntry(void *DriverObject, void *RegistryPath) __attribute__((weak));
+extern void nvx_openrm_prereserve_gsp_image(void) __attribute__((weak));
 extern void NvxVpSetDxgkInterface(void *DxgkInterface, void *DeviceHandle, void *Pdo) __attribute__((weak));
 extern uint32_t NvxVpStartAdapter(void) __attribute__((weak));
 extern void *NvxVpDeviceExtension(void) __attribute__((weak));
@@ -448,11 +449,40 @@ static NTSTATUS NVX_API NvxDxgkControlInterrupt(void *MiniportDeviceContext, uin
     return STATUS_SUCCESS;
 }
 
+#include "../include/nvx_escape.h"
+extern unsigned g_NvxHeadCount;
 static NTSTATUS NVX_API NvxDxgkEscape(void *MiniportDeviceContext, void *Escape)
 {
-    nvx_wddm_serial_puts("NVX-WDDM: Escape\n");
+    /* DXGKARG_ESCAPE (x64): hDevice@0 Flags@8 pPrivateDriverData@16 PrivateDriverDataSize@24 */
+    NVX_ESCAPE *e = Escape ? *(NVX_ESCAPE **)((uint8_t *)Escape + 16) : NULL;
+    uint32_t sz = Escape ? *(uint32_t *)((uint8_t *)Escape + 24) : 0;
     (void)MiniportDeviceContext;
-    (void)Escape;
+    if (!(e && sz >= sizeof(*e) && e->magic == NVX_ESC_MAGIC && e->op == NVX_ESC_LOG))
+        nvx_wddm_serial_puts("NVX-WDDM: Escape\n");
+    if (e && sz >= sizeof(*e) && e->magic == NVX_ESC_MAGIC) {
+        if (e->op == NVX_ESC_PING) {
+            e->arg0 = 1;
+            e->arg1 = g_NvxHeadCount;
+            e->status = 0;
+            nvx_wddm_serial_puts("NVX-WDDM: Escape PING ok\n");
+        } else if (e->op == NVX_ESC_LOG) {
+            char line[NVX_ESC_LOG_MAX + 1];
+            uint32_t n = e->arg2, i;
+            if (n > NVX_ESC_LOG_MAX) n = NVX_ESC_LOG_MAX;
+            if (n > sz - sizeof(*e)) n = sz - (uint32_t)sizeof(*e);
+            for (i = 0; i < n; i++) {
+                char c = ((const char *)(e + 1))[i];
+                line[i] = (c == '\r' || c == '\n' || c == 0) ? ' ' : c;
+            }
+            line[n] = 0;
+            nvx_wddm_serial_puts("NVX-UM: ");
+            nvx_wddm_serial_puts(line);
+            nvx_wddm_serial_puts("\n");
+            e->status = 0;
+        } else {
+            e->status = 0xC00000BBu; /* STATUS_NOT_SUPPORTED */
+        }
+    }
     return STATUS_SUCCESS;
 }
 
@@ -578,7 +608,11 @@ static NTSTATUS NVX_API NvxDxgkSetVidPnSourceVisibility(void *MiniportDeviceCont
 {
     nvx_wddm_serial_puts("NVX-WDDM: SetVidPnSourceVisibility\n");
     (void)MiniportDeviceContext;
-    (void)SetVidPnSourceVisibility;
+    if (SetVidPnSourceVisibility) { /* DXGKARG_SETVIDPNSOURCEVISIBILITY { UINT VidPnSourceId; BOOLEAN Visible; } */
+        nvx_wddm_serial_puts("NVX-WDDM:   vis source,visible=");
+        nvx_wddm_serial_hex(((uint64_t)*(uint32_t *)SetVidPnSourceVisibility << 32) | *((uint8_t *)SetVidPnSourceVisibility + 4));
+        nvx_wddm_serial_puts("\n");
+    }
     return STATUS_SUCCESS;
 }
 
@@ -777,6 +811,8 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
     nvx_wddm_serial_puts("NVX-WDDM: DriverEntry image base=");
     nvx_wddm_serial_hex(*(uint64_t *)((uint8_t *)DriverObject + 0x18)); /* DRIVER_OBJECT.DriverStart */
     nvx_wddm_serial_puts("\n");
+    if (nvx_openrm_prereserve_gsp_image)
+        nvx_openrm_prereserve_gsp_image();
     if (NvxMiniportDriverEntry) {
         uint32_t mst = NvxMiniportDriverEntry(DriverObject, RegistryPath);
         nvx_wddm_serial_puts("NVX-WDDM: hosted miniport DriverEntry st=");

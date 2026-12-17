@@ -38,13 +38,39 @@ typedef struct NVX_DXGKRNL_INTERFACE {
 extern void nvx_wddm_serial_puts(const char *s);
 extern void nvx_wddm_serial_hex(unsigned long long v);
 
+/* One 60 Hz entry per size first (first overall = preferred, matches the EDID DTD, CVT-RB), then extra
+ * refresh rates for the same sizes so the Monitor tab offers a rate list. The hardware modeset is chosen by
+ * size only (the miniport's available-mode table), so the extra rates are advertised, not separately timed. */
 const NvxVidPnMode g_NvxVidPnModes[] = {
-    { 2560, 1440, 2720, 1481, 60 },   /* first = preferred, matches the EDID DTD (CVT-RB) */
+    { 2560, 1440, 2720, 1481, 60 },
     { 1920, 1080, 2200, 1125, 60 },
     { 1280,  720, 1650,  750, 60 },
     { 1024,  768, 1344,  806, 60 },
+    { 2560, 1440, 2720, 1481, 75 },
+    { 2560, 1440, 2720, 1481, 50 },
+    { 2560, 1440, 2720, 1481, 30 },
+    { 1920, 1080, 2200, 1125, 120 },
+    { 1920, 1080, 2200, 1125, 75 },
+    { 1920, 1080, 2200, 1125, 50 },
+    { 1920, 1080, 2200, 1125, 30 },
+    { 1280,  720, 1650,  750, 75 },
+    { 1280,  720, 1650,  750, 50 },
+    { 1280,  720, 1650,  750, 30 },
+    { 1024,  768, 1344,  806, 75 },
+    { 1024,  768, 1344,  806, 50 },
+    { 1024,  768, 1344,  806, 30 },
 };
-const unsigned g_NvxVidPnModeCount = 4;
+const unsigned g_NvxVidPnModeCount = sizeof(g_NvxVidPnModes) / sizeof(g_NvxVidPnModes[0]);
+
+/* Source modes carry no refresh rate: add one per size only. */
+static int FirstOfSize(unsigned i)
+{
+    unsigned k;
+    for (k = 0; k < i; ++k)
+        if (g_NvxVidPnModes[k].w == g_NvxVidPnModes[i].w && g_NvxVidPnModes[k].h == g_NvxVidPnModes[i].h)
+            return 0;
+    return 1;
+}
 
 unsigned g_NvxCommitW[2], g_NvxCommitH[2]; /* per-head size of the last committed VidPN, 0 = head inactive */
 unsigned g_NvxHeadCount = 1; /* set by the KMD: 1 or 2 connected heads (source id == target id == head) */
@@ -144,11 +170,13 @@ static NTSTATUS BuildSourceSet(const DXGK_VIDPN_INTERFACE *vp, D3DKMDT_HVIDPN hV
         const NvxVidPnMode *md = &g_NvxVidPnModes[i];
         if (onlyW && (md->w != onlyW || md->h != onlyH))
             continue;
+        if (!FirstOfSize(i))
+            continue;
         st = si->pfnCreateNewModeInfo(hSet, &m);
         if (!NT_SUCCESS(st))
             return st;
         FillSourceMode(m, md);
-        if (onlyW && pin) { pinId = m->Id; havePin = 1; }
+        if (onlyW && pin && !havePin) { pinId = m->Id; havePin = 1; }
         st = si->pfnAddMode(hSet, m);
         if (!NT_SUCCESS(st)) {
             si->pfnReleaseModeInfo(hSet, m);
@@ -181,7 +209,7 @@ static NTSTATUS BuildTargetSet(const DXGK_VIDPN_INTERFACE *vp, D3DKMDT_HVIDPN hV
         st = ti->pfnCreateNewModeInfo(hSet, &m);
         if (!NT_SUCCESS(st)) { nvx_wddm_serial_puts("NVX-WDDM:   tgt CreateNewModeInfo\n"); return st; }
         FillTargetMode(m, md, i == 0);
-        if (onlyW && pin) { pinId = m->Id; havePin = 1; }
+        if (onlyW && pin && !havePin) { pinId = m->Id; havePin = 1; }
         st = ti->pfnAddMode(hSet, m);
         if (!NT_SUCCESS(st)) {
             nvx_wddm_serial_puts("NVX-WDDM:   tgt AddMode i="); nvx_wddm_serial_hex(i); nvx_wddm_serial_puts("\n");
