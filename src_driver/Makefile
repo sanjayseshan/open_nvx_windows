@@ -163,15 +163,14 @@ openrm-nt4-driver: libvideoprt.a
 	NVX_OPENRM_OUTPUT_DIR=$(OPENRM_NT4_OUT) \
 	./tools/compile_openrm_manifest.sh
 
-# Diagnostic x86 NVX link through the NT4 shim with the NT 3.1 VideoPort
-# initialization ABI. It is intentionally not a release target until the
-# NT 3.1 kernel/import audit and adapter access paths are complete.
+# Diagnostic x86 NVX/OpenRM link through NT 3.1 compatibility shims.
 OPENRM_NT31_NVX_OUT ?= /tmp/nvx-openrm-nt31-nvx
 .PHONY: openrm-nt31-nvx-driver
 openrm-nt31-nvx-driver: libvideoprt.a
 	$(MAKE) -C ../src_nt31 nvx-shim
 	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=3.10 NVX_NT31=1 \
 	NVX_EXTRA_LINK_OBJECTS="$(abspath ../src_nt31/build/nvx_nt4_shim_nt31.o) $(abspath ../src_nt31/build/nvx_nt31_timing_shim.o)" \
+	NVX_EXTRA_IMPORT_LIBRARIES="$(abspath ../src_nt31/build/libnt31.a)" \
 	NVX_OPENRM_UNLOAD_STALE_WPR2=1 \
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
 	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
@@ -179,6 +178,7 @@ openrm-nt31-nvx-driver: libvideoprt.a
 	NVX_OPENRM_KEEP_OUTPUT=1 \
 	NVX_OPENRM_OUTPUT_DIR=$(OPENRM_NT31_NVX_OUT) \
 	./tools/compile_openrm_manifest.sh
+	python3 ../src_nt31/tools/pefix_nt31.py $(OPENRM_NT31_NVX_OUT)/nvxmp-openrm32.sys nonpaged
 	python3 ../src_nt31/tools/chkimp.py $(OPENRM_NT31_NVX_OUT)/nvxmp-openrm32.sys
 
 

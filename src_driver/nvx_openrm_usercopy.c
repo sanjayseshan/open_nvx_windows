@@ -5,7 +5,7 @@
 
 #if defined(NVX_OPENRM_OS_WIN98)
 extern PVOID MmHighestUserAddress;
-#else
+#elif !defined(NVX_NT31)
 extern PVOID __declspec(dllimport) MmHighestUserAddress;
 #endif
 extern UCHAR NTAPI KeGetCurrentIrql(VOID);
@@ -17,7 +17,11 @@ extern UCHAR NTAPI KeGetCurrentIrql(VOID);
 static NvBool nvx_user_range_valid(const void *user, NvLength bytes)
 {
     ULONG_PTR start = (ULONG_PTR)user;
+#if defined(NVX_NT31)
+    ULONG_PTR highest = (ULONG_PTR)0x7FFEFFFFUL;
+#else
     ULONG_PTR highest = (ULONG_PTR)MmHighestUserAddress;
+#endif
 
     return user != NULL && bytes != 0 && start <= highest &&
            bytes - 1 <= (NvLength)(highest - start);

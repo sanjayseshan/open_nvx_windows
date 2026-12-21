@@ -28,13 +28,34 @@ this project's VM or a physical GPU.
 
 ## NVX OpenRM port status
 
-`make -C src_driver openrm-nt31-nvx-driver` is a diagnostic build, not a
-release artifact. It applies the NT 3.1 miniport initialization structure,
-direct PCI configuration and range discovery, and target-specific timing,
-current-IRQL, write-buffer, and interlocked shims. It replaces the stock NT4
-shim object with an NT3.1 build variant. The PE links, but the NT 3.1 import
-audit still rejects it: remaining imports include NT4/XP pool, MDL,
-synchronization, process, timer, and file services. The x86 PCR IRQL read and
-TSC-based timing helpers also remain unvalidated on an NT 3.1 boot. Until the
-remaining services are ported or removed and the driver is boot-tested,
-`dist_nt31` contains only the WINVBE VBE/framebuffer pair.
+`make -C src_driver openrm-nt31-nvx-driver OPENRM_NT31_NVX_OUT="$PWD/src_nt31/build/nvx/openrm"`
+builds an experimental x86 NVX miniport PE. `make -C src_nt31 dist-nvx`
+stages a separate `dist_nt31/NVX` install folder with that miniport and the
+WINVBE NT3X CSRSS display DDI. The miniport uses the NT 3.1
+`VideoPortInt10` VBE path for modes and direct framebuffer mapping; it returns
+before OpenRM/NVKMS startup. VBE discovery is deferred until the first mode
+query because NT 3.1 exposes the BIOS low-memory mapping in the CSRSS display
+path; the WINVBE DDI then selects the initial mode through the standard
+`IOCTL_VIDEO_SET_CURRENT_MODE` request. This allows the existing NT3X DDI to
+use NVX's miniport IOCTLs without requiring WDDM/XDDM display callbacks
+unavailable on NT 3.1. The NT31 link omits the unused GSP firmware blobs; the
+resulting PE is about 10 MiB rather than carrying the project's full firmware
+payload. It advertises supported VBE 8/15/16/24/32-bpp linear modes and sends
+8-bpp palette updates through VBE 4F09h. To install the shim target, select
+`dist_nt31/NVX` in NT Setup's Display → Other dialog.
+
+The full x86 OpenRM manifest and NVKMS sources compile and link into this PE.
+The build applies the NT 3.1 PE flags and nonpaged section attributes, then
+checks every import against the NT 3.1 kernel, HAL, and VideoPort export lists.
+This proves image construction and import-name compatibility only. The NVX
+folder is kept separate from the default `dist_nt31` WINVBE package until the
+driver has been boot-tested.
+
+Runtime risks remain: the BIOS must provide a VBE 2.0+ linear framebuffer
+with a 32-bit physical base that NT 3.1 can map. The miniport scans NVIDIA
+display functions, then matches the BIOS-reported LFB base against their
+read-only BAR1 values to select the adapter driving scanout. It follows the
+WINVBE NT3X resource contract and does not resize or rewrite NVIDIA PCI BARs.
+NT 3.1's low-memory mapping behavior, VideoPort callback ABI, mode negotiation,
+and scanout have not been tested in a real NT 3.1 kernel. The miniport's
+non-VBE acceleration and OpenRM paths are not enabled by this target.

@@ -34,7 +34,25 @@ COMMON=(
     -include "$OPEN_GPU/src/common/sdk/nvidia/inc/ctrl/ctrl0000/ctrl0000unix.h"
 )
 if [[ "${NVX_NT31:-0}" == 1 ]]; then
-    COMMON+=(-DNVX_NT31=1 -DKeFlushWriteBuffer=NvxNt31FlushWriteBuffer)
+    COMMON+=(
+        -DNVX_NT31=1
+        -DKeFlushWriteBuffer=NvxNt31FlushWriteBuffer
+        -DKeClearEvent=NvxNt31ClearEvent
+        -DKeInitializeTimerEx=NvxNt31InitializeTimer
+        -Dstrlen=NvxNt31StringLength
+        -Dmemmove=NvxNt31MemoryMove
+        -DPsGetCurrentProcessId=NvxNt31GetCurrentProcessId
+        -DPsGetCurrentThreadId=NvxNt31GetCurrentThreadId
+        -DPsGetVersion=NvxNt31GetVersion
+        -DObfReferenceObject=NvxNt31ReferenceObject
+        -DObfDereferenceObject=NvxNt31DereferenceObject
+        -DMmMapLockedPagesSpecifyCache=NvxNt31MapLockedPagesSpecifyCache
+        -DExAcquireResourceExclusiveLite=ExAcquireResourceExclusive
+        -DExAcquireResourceSharedLite=ExAcquireResourceShared
+        -DExDeleteResourceLite=ExDeleteResource
+        -DExInitializeResourceLite=ExInitializeResource
+        -DExReleaseResourceLite=NvxNt31ReleaseResource
+    )
 fi
 if [[ "${NVX_OPENRM_DIRECT_LINK:-0}" == 1 ]]; then
     # mingw COFF's .pdata/.xdata keep dead function references alive in an
@@ -1093,7 +1111,7 @@ for arch in "${ARCHES[@]}"; do
             blob_machine=i386
         fi
         firmware_objects=()
-        if [[ "${NVX_OPENRM_WIN98:-0}" != 1 ]]; then
+        if [[ "${NVX_OPENRM_WIN98:-0}" != 1 && "${NVX_NT31:-0}" != 1 ]]; then
             for family in ga10x tu10x; do
                 blob="$ROOT/dist_full/gsp_${family}.bin"
                 blob_object="$OUT/$arch-gsp-${family}.o"
@@ -1236,6 +1254,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
         fi
         firmware_objects=()
         for family in ga10x tu10x; do
+            [[ "${NVX_NT31:-0}" == 1 ]] && break
             blob_object="$OUT/$arch-gsp-${family}.o"
             (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" \
                 -B "$blob_machine" "dist_full/gsp_${family}.bin" "$blob_object")
@@ -1370,7 +1389,11 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -Wl,--subsystem=native:5.2 -Wl,--image-base,0x10000
             -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000
             -Wl,-Map="$OUT/$arch-nvxmp-openrm.map")
-        runtime_libraries=(-lvideoprt -lntoskrnl -lhal)
+        extra_import_libraries=()
+        if [[ -n "${NVX_EXTRA_IMPORT_LIBRARIES:-}" ]]; then
+            read -r -a extra_import_libraries <<< "$NVX_EXTRA_IMPORT_LIBRARIES"
+        fi
+        runtime_libraries=(-lvideoprt "${extra_import_libraries[@]}" -lntoskrnl -lhal)
         if [[ "${NVX_WDDM_HOST:-0}" == 1 ]]; then
             runtime_libraries=(-lntoskrnl -lhal)
             link_args=("${link_args[@]/native:5.2/native:6.0}")

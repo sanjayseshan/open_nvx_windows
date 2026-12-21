@@ -538,6 +538,15 @@ typedef struct _NVX_DEVICE_EXTENSION {
     PVOID Bar0MmioVirtual;
     PHYSICAL_ADDRESS PhysicalBar1;
     ULONG Bar1Length;
+#if defined(NVX_NT31)
+    PVOID Nt31VbeRomVirtual;
+    ULONG Nt31NvidiaCandidateCount;
+    PHYSICAL_ADDRESS Nt31NvidiaCandidateBar1[16];
+    ULONG Nt31NvidiaCandidateBus[16];
+    ULONG Nt31NvidiaCandidateSlot[16];
+    ULONG Nt31NvidiaCandidateDeviceId[16];
+    ULONG Nt31NvidiaCandidateRevision[16];
+#endif
     PVOID FramebufferVirtual;
     ULONG CurrentModeIndex;
     ULONG NumModes;
@@ -802,6 +811,7 @@ BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
                                    const ULONG *argbPixels, ULONG width,
                                    ULONG height, BOOLEAN visible,
                                    ULONG displayIndex, ULONG head);
+BOOLEAN nvx_nvkms_flip_offset(PNVX_DEVICE_EXTENSION owner, const NVX_WDDM_FLIP *f);
 BOOLEAN nvx_nvkms_move_cursor(PNVX_DEVICE_EXTENSION owner, LONG x, LONG y,
                               ULONG displayIndex, ULONG head);
 BOOLEAN nvx_openrm_get_scanout_surface(PNVX_DEVICE_EXTENSION owner,
@@ -831,6 +841,10 @@ BOOLEAN nvx_openrm_core_unmap_cpu(PNVX_DEVICE_EXTENSION owner, ULONG target,
     ULONG memory, PVOID address);
 BOOLEAN nvx_openrm_hash_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
     NvU64 offset, NvU32 bytes, NvU32 *hash);
+BOOLEAN nvx_openrm_alloc_segment(PNVX_DEVICE_EXTENSION owner, NvU64 bytes,
+                                 NvU32 *client, NvU32 *memoryHandle,
+                                 NvU64 *gpuVa, NvU64 *barOffset, PVOID *cpu);
+NvU64 nvx_openrm_segment_gpu_va(PNVX_DEVICE_EXTENSION owner, NvU64 *size);
 BOOLEAN nvx_openrm_get_scanout_cpu_mapping(PNVX_DEVICE_EXTENSION owner,
     NvU32 slot, PVOID *address);
 BOOLEAN nvx_openrm_copy_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,

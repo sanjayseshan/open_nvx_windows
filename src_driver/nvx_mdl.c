@@ -1,5 +1,18 @@
 #include <ddk/wdm.h>
 #if defined(NVX_NT31)
+/* The NT 3.1 HAL exports the original stdcall spellings. The x86 WDM header
+ * rewrites these calls to the later Kf fastcall helpers, so use the legacy
+ * exports directly in this target. */
+#undef KeRaiseIrql
+#undef KeLowerIrql
+#undef KeAcquireSpinLock
+#undef KeReleaseSpinLock
+extern VOID NTAPI KeRaiseIrql(KIRQL NewIrql, PKIRQL OldIrql);
+extern VOID NTAPI KeLowerIrql(KIRQL NewIrql);
+extern VOID NTAPI KeAcquireSpinLock(PKSPIN_LOCK SpinLock, PKIRQL OldIrql);
+extern VOID NTAPI KeReleaseSpinLock(PKSPIN_LOCK SpinLock, KIRQL NewIrql);
+#endif
+#if defined(NVX_NT31)
 #undef KeGetCurrentIrql
 #define KeGetCurrentIrql NvxNt31GetCurrentIrql
 extern UCHAR NTAPI NvxNt31GetCurrentIrql(VOID);
@@ -338,6 +351,7 @@ static ULONG g_NvxDeadNext;
 static KSPIN_LOCK g_NvxUserMapLock;
 static BOOLEAN g_NvxTrackUserMaps;
 
+#if !defined(NVX_NT31)
 extern NTSTATUS NTAPI PsLookupProcessByProcessId(HANDLE ProcessId,
                                                  PVOID *Process);
 extern NTSTATUS NTAPI PsSetCreateProcessNotifyRoutine(
@@ -347,6 +361,7 @@ extern BOOLEAN NTAPI PsGetVersion(PULONG major, PULONG minor, PULONG build,
 extern VOID NTAPI KeAttachProcess(PVOID process);
 extern VOID NTAPI KeDetachProcess(VOID);
 extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
+#endif
 
 static PVOID NvxMdlMapUserTracked(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
 {
@@ -411,6 +426,7 @@ static void NvxMdlUnmapUserTracked(PVOID user, PMDL mdl)
         MmUnmapLockedPages(user, mdl);
 }
 
+#if !defined(NVX_NT31)
 static VOID NTAPI NvxMdlProcessNotify(HANDLE parentId, HANDLE processId,
                                       BOOLEAN create)
 {
@@ -493,11 +509,22 @@ void NvxMdlInstallExitTracking(void)
     g_NvxTrackUserMaps = TRUE;
     LogStr("NVX [USER-MAP]: NT4 exit-time user mapping cleanup enabled\n");
 }
+#else
+void NvxMdlInstallExitTracking(void)
+{
+    /* NT 3.1 has no process-notify callback. User mappings are still tracked
+     * per current process for explicit unmap operations. */
+}
+#endif
 
 /* For the NT4 PsGetProcessExitStatus shim: TRUE once the process-exit
  * notification has run for this process. */
 int NvxMdlProcessHasExited(void *process)
 {
+#if defined(NVX_NT31)
+    (void)process;
+    return 0;
+#else
     KIRQL irql;
     ULONG i;
     int exited = 0;
@@ -509,6 +536,7 @@ int NvxMdlProcessHasExited(void *process)
             exited = 1;
     KeReleaseSpinLock(&g_NvxUserMapLock, irql);
     return exited;
+#endif
 }
 
 void *NvxMdlMapRmBacking(void *mdlHandle, int userMode,
@@ -635,18 +663,25 @@ int NvxNtRwLockAcquire(void *lock, int exclusive, int wait)
     BOOLEAN acquired;
     if (!lock || KeGetCurrentIrql() > APC_LEVEL)
         return 0;
+#if !defined(NVX_NT31)
     KeEnterCriticalRegion();
+#endif
     acquired = exclusive ? ExAcquireResourceExclusiveLite(lock, (BOOLEAN)wait) :
                            ExAcquireResourceSharedLite(lock, (BOOLEAN)wait);
-    if (!acquired)
+    if (!acquired) {
+#if !defined(NVX_NT31)
         KeLeaveCriticalRegion();
+#endif
+    }
     return acquired != FALSE;
 }
 
 void NvxNtRwLockRelease(void *lock)
 {
     ExReleaseResourceLite((PERESOURCE)lock);
+#if !defined(NVX_NT31)
     KeLeaveCriticalRegion();
+#endif
 }
 
 unsigned char NvxNtDisablePreemption(void)

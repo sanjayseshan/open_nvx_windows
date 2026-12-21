@@ -1,3 +1,4 @@
+extern int g_NvxPgWhy;
 /*
  * WDDM 1.0 / Win7 D3D9 user-mode driver (UMD) for Aero.
  * Compiled against the real WDK d3dumddi.h. Resources, state, shaders and draws are forwarded
@@ -66,7 +67,7 @@ static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long 
     if (k > 4000)
         return;
     if (g_Log == INVALID_HANDLE_VALUE) {
-        HANDLE h = CreateFileA("C:\\nvx_umd.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        HANDLE h = CreateFileA("C:\\nvx_umd.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, NULL);
         if (InterlockedCompareExchangePointer(&g_Log, h, INVALID_HANDLE_VALUE) != INVALID_HANDLE_VALUE && h != INVALID_HANDLE_VALUE)
             CloseHandle(h);
     }
@@ -259,6 +260,7 @@ typedef struct NVX_UMD_RES {
     IDirect3DVolume9 *vol[NVX_MAX_SUBRES];
     const void *sysMem[NVX_MAX_SUBRES];             /* runtime-owned memory (SYSTEMMEM pool) */
     UINT sysPitch[NVX_MAX_SUBRES];
+    IDirect3DSurface9 *sysWrap[NVX_MAX_SUBRES];     /* Nine SYSTEMMEM surface over sysMem (GPU upload source) */
     UINT w[NVX_MAX_SUBRES], h[NVX_MAX_SUBRES], d[NVX_MAX_SUBRES];
     UINT bufSize;
     BOOL kmNewer;                       /* allocation content newer than the Nine copy */
@@ -272,6 +274,7 @@ typedef struct NVX_UMD_DEVICE {
     NVX_UMD_ADAPTER *adapter;
     HANDLE hRtDevice;
     const D3DDDI_DEVICECALLBACKS *cb;
+    D3DDDI_DEVICECALLBACKS cbCopy; /* the runtime table may not outlive CreateDevice */
     HANDLE hContext;            /* kernel context created with pfnCreateContextCb */
     IDirect3DDevice9 *nine;
     CRITICAL_SECTION lock;
@@ -332,6 +335,28 @@ static void NvxUmdRowInfo(UINT fmt, UINT w, UINT h, UINT *rowBytes, UINT *rows)
     }
 }
 
+/* Working-set probe: logs the call that grew dwm.exe's working set by more than 8 MB (dwmcore disables composition above 30%
+ * of physical memory). */
+typedef struct { DWORD cb, PageFaultCount; SIZE_T PeakWorkingSetSize, WorkingSetSize, a, b, c, d, PagefileUsage, PeakPagefileUsage, PrivateUsage; } NVX_PMC2;
+static void NvxWsDelta(const char *tag, unsigned long long info)
+{
+    static BOOL (WINAPI *pGet)(HANDLE, NVX_PMC2 *, DWORD);
+    static volatile LONG init;
+    static SIZE_T last;
+    NVX_PMC2 m;
+    if (!InterlockedExchange(&init, 1))
+        pGet = (BOOL (WINAPI *)(HANDLE, NVX_PMC2 *, DWORD))GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo");
+    if (!pGet) return;
+    ZeroMemory(&m, sizeof(m)); m.cb = sizeof(m);
+    if (!pGet(GetCurrentProcess(), &m, sizeof(m))) return;
+    if (m.WorkingSetSize > last + (8u << 20) || !last) {
+        char t[96];
+        _snprintf(t, sizeof(t), "WS+ %s wsMB/info", tag);
+        NvxUmdLog(t, m.WorkingSetSize >> 20, info);
+    }
+    last = m.WorkingSetSize;
+}
+
 static D3DPOOL NvxUmdPool(const D3DDDIARG_CREATERESOURCE *a, DWORD *usage)
 {
     *usage = 0;
@@ -367,6 +392,7 @@ typedef struct NVX_MAP {
     IDirect3DSurface9 *stage;
     IDirect3DSurface9 *surf;
     BOOL write;
+    BOOL rectLocked;            /* locked only the destination rectangle (pBits is its origin) */
 } NVX_MAP;
 
 static HRESULT NvxKmLock(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub, BOOL readOnly, void **p)
@@ -465,6 +491,68 @@ static void NvxCopyRows(BYTE *dst, UINT dpitch, const BYTE *src, UINT spitch, UI
         CopyMemory(dst + (SIZE_T)y * dpitch, src + (SIZE_T)y * spitch, rowBytes);
 }
 
+/* Allocations live in the BAR1 video-memory segment, mapped write-combined: plain loads are uncached and very slow. Read them with
+ * SSE4.1 streaming loads (MOVNTDQA), which fetch whole write-combining lines; on cached memory they act as ordinary loads. */
+#include <immintrin.h>
+static int NvxHaveSse41(void)
+{
+    static int have = -1;
+    if (have < 0) {
+        unsigned a, b, c, d;
+        __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+        have = (c >> 19) & 1;
+    }
+    return have;
+}
+__attribute__((target("sse4.1"))) static void NvxStreamRead(BYTE *d, const BYTE *s, SIZE_T n)
+{
+    if (!NvxHaveSse41() || (((ULONG_PTR)s ^ (ULONG_PTR)d) & 15)) {
+        if (NvxHaveSse41()) {   /* misaligned pair: stream into an aligned bounce buffer */
+            __attribute__((aligned(16))) BYTE tmp[4096];
+            while (n && ((ULONG_PTR)s & 15)) { *d++ = *s++; n--; }
+            while (n >= 16) {
+                SIZE_T k = n > sizeof(tmp) ? sizeof(tmp) : (n & ~(SIZE_T)15), i;
+                for (i = 0; i < k; i += 16)
+                    _mm_store_si128((__m128i *)(tmp + i), _mm_stream_load_si128((__m128i *)(s + i)));
+                CopyMemory(d, tmp, k);
+                s += k; d += k; n -= k;
+            }
+            while (n--) *d++ = *s++;
+            return;
+        }
+        CopyMemory(d, s, n);
+        return;
+    }
+    while (n && ((ULONG_PTR)s & 15)) { *d++ = *s++; n--; }
+    while (n >= 64) {
+        __m128i x0 = _mm_stream_load_si128((__m128i *)(s + 0));
+        __m128i x1 = _mm_stream_load_si128((__m128i *)(s + 16));
+        __m128i x2 = _mm_stream_load_si128((__m128i *)(s + 32));
+        __m128i x3 = _mm_stream_load_si128((__m128i *)(s + 48));
+        _mm_store_si128((__m128i *)(d + 0), x0);
+        _mm_store_si128((__m128i *)(d + 16), x1);
+        _mm_store_si128((__m128i *)(d + 32), x2);
+        _mm_store_si128((__m128i *)(d + 48), x3);
+        s += 64; d += 64; n -= 64;
+    }
+    while (n >= 16) {
+        _mm_store_si128((__m128i *)d, _mm_stream_load_si128((__m128i *)s));
+        s += 16; d += 16; n -= 16;
+    }
+    while (n--) *d++ = *s++;
+}
+
+static void NvxCopyRowsFromKm(BYTE *dst, UINT dpitch, const BYTE *src, UINT spitch, UINT rowBytes, UINT rows)
+{
+    UINT y;
+    if (dpitch == spitch && dpitch == rowBytes) {
+        NvxStreamRead(dst, src, (SIZE_T)rowBytes * rows);
+        return;
+    }
+    for (y = 0; y < rows; y++)
+        NvxStreamRead(dst + (SIZE_T)y * dpitch, src + (SIZE_T)y * spitch, rowBytes);
+}
+
 /* Allocation -> Nine (toNine) or Nine -> allocation, every sub-resource. */
 static void NvxSyncKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, BOOL toNine)
 {
@@ -482,7 +570,7 @@ static void NvxSyncKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, BOOL toNine)
         if (SUCCEEDED(NvxNineMap(dev, r, i, toNine, &m))) {
             NvxUmdRowInfo(r->format, r->w[i], r->h[i], &rowBytes, &rows);
             if (toNine)
-                NvxCopyRows(m.p, m.pitch, (BYTE *)kp, r->info[i].Pitch, rowBytes, rows);
+                NvxCopyRowsFromKm(m.p, m.pitch, (BYTE *)kp, r->info[i].Pitch, rowBytes, rows);
             else
                 NvxCopyRows((BYTE *)kp, r->info[i].Pitch, m.p, m.pitch, rowBytes, rows);
             NvxNineUnmap(dev, r, i, &m);
@@ -496,7 +584,10 @@ static void NvxWriteBackAll(NVX_UMD_DEVICE *dev)
     UINT i;
     for (i = 0; i < dev->kmCount; i++) {
         NVX_UMD_RES *r = dev->kmList[i];
-        if (r->nineNewer) {
+        /* Only resources another process can open need their kernel allocation kept current. Everything else
+         * (DWM's own render targets, the present source) stays on the GPU: presents copy it with the copy engine,
+         * and a Lock/Unlock or share still syncs it on demand (nineNewer stays set). */
+        if (r->nineNewer && r->flags.SharedResource) {
             NvxSyncKm(dev, r, FALSE);
             r->nineNewer = FALSE;
         }
@@ -541,7 +632,7 @@ static HRESULT NvxUmdCreateKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_CRE
         NVX_UMD_ALLOCINFO *n = &r->info[i];
         const D3DDDI_SURFACEINFO *si = &a->pSurfList[i];
         UINT rowBytes, rows;
-        n->Type = 4;
+        n->Type = a->Flags.SharedResource ? 5 : 4;
         n->Width = si->Width;
         n->Height = si->Height ? si->Height : 1;
         n->Format = a->Format;
@@ -566,7 +657,18 @@ static HRESULT NvxUmdCreateKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_CRE
     al.hResource = a->hResource;
     al.NumAllocations = a->SurfCount;
     al.pAllocationInfo = ai;
+    if (!dev->cb || !dev->cb->pfnAllocateCb) {
+        NvxUmdLog("CreateResource: pfnAllocateCb is NULL", 0, 0);
+        return E_FAIL;
+    }
+    {
+        static UINT resPriv[4] = { 0x58505645u, 1, 0, 0 };   /* resource-level private data (needed for shared resources) */
+        al.pPrivateDriverData = resPriv;
+        al.PrivateDriverDataSize = sizeof(resPriv);
+    }
     hr = dev->cb->pfnAllocateCb(dev->hRtDevice, &al);
+    if (FAILED(hr))
+        NvxUmdLog("AllocateCb failed hr/flags", (unsigned long long)(unsigned)hr, a->Flags.Value);
     if (SUCCEEDED(hr)) {
         r->hKm = al.hKMResource;
         for (i = 0; i < a->SurfCount; i++)
@@ -586,6 +688,15 @@ static HRESULT NvxUmdCreateNine(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_C
     D3DPOOL pool = NvxUmdPool(a, &usage);
     UINT i;
     HRESULT hr = S_OK;
+
+    /* One CPU copy per texture: Nine's MANAGED pool keeps a RAM backup next to the softpipe resource, which doubles dwm.exe's
+     * working set (dwmcore turns composition off above 30% of physical memory, event 9024). DEFAULT+DYNAMIC locks map the
+     * softpipe storage directly. Autogen-mipmap textures stay MANAGED (Nine regenerates levels from the backup). */
+    if (pool == D3DPOOL_MANAGED && (a->Flags.Texture || a->Flags.CubeMap || a->Flags.Volume) &&
+        !(usage & D3DUSAGE_AUTOGENMIPMAP)) {
+        pool = D3DPOOL_DEFAULT;
+        usage |= D3DUSAGE_DYNAMIC;
+    }
 
     for (i = 0; i < a->SurfCount; i++) {
         r->w[i] = a->pSurfList[i].Width;
@@ -712,6 +823,7 @@ static void NvxUmdFreeNine(NVX_UMD_RES *r)
     for (i = 0; i < NVX_MAX_SUBRES; i++) {
         if (r->surf[i]) { IDirect3DSurface9_Release(r->surf[i]); r->surf[i] = NULL; }
         if (r->vol[i]) { IDirect3DVolume9_Release(r->vol[i]); r->vol[i] = NULL; }
+        if (r->sysWrap[i]) { IDirect3DSurface9_Release(r->sysWrap[i]); r->sysWrap[i] = NULL; }
     }
     if (r->obj) { IUnknown_Release(r->obj); r->obj = NULL; }
 }
@@ -741,7 +853,15 @@ static HRESULT APIENTRY NvxUmdCreateResource(HANDLE hDevice, D3DDDIARG_CREATERES
     }
     LeaveCriticalSection(&dev->lock);
     NvxUmdLog("CreateResource fmt/hr", a->Format, (unsigned long long)(unsigned)hr);
+    NvxWsDelta("CreateResource", ((unsigned long long)a->Flags.Value << 40) | ((unsigned long long)a->pSurfList[0].Width << 20) | a->pSurfList[0].Height);
     NvxUmdLog("CreateResource flags/size", a->Flags.Value, ((unsigned long long)a->pSurfList[0].Width << 32) | a->pSurfList[0].Height);
+    {
+        static LONG nc;
+        if ((InterlockedIncrement(&nc) & 15) == 0) {
+            extern void NvxLogWsCreate(void);
+            NvxLogWsCreate();
+        }
+    }
     if (FAILED(hr)) {
         NvxUmdFreeNine(r);
         HeapFree(GetProcessHeap(), 0, r);
@@ -805,6 +925,7 @@ static HRESULT APIENTRY NvxUmdOpenResource(HANDLE hDevice, D3DDDIARG_OPENRESOURC
     LeaveCriticalSection(&dev->lock);
     NvxUmdLog("OpenResource fmt/hr", r->format, (unsigned long long)(unsigned)hr);
     NvxUmdLog("OpenResource size", r->w[0], r->h[0]);
+    NvxWsDelta("OpenResource", ((unsigned long long)r->w[0] << 20) | r->h[0]);
     if (FAILED(hr)) {
         HeapFree(GetProcessHeap(), 0, r);
         return hr;
@@ -841,12 +962,30 @@ static HRESULT APIENTRY NvxUmdDestroyResource(HANDLE hDevice, HANDLE hResource)
     return S_OK;
 }
 
+
+/* Slow-operation tracing: log (rate limited) when one DDI call takes more than 3 ms. */
+static LONGLONG NvxQpcUs(void)
+{
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return c.QuadPart * 1000000 / f.QuadPart;
+}
+static void NvxSlow(const char *what, LONGLONG t0, unsigned long long info)
+{
+    static LONG n;
+    LONGLONG us = NvxQpcUs() - t0;
+    if (us > 3000 && n < 200) { n++; NvxUmdLog(what, (unsigned long long)us, info); }
+}
 static HRESULT APIENTRY NvxUmdLock(HANDLE hDevice, D3DDDIARG_LOCK *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
     UINT sub;
     HRESULT hr = S_OK;
+    LONGLONG t0 = NvxQpcUs();
     if (!dev || !r || a->SubResourceIndex >= r->count)
         return E_INVALIDARG;
     sub = a->SubResourceIndex;
@@ -917,12 +1056,15 @@ static HRESULT APIENTRY NvxUmdLock(HANDLE hDevice, D3DDDIARG_LOCK *a)
     LeaveCriticalSection(&dev->lock);
     if (FAILED(hr))
         NvxUmdLog("Lock FAIL hr/kind", (unsigned long long)(unsigned)hr, r->kind);
+    NvxWsDelta("Lock", ((unsigned long long)r->kind << 32) | r->lockMode[sub]);
+    NvxSlow("SLOW Lock us/kind-mode-w", t0, ((unsigned long long)r->kind << 40) | ((unsigned long long)r->lockMode[sub] << 32) | (r->w[0] & 0xffff));
     return hr;
 }
 
 static HRESULT APIENTRY NvxUmdUnlock(HANDLE hDevice, CONST D3DDDIARG_UNLOCK *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
     UINT sub;
     if (!dev || !r || a->SubResourceIndex >= r->count)
@@ -960,10 +1102,26 @@ static HRESULT NvxCpuCopyRect(NVX_UMD_DEVICE *dev, NVX_UMD_RES *s, UINT ss, cons
     hr = NvxNineMap(dev, s, ss, FALSE, &ms);
     if (FAILED(hr))
         return hr;
-    hr = NvxNineMap(dev, d, ds, TRUE, &md);
-    if (FAILED(hr)) {
-        NvxNineUnmap(dev, s, ss, &ms);
-        return hr;
+    /* Write-only rectangle lock for ordinary surfaces: mapping the whole destination read/write makes
+     * nouveau download the entire (tiled VRAM) surface first, ~ms per tiny blit. */
+    ZeroMemory(&md, sizeof(md));
+    if (d->kind != NVX_RK_SYSMEM && d->kind != NVX_RK_VOL && d->surf[ds] && !(d->sysMem[ds] && !d->surf[ds]) &&
+        !NvxUmdIsDxt(s->format)) {
+        D3DLOCKED_RECT lr;
+        RECT dr;
+        dr.left = dp.x; dr.top = dp.y;
+        dr.right = dp.x + (sr->right - sr->left); dr.bottom = dp.y + (sr->bottom - sr->top);
+        if (SUCCEEDED(IDirect3DSurface9_LockRect(d->surf[ds], &lr, &dr, D3DLOCK_DISCARD))) {
+            md.p = (BYTE *)lr.pBits; md.pitch = lr.Pitch; md.mode = 1; md.surf = d->surf[ds]; md.write = TRUE;
+            md.rectLocked = TRUE;
+        }
+    }
+    if (!md.p) {
+        hr = NvxNineMap(dev, d, ds, TRUE, &md);
+        if (FAILED(hr)) {
+            NvxNineUnmap(dev, s, ss, &ms);
+            return hr;
+        }
     }
     bpp = NvxUmdBpp(s->format);
     if (NvxUmdIsDxt(s->format)) {
@@ -978,6 +1136,7 @@ static HRESULT NvxCpuCopyRect(NVX_UMD_DEVICE *dev, NVX_UMD_RES *s, UINT ss, cons
         x0b = (UINT)sr->left * bpp / 8; y0 = (UINT)sr->top;
         dx0b = (UINT)dp.x * bpp / 8; dy0 = (UINT)dp.y;
     }
+    if (md.rectLocked) { dy0 = 0; dx0b = 0; }
     NvxCopyRows(md.p + (SIZE_T)dy0 * md.pitch + dx0b, md.pitch, ms.p + (SIZE_T)y0 * ms.pitch + x0b, ms.pitch, rowBytes, rows);
     NvxNineUnmap(dev, d, ds, &md);
     NvxNineUnmap(dev, s, ss, &ms);
@@ -987,9 +1146,12 @@ static HRESULT NvxCpuCopyRect(NVX_UMD_DEVICE *dev, NVX_UMD_RES *s, UINT ss, cons
 static HRESULT APIENTRY NvxUmdBlt(HANDLE hDevice, CONST D3DDDIARG_BLT *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
     NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
     HRESULT hr = E_FAIL;
+    LONGLONG t0 = NvxQpcUs(), tStretch = 0;
+    unsigned path = 0;
     if (!dev || !s || !d || a->SrcSubResourceIndex >= s->count || a->DstSubResourceIndex >= d->count)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
@@ -999,23 +1161,31 @@ static HRESULT APIENTRY NvxUmdBlt(HANDLE hDevice, CONST D3DDDIARG_BLT *a)
         hr = IDirect3DDevice9_StretchRect(dev->nine, s->surf[a->SrcSubResourceIndex], &a->SrcRect,
                                           d->surf[a->DstSubResourceIndex], &a->DstRect,
                                           a->Flags.Linear ? D3DTEXF_LINEAR : D3DTEXF_POINT);
+        path = 1;
+        tStretch = NvxQpcUs() - t0;
     }
+    /* sysmem -> GPU via UpdateSurface (wrapper surface over the runtime memory) was tried here and produced missing
+     * composited elements (wallpaper, taskbar, captions); keep the CPU copy below until it is understood. */
     if (FAILED(hr) && a->SrcRect.right - a->SrcRect.left == a->DstRect.right - a->DstRect.left &&
         a->SrcRect.bottom - a->SrcRect.top == a->DstRect.bottom - a->DstRect.top) {
         POINT p = { a->DstRect.left, a->DstRect.top };
         hr = NvxCpuCopyRect(dev, s, a->SrcSubResourceIndex, &a->SrcRect, d, a->DstSubResourceIndex, p);
+        path |= 2;
     }
     if (SUCCEEDED(hr) && d->nAlloc)
         d->nineNewer = TRUE;
     LeaveCriticalSection(&dev->lock);
     if (FAILED(hr))
         NvxUmdLog("Blt FAIL hr/fmts", (unsigned long long)(unsigned)hr, ((unsigned long long)s->format << 32) | d->format);
+    NvxWsDelta("Blt", ((unsigned long long)s->kind << 32) | d->kind);
+    NvxSlow("SLOW Blt us/path-pools-stretchus", t0, ((unsigned long long)path << 56) | ((unsigned long long)s->pool << 48) | ((unsigned long long)d->pool << 40) | ((unsigned long long)s->kind << 32) | ((unsigned long long)d->kind << 24) | (unsigned long long)(tStretch & 0xffffff));
     return S_OK;
 }
 
 static HRESULT APIENTRY NvxUmdTexBlt(HANDLE hDevice, CONST D3DDDIARG_TEXBLT *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
     NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
     UINT l, levels, sbase = 0, dbase = 0;
@@ -1052,6 +1222,7 @@ static HRESULT APIENTRY NvxUmdTexBlt(HANDLE hDevice, CONST D3DDDIARG_TEXBLT *a)
 static HRESULT APIENTRY NvxUmdBufBlt(HANDLE hDevice, CONST D3DDDIARG_BUFFERBLT *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *s = a ? (NVX_UMD_RES *)a->hSrcResource : NULL;
     NVX_UMD_RES *d = a ? (NVX_UMD_RES *)a->hDstResource : NULL;
     const BYTE *sp = NULL;
@@ -1083,6 +1254,7 @@ static HRESULT APIENTRY NvxUmdBufBlt(HANDLE hDevice, CONST D3DDDIARG_BUFFERBLT *
 static HRESULT APIENTRY NvxUmdColorFill(HANDLE hDevice, CONST D3DDDIARG_COLORFILL *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
     HRESULT hr = E_FAIL;
     if (!dev || !r || a->SubResourceIndex >= r->count)
@@ -1492,6 +1664,32 @@ static UINT NvxVertexCount(D3DPRIMITIVETYPE t, UINT prims)
     }
 }
 
+/* Copy up to `bytes` from application-supplied user memory without faulting: the runtime's vertex counts can overshoot the real buffer for
+ * indexed user-memory draws. Copies only the committed/readable prefix and zero-fills the rest. */
+static void NvxSafeCopyUm(void *dst, const void *src, SIZE_T bytes)
+{
+    const BYTE *s = (const BYTE *)src;
+    BYTE *d = (BYTE *)dst;
+    SIZE_T done = 0;
+    while (done < bytes) {
+        MEMORY_BASIC_INFORMATION mbi;
+        SIZE_T avail, n;
+        if (!VirtualQuery(s + done, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !(mbi.Protect & 0xFE /* any readable protection */))
+            break;
+        avail = (SIZE_T)((const BYTE *)mbi.BaseAddress + mbi.RegionSize - (s + done));
+        n = bytes - done < avail ? bytes - done : avail;
+        CopyMemory(d + done, s + done, n);
+        done += n;
+    }
+    if (done < bytes) {
+        static LONG warned;
+        if (InterlockedIncrement(&warned) <= 8)
+            NvxUmdLog("UM copy clamped want/got", (unsigned long long)bytes, (unsigned long long)done);
+        ZeroMemory(d + done, bytes - done);
+    }
+}
+
 /* Upload user-memory streams covering vertices [0, endVertex). */
 static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
 {
@@ -1516,7 +1714,7 @@ static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
             dev->umVbSize[s] = sz;
         }
         if (SUCCEEDED(IDirect3DVertexBuffer9_Lock(dev->umVb[s], 0, bytes, &p, D3DLOCK_DISCARD))) {
-            CopyMemory(p, dev->umStream[s], bytes);
+            NvxSafeCopyUm(p, dev->umStream[s], bytes);
             IDirect3DVertexBuffer9_Unlock(dev->umVb[s]);
         }
         IDirect3DDevice9_SetStreamSource(dev->nine, s, dev->umVb[s], 0, dev->umStride[s]);
@@ -1544,7 +1742,7 @@ static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSiz
     }
     if (FAILED(IDirect3DIndexBuffer9_Lock(dev->umIb, 0, bytes, &p, D3DLOCK_DISCARD)))
         return FALSE;
-    CopyMemory(p, src, bytes);
+    NvxSafeCopyUm(p, src, bytes);
     IDirect3DIndexBuffer9_Unlock(dev->umIb);
     IDirect3DDevice9_SetIndices(dev->nine, dev->umIb);
     return TRUE;
@@ -1562,6 +1760,7 @@ static void NvxPostDraw(NVX_UMD_DEVICE *dev, HRESULT hr)
 {
     LONG n = InterlockedIncrement(&dev->draws);
     NvxMarkRtDirty(dev);
+    NvxWsDelta("Draw", (unsigned long long)n);
     if (FAILED(hr) || n <= 4 || (n & 1023) == 0)
         NvxUmdLog("Draw hr/count", (unsigned long long)(unsigned)hr, (unsigned long long)n);
 }
@@ -1649,6 +1848,7 @@ static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive2(HANDLE hDevice, CONST D3DDDI
 static HRESULT APIENTRY NvxUmdClear(HANDLE hDevice, CONST D3DDDIARG_CLEAR *a, UINT n, CONST RECT *rects)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    /* per-call serial log removed: each is a D3DKMTEscape + serial write */
     HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
@@ -1756,6 +1956,7 @@ static HRESULT APIENTRY NvxUmdGetQueryData(HANDLE hDevice, CONST D3DDDIARG_GETQU
     return S_OK;
 }
 
+static BOOL NvxGpuPresentDone;
 static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
@@ -1765,12 +1966,75 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
     HRESULT hr;
     static LONG n;
     LONG k;
+    LONGLONG gpT0e = NvxQpcUs();
     if (!dev || !s)
         return E_INVALIDARG;
-    EnterCriticalSection(&dev->lock);
-    NvxWriteBackAll(dev);
-    dev->frame++;
-    LeaveCriticalSection(&dev->lock);
+    /* GPU present (as on XP): copy the Nine render target straight into the destination allocation in
+     * video memory with the copy engine; the KMD is then asked to blit an empty rectangle. */
+    {
+        static LONG gpuOk, gpuFail;
+        UINT ssub = a->SrcSubResourceIndex < s->count ? a->SrcSubResourceIndex : 0;
+        UINT dsub = d && a->DstSubResourceIndex < d->count ? a->DstSubResourceIndex : 0;
+        NvxGpuPresentDone = FALSE;
+        LONGLONG gpT0 = NvxQpcUs();
+        {
+            static LONG dn;
+            if (dn++ < 6)
+                NvxUmdLog("Present diag dst/nAlloc srcKind/surf", ((unsigned long long)(d != NULL) << 32) | (d ? d->nAlloc : 0),
+                          ((unsigned long long)s->kind << 32) | (s->surf[ssub] != NULL) | ((unsigned long long)s->w[ssub] << 8));
+        }
+        if (s->surf[ssub] && (s->w[ssub] >= 32)) {
+            UINT w = s->w[ssub], h = s->h[ssub];
+            void *p = NULL;
+            EnterCriticalSection(&dev->lock);
+            if (d && d->nAlloc) {
+                if (d->w[dsub] < w) w = d->w[dsub];
+                if (d->h[dsub] < h) h = d->h[dsub];
+                if (SUCCEEDED(NvxKmLock(dev, d, dsub, FALSE, &p)) && p) {
+                    if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, p, d->info[dsub].Pitch)) {
+                        NvxGpuPresentDone = TRUE;
+                        s->nineNewer = FALSE;
+                        d->nineNewer = FALSE;
+                    }
+                    NvxKmUnlock(dev, d, dsub);
+                }
+            } else if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, NULL, 0)) {
+                NvxGpuPresentDone = TRUE;   /* destination chosen by the KMD: the head 0 primary */
+                s->nineNewer = FALSE;
+            }
+            LeaveCriticalSection(&dev->lock);
+            {
+                static LONGLONG gAcc, gMax, gT0; static LONG gN;
+                LONGLONG now = NvxQpcUs(), us = now - gpT0;
+                if (!gT0) gT0 = now;
+                gAcc += us; if (us > gMax) gMax = us;
+                if (++gN == 60) {
+                    NvxUmdLog("GPU present avg/max us, fps*10", ((unsigned long long)(gAcc / 60) << 32) | (unsigned)gMax,
+                              (unsigned long long)(600000000LL / (now - gT0 ? now - gT0 : 1)));
+                    gN = 0; gAcc = 0; gMax = 0; gT0 = now;
+                }
+            }
+            if (NvxGpuPresentDone) { if (gpuOk++ < 3) NvxUmdLog("GPU present ok w/h", w, h); }
+            else if (gpuFail++ < 6) NvxUmdLog("GPU present failed why/h", (unsigned)g_NvxPgWhy, h);
+        }
+    }
+    {
+        static LARGE_INTEGER qf; static LONG pn; static LONGLONG acc, mx;
+        LARGE_INTEGER t0, t1; LONGLONG us;
+        if (!qf.QuadPart) QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&t0);
+        EnterCriticalSection(&dev->lock);
+        NvxWriteBackAll(dev);
+        dev->frame++;
+        LeaveCriticalSection(&dev->lock);
+        QueryPerformanceCounter(&t1);
+        us = (t1.QuadPart - t0.QuadPart) * 1000000 / qf.QuadPart;
+        acc += us; if (us > mx) mx = us;
+        if (++pn % 30 == 0) {
+            NvxUmdLog("Present writeback avg/max us", (unsigned long long)(acc / 30), (unsigned long long)mx);
+            acc = 0; mx = 0;
+        }
+    }
     if (!s->nAlloc) {
         NvxUmdLog("Present src without allocation", s->kind, s->flags.Value);
         return S_OK;
@@ -1779,10 +2043,99 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
     pr.hSrcAllocation = s->hAlloc[a->SrcSubResourceIndex < s->nAlloc ? a->SrcSubResourceIndex : 0];
     pr.hDstAllocation = (d && d->nAlloc) ? d->hAlloc[a->DstSubResourceIndex < d->nAlloc ? a->DstSubResourceIndex : 0] : 0;
     pr.hContext = dev->hContext;
-    hr = dev->cb->pfnPresentCb(dev->hRtDevice, &pr);
+    {
+        static LONGLONG cbAcc, inAcc, gapAcc, lastEnd; static LONG cn;
+        LONGLONG c0 = NvxQpcUs(), c1;
+        hr = dev->cb->pfnPresentCb(dev->hRtDevice, &pr);
+        c1 = NvxQpcUs();
+        cbAcc += c1 - c0; inAcc += c1 - gpT0e; if (lastEnd) gapAcc += gpT0e - lastEnd; lastEnd = c1;
+        if (++cn == 30) {
+            NvxUmdLog("Present cb/inside us, gap us", ((unsigned long long)(cbAcc / 30) << 32) | (unsigned)(inAcc / 30),
+                      (unsigned long long)(gapAcc / 30));
+            cn = 0; cbAcc = inAcc = gapAcc = 0;
+        }
+    }
     k = InterlockedIncrement(&n);
     if (FAILED(hr) || k <= 8 || (k & 255) == 0)
         NvxUmdLog("Present hr/n", (unsigned long long)(unsigned)hr, (unsigned long long)k);
+    NvxWsDelta("Present", (unsigned long long)k);
+    if (k <= 16 || (k & 31) == 0)
+        NvxLogWs("Present wsMB/privMB");
+    return hr;
+}
+
+/* dwmcore disables composition when dwm.exe's working set exceeds 30% of physical memory (event 9024): track ours. */
+typedef struct { DWORD cb, PageFaultCount; SIZE_T PeakWorkingSetSize, WorkingSetSize, a, b, c, d, PagefileUsage, PeakPagefileUsage, PrivateUsage; } NVX_PMC;
+void NvxLogWs(const char *tag)
+{
+    static BOOL (WINAPI *pGet)(HANDLE, NVX_PMC *, DWORD);
+    static LONG init;
+    NVX_PMC m;
+    if (!InterlockedExchange(&init, 1))
+        pGet = (BOOL (WINAPI *)(HANDLE, NVX_PMC *, DWORD))GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo");
+    if (!pGet) return;
+    ZeroMemory(&m, sizeof(m)); m.cb = sizeof(m);
+    if (pGet(GetCurrentProcess(), &m, sizeof(m)))
+        NvxUmdLog(tag, m.WorkingSetSize >> 20, m.PrivateUsage >> 20);
+}
+
+void NvxLogWsCreate(void) { NvxLogWs("CreateResource wsMB/privMB"); }
+/* ---- per-DDI time buckets (us): where a DWM frame goes ---- */
+enum { NB_LOCK, NB_UNLOCK, NB_TEXBLT, NB_BUFBLT, NB_FILL, NB_DRAW, NB_CLEAR, NB_FLUSH, NB_QUERY, NB_COUNT };
+static volatile LONGLONG g_NvxBk[NB_COUNT];
+static volatile LONG g_NvxBn[NB_COUNT];
+static LONGLONG g_NvxBkLast;
+static void NvxBkAdd(int b, LONGLONG t0)
+{
+    LONGLONG now = NvxQpcUs();
+    g_NvxBk[b] += now - t0; g_NvxBn[b]++;
+    if (!g_NvxBkLast) g_NvxBkLast = now;
+    if (now - g_NvxBkLast > 2000000 && b == NB_FLUSH) {
+        NvxUmdLog("DDI us lock/unlock/texblt/bufblt", ((unsigned long long)g_NvxBk[0] << 32) | (unsigned)g_NvxBk[1],
+                  ((unsigned long long)g_NvxBk[2] << 32) | (unsigned)g_NvxBk[3]);
+        NvxUmdLog("DDI us fill/draw/clear/flush", ((unsigned long long)g_NvxBk[4] << 32) | (unsigned)g_NvxBk[5],
+                  ((unsigned long long)g_NvxBk[6] << 32) | (unsigned)g_NvxBk[7]);
+        NvxUmdLog("DDI us query, calls draw/flush", (unsigned long long)g_NvxBk[8],
+                  ((unsigned long long)g_NvxBn[NB_DRAW] << 32) | (unsigned)g_NvxBn[NB_FLUSH]);
+        ZeroMemory((void *)g_NvxBk, sizeof(g_NvxBk)); ZeroMemory((void *)g_NvxBn, sizeof(g_NvxBn));
+        g_NvxBkLast = now;
+    }
+}
+#define NVX_TW1(NAME, B, T) static HRESULT APIENTRY NAME##_T(HANDLE h, T a) { LONGLONG t0 = NvxQpcUs(); HRESULT r = NAME(h, a); NvxBkAdd(B, t0); return r; }
+NVX_TW1(NvxUmdLock, NB_LOCK, D3DDDIARG_LOCK *)
+NVX_TW1(NvxUmdUnlock, NB_UNLOCK, CONST D3DDDIARG_UNLOCK *)
+NVX_TW1(NvxUmdTexBlt, NB_TEXBLT, CONST D3DDDIARG_TEXBLT *)
+NVX_TW1(NvxUmdBufBlt, NB_BUFBLT, CONST D3DDDIARG_BUFFERBLT *)
+NVX_TW1(NvxUmdColorFill, NB_FILL, CONST D3DDDIARG_COLORFILL *)
+NVX_TW1(NvxUmdDrawPrimitive2, NB_DRAW, CONST D3DDDIARG_DRAWPRIMITIVE2 *)
+NVX_TW1(NvxUmdDrawIndexedPrimitive, NB_DRAW, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE *)
+NVX_TW1(NvxUmdGetQueryData, NB_QUERY, CONST D3DDDIARG_GETQUERYDATA *)
+static HRESULT APIENTRY NvxUmdDrawPrimitive_T(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE *a, CONST UINT *f)
+{ LONGLONG t0 = NvxQpcUs(); HRESULT r = NvxUmdDrawPrimitive(h, a, f); NvxBkAdd(NB_DRAW, t0); return r; }
+static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive2_T(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE2 *a, UINT is, CONST VOID *i, CONST UINT *f)
+{ LONGLONG t0 = NvxQpcUs(); HRESULT r = NvxUmdDrawIndexedPrimitive2(h, a, is, i, f); NvxBkAdd(NB_DRAW, t0); return r; }
+static HRESULT APIENTRY NvxUmdClear_T(HANDLE h, CONST D3DDDIARG_CLEAR *a, UINT n, CONST RECT *r2)
+{ LONGLONG t0 = NvxQpcUs(); HRESULT r = NvxUmdClear(h, a, n, r2); NvxBkAdd(NB_CLEAR, t0); return r; }
+static HRESULT APIENTRY NvxUmdFlush_T(HANDLE h)
+{ LONGLONG t0 = NvxQpcUs(); HRESULT r = NvxUmdFlush(h); NvxBkAdd(NB_FLUSH, t0); return r; }
+
+/* Tell the runtime/kernel which allocation is the primary (scanned-out) surface: D3DKMTSetDisplayMode -> DxgkDdiSetVidPnSourceAddress. */
+static HRESULT APIENTRY NvxUmdSetDisplayMode(HANDLE hDevice, CONST D3DDDIARG_SETDISPLAYMODE *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hResource : NULL;
+    D3DDDICB_SETDISPLAYMODE sd;
+    HRESULT hr;
+    if (!dev || !r)
+        return E_INVALIDARG;
+    if (!r->nAlloc || !dev->cb || !dev->cb->pfnSetDisplayModeCb) {
+        NvxUmdLog("SetDisplayMode without allocation", r->kind, r->flags.Value);
+        return S_OK;
+    }
+    ZeroMemory(&sd, sizeof(sd));
+    sd.hPrimaryAllocation = r->hAlloc[a->SubResourceIndex < r->nAlloc ? a->SubResourceIndex : 0];
+    hr = dev->cb->pfnSetDisplayModeCb(dev->hRtDevice, &sd);
+    NvxUmdLog("SetDisplayMode hr/alloc", (unsigned long long)(unsigned)hr, (unsigned long long)sd.hPrimaryAllocation);
     return hr;
 }
 
@@ -1826,9 +2179,22 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     InitializeCriticalSection(&dev->lock);
     dev->adapter = (NVX_UMD_ADAPTER *)hAdapter;
     dev->hRtDevice = a->hDevice;
-    dev->cb = a->pCallbacks;
+    if (a->pCallbacks) {
+        dev->cbCopy = *a->pCallbacks;
+        dev->cb = &dev->cbCopy;
+    } else
+        dev->cb = NULL;
+    {
+        const ULONG_PTR *t = (const ULONG_PTR *)dev->cb;
+        int k;
+        NvxUmdLog("CreateDevice cb table", (unsigned long long)(ULONG_PTR)t, a->Interface);
+        for (k = 0; k < 12 && t; k++)
+            NvxUmdLog("  cb[]", (unsigned long long)k, (unsigned long long)t[k]);
+    }
     dev->vp.MaxZ = 1.0f;
+    NvxWsDelta("CreateDevice pre-nine", 0);
     dev->nine = (IDirect3DDevice9 *)nvx_nine_create_device(64, 64, 0);
+    NvxWsDelta("CreateDevice post-nine", 0);
     NvxUmdLog("CreateDevice nine", (unsigned long long)(ULONG_PTR)dev->nine, 0);
     if (!dev->nine) {
         const char *e = nvx_nine_last_error();
@@ -1866,18 +2232,18 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnSetStreamSourceUm = NvxUmdSetStreamSourceUm;
     f->pfnSetIndices = NvxUmdSetIndices;
     f->pfnSetIndicesUm = NvxUmdSetIndicesUm;
-    f->pfnDrawPrimitive = NvxUmdDrawPrimitive;
-    f->pfnDrawIndexedPrimitive = NvxUmdDrawIndexedPrimitive;
+    f->pfnDrawPrimitive = NvxUmdDrawPrimitive_T;
+    f->pfnDrawIndexedPrimitive = NvxUmdDrawIndexedPrimitive_T;
     f->pfnDrawRectPatch = (void *)NvxUmd_pfnDrawRectPatch;
     f->pfnDrawTriPatch = (void *)NvxUmd_pfnDrawTriPatch;
-    f->pfnDrawPrimitive2 = NvxUmdDrawPrimitive2;
-    f->pfnDrawIndexedPrimitive2 = NvxUmdDrawIndexedPrimitive2;
+    f->pfnDrawPrimitive2 = NvxUmdDrawPrimitive2_T;
+    f->pfnDrawIndexedPrimitive2 = NvxUmdDrawIndexedPrimitive2_T;
     f->pfnVolBlt = (void *)NvxUmd_pfnVolBlt;
-    f->pfnBufBlt = NvxUmdBufBlt;
-    f->pfnTexBlt = NvxUmdTexBlt;
+    f->pfnBufBlt = NvxUmdBufBlt_T;
+    f->pfnTexBlt = NvxUmdTexBlt_T;
     f->pfnStateSet = NvxUmdStateSet;
     f->pfnSetPriority = (void *)NvxUmd_pfnSetPriority;
-    f->pfnClear = NvxUmdClear;
+    f->pfnClear = NvxUmdClear_T;
     f->pfnUpdatePalette = (void *)NvxUmd_pfnUpdatePalette;
     f->pfnSetPalette = (void *)NvxUmd_pfnSetPalette;
     f->pfnSetVertexShaderConst = NvxUmdSetVsConstF;
@@ -1891,13 +2257,14 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnDestroyLight = (void *)NvxUmd_pfnDestroyLight;
     f->pfnSetClipPlane = NvxUmdSetClipPlane;
     f->pfnGetInfo = NvxUmdGetInfo;
-    f->pfnLock = NvxUmdLock;
-    f->pfnUnlock = NvxUmdUnlock;
+    f->pfnLock = NvxUmdLock_T;
+    f->pfnUnlock = NvxUmdUnlock_T;
     f->pfnCreateResource = NvxUmdCreateResource;
     f->pfnDestroyResource = NvxUmdDestroyResource;
     f->pfnSetDisplayMode = (void *)NvxUmd_pfnSetDisplayMode;
     f->pfnPresent = NvxUmdPresent;
-    f->pfnFlush = NvxUmdFlush;
+    f->pfnSetDisplayMode = NvxUmdSetDisplayMode;
+    f->pfnFlush = NvxUmdFlush_T;
     f->pfnCreateVertexShaderFunc = NvxUmdCreateVertexShaderFunc;
     f->pfnDeleteVertexShaderFunc = NvxUmdDeleteVertexShaderFunc;
     f->pfnSetVertexShaderFunc = NvxUmdSetVertexShaderFunc;
@@ -1912,12 +2279,12 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnSetConvolutionKernelMono = (void *)NvxUmd_pfnSetConvolutionKernelMono;
     f->pfnComposeRects = (void *)NvxUmd_pfnComposeRects;
     f->pfnBlt = NvxUmdBlt;
-    f->pfnColorFill = NvxUmdColorFill;
+    f->pfnColorFill = NvxUmdColorFill_T;
     f->pfnDepthFill = (void *)NvxUmd_pfnDepthFill;
     f->pfnCreateQuery = NvxUmdCreateQuery;
     f->pfnDestroyQuery = NvxUmdDestroyQuery;
     f->pfnIssueQuery = NvxUmdIssueQuery;
-    f->pfnGetQueryData = NvxUmdGetQueryData;
+    f->pfnGetQueryData = NvxUmdGetQueryData_T;
     f->pfnSetRenderTarget = NvxUmdSetRenderTarget;
     f->pfnSetDepthStencil = NvxUmdSetDepthStencil;
     f->pfnGenerateMipSubLevels = NvxUmdGenerateMipSubLevels;
@@ -2013,28 +2380,28 @@ static const NVX_FMT g_Fmts[] = {
     { D3DDDIFMT_L8,          FO_TEX | FORMATOP_OFFSCREENPLAIN },
     { D3DDDIFMT_A8L8,        FO_TEX | FORMATOP_OFFSCREENPLAIN },
     { D3DDDIFMT_L16,         FO_TEX | FORMATOP_OFFSCREENPLAIN },
-    { D3DDDIFMT_V8U8,        FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
-    { D3DDDIFMT_Q8W8V8U8,    FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
-    { D3DDDIFMT_V16U16,      FORMATOP_TEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
-    { D3DDDIFMT_G16R16,      FO_TEX | FO_RT },
-    { D3DDDIFMT_A16B16G16R16, FO_TEX | FO_RT },
-    { D3DDDIFMT_A16B16G16R16F, FO_TEX | FO_RT },
-    { D3DDDIFMT_A32B32G32R32F, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_OFFSCREEN_RENDERTARGET | FORMATOP_SAME_FORMAT_RENDERTARGET },
-    { D3DDDIFMT_R16F,        FO_TEX | FO_RT },
-    { D3DDDIFMT_R32F,        FO_TEX | FO_RT },
-    { D3DDDIFMT_G16R16F,     FO_TEX | FO_RT },
-    { D3DDDIFMT_G32R32F,     FO_TEX | FO_RT },
+    { D3DDDIFMT_V8U8,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_Q8W8V8U8,    FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_V16U16,      FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_BUMPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_G16R16,      FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A16B16G16R16, FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A16B16G16R16F, FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_A32B32G32R32F, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_OFFSCREEN_RENDERTARGET | FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_AUTOGENMIPMAP | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_R16F,        FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_R32F,        FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_G16R16F,     FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
+    { D3DDDIFMT_G32R32F,     FO_TEX | FO_RT | FORMATOP_OFFSCREENPLAIN },
     { D3DDDIFMT_DXT1,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
     { D3DDDIFMT_DXT2,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
     { D3DDDIFMT_DXT3,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
     { D3DDDIFMT_DXT4,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
     { D3DDDIFMT_DXT5,        FORMATOP_TEXTURE | FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE | FORMATOP_SRGBREAD },
-    { D3DDDIFMT_D16,         FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
-    { D3DDDIFMT_D24X8,       FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
-    { D3DDDIFMT_D24S8,       FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
-    { D3DDDIFMT_D32,         FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D16,         FORMATOP_TEXTURE | FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D24X8,       FORMATOP_TEXTURE | FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D24S8,       FORMATOP_TEXTURE | FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D32,         FORMATOP_TEXTURE | FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
     { D3DDDIFMT_D16_LOCKABLE, FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
-    { D3DDDIFMT_D32F_LOCKABLE, FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
+    { D3DDDIFMT_D32F_LOCKABLE, FORMATOP_TEXTURE | FORMATOP_ZSTENCIL | FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH },
 };
 #define NVX_NFMT ((UINT)(sizeof(g_Fmts) / sizeof(g_Fmts[0])))
 
@@ -2112,6 +2479,28 @@ static void NvxFillD3D9Caps(D3DCAPS9 *c)
     c->MaxVertexShaderConst = 256;
     c->PixelShaderVersion = D3DPS_VERSION(3, 0);
     c->PixelShader1xMaxValue = 65504.0f;
+    /* Bits the Win7 runtime / DWM require for FL9.3 + windowed rendering (as in other WDDM D3D9 drivers). */
+    c->Caps2 |= 0x00080000L /* D3DCAPS2_CANRENDERWINDOWED */;
+    /* Bits Gallium Nine itself reports for this device that the table above left out (see check-umd diff). */
+    c->DevCaps |= 0x00001000L /* TEXTURENONLOCALVIDMEM */ | 0x00020000L /* CANBLTSYSTONONLOCAL */;
+    c->SrcBlendCaps |= 0x4000L | 0x8000L; /* SRCCOLOR2 / INVSRCCOLOR2 (dual-source) */
+    c->DestBlendCaps |= 0x4000L | 0x8000L;
+    c->LineCaps |= 0x20L /* ANTIALIAS */;
+    c->MaxTextureRepeat = 0x8000;
+    c->GuardBandLeft = c->GuardBandTop = -1.0e9f;
+    c->GuardBandRight = c->GuardBandBottom = 1.0e9f;
+    c->MaxVertexBlendMatrixIndex = 8;
+    c->MaxStreamStride = 0x800;
+    c->VertexTextureFilterCaps = 0x07020700;
+    c->MaxVShaderInstructionsExecuted = c->MaxPShaderInstructionsExecuted = 0x00100000;
+    c->DevCaps |= 0x00000010L /* D3DDEVCAPS_FLOATTLVERTEX: obsolete but must be set */;
+    c->PrimitiveMiscCaps |= 0x00002000L /* FOGINFVF */ | D3DPMISCCAPS_INDEPENDENTWRITEMASKS;
+    c->RasterCaps |= 0x00000020L /* SUBPIXEL */ | 0x00000200L /* STIPPLE */ | 0x00004000L /* ZBIAS */;
+    c->TextureCaps |= 0x00000008L /* TRANSPARENCY */ | 0x00000080L /* TEXREPEATNOTSCALEDBYSIZE */;
+    c->TextureAddressCaps |= 0x00000020L /* MIRRORONCE */;
+    c->VolumeTextureAddressCaps |= 0x00000020L /* MIRRORONCE */;
+    c->VertexTextureFilterCaps |= D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MAGFPOINT;
+    c->PS20Caps.Caps |= 0x00000010L /* D3DPS20CAPS_NOTEXINSTRUCTIONLIMIT */;
     c->DevCaps2 = D3DDEVCAPS2_STREAMOFFSET | D3DDEVCAPS2_VERTEXELEMENTSCANSHARESTREAMOFFSET |
                  D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES | D3DDEVCAPS2_DMAPNPATCH | D3DDEVCAPS2_ADAPTIVETESSRTPATCH;
     c->MasterAdapterOrdinal = 0;
@@ -2132,11 +2521,40 @@ static void NvxFillD3D9Caps(D3DCAPS9 *c)
     c->PS20Caps.StaticFlowControlDepth = 4;
     c->PS20Caps.NumInstructionSlots = 512;
     c->VertexTextureFilterCaps |= 0;
-    c->MaxVShaderInstructionsExecuted = 65535;
-    c->MaxPShaderInstructionsExecuted = 65535;
+    c->MaxVShaderInstructionsExecuted = 0x00100000;
+    c->MaxPShaderInstructionsExecuted = 0x00100000;
     c->MaxVertexShader30InstructionSlots = 32768;
     c->MaxPixelShader30InstructionSlots = 32768;
 }
+
+
+/* Bring-up experiment hook: NVXFMT=<n> reshapes the format table (probe-only, default 0). */
+static UINT NvxBuildFmts(FORMATOP *o, UINT max)
+{
+    char ev[16];
+    int var = 0;
+    UINT n = 0, i;
+    DWORD evn = GetEnvironmentVariableA("NVXFMT", ev, sizeof(ev));
+    if (evn && evn < sizeof(ev)) var = atoi(ev);
+    for (i = 0; i < NVX_NFMT && n < max; i++) {
+        FORMATOP f;
+        ZeroMemory(&f, sizeof(f));
+        f.Format = g_Fmts[i].f;
+        f.Operations = g_Fmts[i].ops;
+        if (var == 12 && g_Fmts[i].f != D3DDDIFMT_X8R8G8B8) continue;
+        if (var == 16 && g_Fmts[i].f == D3DDDIFMT_X8R8G8B8) f.Operations = FO_DISPLAY;
+        if (var == 15 && g_Fmts[i].f == D3DDDIFMT_R5G6B5) f.Operations |= FO_DISPLAY;
+        if (var == 1 && g_Fmts[i].f == D3DDDIFMT_X8R8G8B8) f.Operations |= 0x20;
+        if (var == 6 && g_Fmts[i].f == D3DDDIFMT_A2R10G10B10) f.Operations |= FO_DISPLAY;
+        if (var == 17) f.Operations &= ~(FORMATOP_AUTOGENMIPMAP | FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE | FORMATOP_CONVERT_TO_ARGB);
+        o[n++] = f;
+    }
+    if (var == 14) { FORMATOP t = o[0]; for (i = 1; i < n; i++) o[i - 1] = o[i]; o[n - 1] = t; }
+    return n;
+}
+
+/* Debug/test hook: Gallium Nine's own D3DCAPS9 for the same device, to diff against our hand-written caps. */
+__declspec(dllexport) int NvxDebugNineCaps(void *caps9) { return nvx_nine_get_caps(caps9); }
 
 static HRESULT APIENTRY NvxUmdGetCaps(HANDLE hAdapter, CONST D3DDDIARG_GETCAPS *g)
 {
@@ -2155,17 +2573,14 @@ static HRESULT APIENTRY NvxUmdGetCaps(HANDLE hAdapter, CONST D3DDDIARG_GETCAPS *
     case D3DDDICAPS_GETFORMATCOUNT:
         if (g->DataSize < sizeof(UINT))
             return E_INVALIDARG;
-        *(UINT *)g->pData = NVX_NFMT;
+        { FORMATOP tmp[NVX_NFMT]; *(UINT *)g->pData = NvxBuildFmts(tmp, NVX_NFMT); }
         return S_OK;
     case D3DDDICAPS_GETFORMATDATA: {
-        UINT n = g->DataSize / (UINT)sizeof(FORMATOP), i;
-        FORMATOP *o = (FORMATOP *)g->pData;
-        if (n > NVX_NFMT)
-            n = NVX_NFMT;
-        for (i = 0; i < n; i++) {
-            o[i].Format = g_Fmts[i].f;
-            o[i].Operations = g_Fmts[i].ops;
-        }
+        FORMATOP tmp[NVX_NFMT];
+        UINT want = g->DataSize / (UINT)sizeof(FORMATOP), have = NvxBuildFmts(tmp, NVX_NFMT);
+        if (want > have)
+            want = have;
+        CopyMemory(g->pData, tmp, want * sizeof(FORMATOP));
         return S_OK;
     }
     case D3DDDICAPS_GETMULTISAMPLEQUALITYLEVELS: {
@@ -2195,6 +2610,7 @@ __declspec(dllexport) HRESULT APIENTRY OpenAdapter(D3DDDIARG_OPENADAPTER *o)
     if (!o)
         return E_INVALIDARG;
     NvxUmdLog("OpenAdapter", o->Interface, o->Version);
+    NvxWsDelta("OpenAdapter", 0);
     {
         char path[MAX_PATH];
         DWORD len = GetModuleFileNameA(NULL, path, sizeof(path));
@@ -2216,6 +2632,7 @@ __declspec(dllexport) HRESULT APIENTRY OpenAdapter(D3DDDIARG_OPENADAPTER *o)
     funcs.pfnCloseAdapter = NvxUmdCloseAdapter;
     *o->pAdapterFuncs = funcs;
     o->hAdapter = (HANDLE)ad;
-    o->DriverVersion = D3D_UMD_INTERFACE_VERSION;
+    /* The KMD is WDDM 1.0 (DXGK_INTERFACE_VERSION_VISTA): claim the matching UMD interface (as VBox does for a non-Win7 miniport). */
+    o->DriverVersion = D3D_UMD_INTERFACE_VERSION_VISTA;
     return S_OK;
 }

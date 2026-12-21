@@ -1,0 +1,7 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    ExAcquireResourceExclusive@8
+    ExAcquireResourceShared@8
+    ExDeleteResource@4
+    ExInitializeResource@4
+    ExReleaseResource@4

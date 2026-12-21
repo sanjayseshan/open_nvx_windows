@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Build the x64 Gallium Nine + softpipe static libraries that src_wddm's
+# Build the x64 Gallium Nine + nouveau (nvc0) static libraries that src_wddm's
 # nvx_umd64.dll links against (NINE64_SRC / NINE64_BUILD in src_wddm/Makefile).
-# The Mesa submodule is exported to NINE64_SRC and patched there; the
-# submodule itself is never modified.
+# The Mesa submodule is exported to NINE64_SRC and the XP x64 Mesa patch
+# series (build/mesa25_patch_series.txt, the same one build_mesa_xp64.sh
+# applies) plus the nvx fake-libdrm winsys are applied there; the submodule
+# itself is never modified. Rendering goes to the GPU through nouveau/nvc0
+# over the NVX escape transport; softpipe is not linked.
 #
 # Output lives in the repository's gitignored build/cache/ (not /tmp) so it
 # survives reboots and `make -C src_wddm clean`. The script is a no-op when
@@ -16,7 +19,7 @@ STAMP="$B/.nvx-nine64-ready"
 MESON="${MESON:-$(command -v meson || true)}"
 [ -n "$MESON" ] || { echo "meson not found in PATH (set MESON=...)" >&2; exit 1; }
 
-KEY="mesa=$(git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD) script=$(sha256sum "$0" | cut -d' ' -f1) meson=$("$MESON" --version)"
+KEY="mesa=$(git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD) script=$(sha256sum "$0" | cut -d' ' -f1) meson=$("$MESON" --version) patches=$(cd "$ROOT" && cat build/mesa25_patch_series.txt patches/mesa9x/project/nvx_xf86drm.c $(cat build/mesa25_patch_series.txt) | sha256sum | cut -d' ' -f1)"
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$KEY" ]; then
     exit 0
 fi
@@ -25,6 +28,26 @@ echo "==> Building x64 Gallium Nine libraries for the WDDM UMD in $B"
 rm -rf "$SRC" "$B"
 mkdir -p "$SRC"
 git -C "$ROOT/submodules/x64/mesa" archive HEAD | tar -x -C "$SRC"
+# A throwaway repository makes `git apply` treat paths relative to $SRC
+# (the export lives inside this repository's ignored build/cache/).
+git -C "$SRC" init -q
+while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    git -C "$SRC" apply "$ROOT/$rel"
+done < "$ROOT/build/mesa25_patch_series.txt"
+cp "$ROOT/patches/mesa9x/project/nvx_xf86drm.c" "$SRC/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
+CROSS="$B.cross.ini"
+python3 - "$ROOT/build/mesa_xp64.ini" "$CROSS" "$ROOT/patches/mesa9x/project/xp_include" <<'EOF2'
+import sys
+from pathlib import Path
+src, dst, inc = sys.argv[1:]
+out = []
+for line in Path(src).read_text().splitlines():
+    if line.startswith('c_args = [') or line.startswith('cpp_args = ['):
+        line = line[:-1] + f", '-I{inc}']"
+    out.append(line)
+Path(dst).write_text("\n".join(out) + "\n")
+EOF2
 
 python3 - "$SRC" <<'EOF'
 from pathlib import Path
@@ -55,15 +78,25 @@ for inc in ('#include <linux/memfd.h>\n', '#include <sys/mman.h>\n', '#include <
 patch('src/gallium/frontends/nine/swapchain9.c',
       'dmaBufFd = whandle.handle;',
       'dmaBufFd = (int)(intptr_t)whandle.handle;')
+# nouveau (nvx XP shims) only exports WINSYS_HANDLE_TYPE_SHARED (the BO handle);
+# the no-op ID3DPresent ignores the value, it only needs resource_get_handle to succeed.
+patch('src/gallium/frontends/nine/swapchain9.c',
+      'whandle.type = WINSYS_HANDLE_TYPE_FD;',
+      'whandle.type = WINSYS_HANDLE_TYPE_SHARED;')
 EOF
 
-"$MESON" setup "$B" "$SRC" --cross-file "$ROOT/build/mesa_win64.ini" --buildtype=release \
-    -Dplatforms=windows -Dgallium-drivers=softpipe -Dvulkan-drivers= -Dllvm=disabled \
+# Same configuration as the XP x64 ICD (build_mesa_xp64.sh): XP-compatible
+# Win32 shims run unchanged on Vista/7. softpipe stays in the driver list only
+# because Mesa's Nine option requires a swrast driver at configure time.
+"$MESON" setup "$B" "$SRC" --cross-file "$CROSS" --buildtype=release \
+    -Dplatforms=windows -Dgallium-drivers=nouveau,softpipe -Dvulkan-drivers= -Dllvm=disabled \
     -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgallium-nine=true \
-    -Ddefault_library=static -Dmesa-clc=auto -Dmin-windows-version=7
+    -Ddefault_library=static -Dmesa-clc=auto -Dmin-windows-version=5
 
 ninja -C "$B" -j"${JOBS:-8}" \
-    src/gallium/frontends/nine/libnine_st.a src/gallium/drivers/softpipe/libsoftpipe.a \
+    src/gallium/frontends/nine/libnine_st.a src/gallium/drivers/nouveau/libnouveau.a \
+    src/nouveau/codegen/libnouveau_codegen.a src/nouveau/headers/libnvidia_headers_c.a \
+    src/gallium/winsys/nouveau/drm/libnouveauwinsys.a \
     src/gallium/auxiliary/libgallium.a src/gallium/auxiliary/libgalliumvl_stub.a \
     src/compiler/nir/libnir.a src/compiler/libcompiler.a src/util/libmesa_util.a \
     src/util/libmesa_util_sse41.a src/util/libxmlconfig.a src/util/blake3/libblake3.a \

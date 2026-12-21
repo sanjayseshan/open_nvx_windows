@@ -68,6 +68,10 @@ extern VOID NTAPI ExQueueWorkItem(PVOID, ULONG);
 extern UCHAR NTAPI KeGetCurrentIrql(VOID);
 extern VOID NTAPI KeStallExecutionProcessor(ULONG);
 extern LONG NTAPI KeDelayExecutionThread(ULONG, BOOLEAN, PLARGE_INTEGER);
+#if defined(NVX_NT31)
+extern ULONG g_NvxNvkmsSpinLock;
+extern UCHAR g_NvxNvkmsOldIrql;
+#endif
 extern LONGLONG NTAPI VideoPortQueryPerformanceCounter(PVOID, PLARGE_INTEGER);
 extern int __cdecl _vsnprintf(char *, size_t, const char *, va_list);
 
@@ -159,16 +163,26 @@ static void nvx_nvkms_free(PVOID memory)
 
 void nvx_nvkms_lock_enter(void)
 {
+#if defined(NVX_NT31)
+    extern VOID NTAPI KeAcquireSpinLock(PULONG, PUCHAR);
+    KeAcquireSpinLock(&g_NvxNvkmsSpinLock, &g_NvxNvkmsOldIrql);
+#else
     extern NVX_FAST_MUTEX g_NvxNvkmsMutex;
     KeEnterCriticalRegion();
     ExAcquireFastMutexUnsafe(&g_NvxNvkmsMutex);
+#endif
 }
 
 void nvx_nvkms_lock_leave(void)
 {
+#if defined(NVX_NT31)
+    extern VOID NTAPI KeReleaseSpinLock(PULONG, UCHAR);
+    KeReleaseSpinLock(&g_NvxNvkmsSpinLock, g_NvxNvkmsOldIrql);
+#else
     extern NVX_FAST_MUTEX g_NvxNvkmsMutex;
     ExReleaseFastMutexUnsafe(&g_NvxNvkmsMutex);
     KeLeaveCriticalRegion();
+#endif
 }
 
 void nvx_nvkms_diag_evo_fault(const NvU32 *words, NvU32 count,
@@ -220,10 +234,15 @@ void nvx_nvkms_diag_evo_fault(const NvU32 *words, NvU32 count,
         NvxGspLogDisplayChannelState(owner);
 }
 
+#if defined(NVX_NT31)
+ULONG g_NvxNvkmsSpinLock;
+UCHAR g_NvxNvkmsOldIrql;
+#else
 NVX_FAST_MUTEX g_NvxNvkmsMutex;
+#endif
 static volatile LONG g_NvxNvkmsMutexReady;
 
-#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98) && !defined(NVX_NT31)
 typedef VOID (NTAPI *NVX_BUGCHECK_CB)(PVOID, ULONG);
 extern BOOLEAN NTAPI KeRegisterBugCheckCallback(PVOID, NVX_BUGCHECK_CB, PVOID, ULONG, PUCHAR);
 __declspec(dllimport) extern ULONG_PTR KiBugCheckData[5];
@@ -246,12 +265,17 @@ static VOID NTAPI nvx_bugcheck_callback(PVOID buffer, ULONG length)
 BOOLEAN nvx_nvkms_lock_initialize(void)
 {
     if (InterlockedCompareExchange(&g_NvxNvkmsMutexReady, 1, 0) == 0) {
+#if defined(NVX_NT31)
+        extern VOID NTAPI KeInitializeSpinLock(PULONG);
+        KeInitializeSpinLock(&g_NvxNvkmsSpinLock);
+#else
         g_NvxNvkmsMutex.Count = 1;
         g_NvxNvkmsMutex.Owner = NULL;
         g_NvxNvkmsMutex.Contention = 0;
         KeInitializeEvent(&g_NvxNvkmsMutex.Event, SynchronizationEvent, FALSE);
         g_NvxNvkmsMutex.OldIrql = 0;
-#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
+#endif
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98) && !defined(NVX_NT31)
         VideoPortZeroMemory(&g_NvxBugcheckRecord, sizeof(g_NvxBugcheckRecord));
         KeRegisterBugCheckCallback(&g_NvxBugcheckRecord, nvx_bugcheck_callback,
                                    NULL, 0, g_NvxBugcheckComponent);
@@ -1225,6 +1249,135 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
         nvx_nvkms_free(setMode);
         return success;
     }
+}
+
+/* WDDM primary scanout from a memory segment (DxgkDdiSetVidPnSourceAddress): register an NVKMS surface at `offset` inside the RM
+ * memory object and flip the head's main layer to it with NVKMS_IOCTL_FLIP. Surfaces are cached per (memory, offset, pitch, size);
+ * the entry a head is showing is never evicted. */
+#define NVX_WDDM_FLIP_SURFACES 16U
+static struct {
+    NvKmsSurfaceHandle Handle;
+    NvU32 RmClient, RmMemory, Pitch, Width, Height, Age;
+    NvU64 Offset;
+} g_NvxFlipSurf[NVX_WDDM_FLIP_SURFACES];
+static NvU32 g_NvxFlipShown[2] = { 0xFFFFFFFFU, 0xFFFFFFFFU };
+static NvU32 g_NvxFlipAge;
+
+BOOLEAN nvx_nvkms_flip_offset(PNVX_DEVICE_EXTENSION owner, const NVX_WDDM_FLIP *f)
+{
+    nvkms_per_open_handle_t *open;
+    struct NvKmsFlipParams *flip;
+    struct NvKmsFlipRequestOneHead *one;
+    NvU32 i, slot = NVX_WDDM_FLIP_SURFACES, victim = NVX_WDDM_FLIP_SURFACES, head;
+    NvBool ok;
+
+    if (!owner || !f || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated || !owner->NvkmsNumDisps ||
+        f->Display >= 2 || !f->RmMemory || !f->Pitch || !f->Width || !f->Height || f->Pitch < f->Width * 4U ||
+        f->Offset > f->MemoryBytes || (NvU64)f->Pitch * f->Height > f->MemoryBytes - f->Offset)
+        return FALSE;
+    open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
+    if (!open)
+        return FALSE;
+    head = f->Display; /* display 0 -> head 0, display 1 -> head 1 (as in IOCTL_VIDEO_SET_CURRENT_MODE) */
+    flip = nvx_nvkms_alloc(sizeof(*flip) + sizeof(*one), NV_TRUE);
+    if (!flip)
+        return FALSE;
+    one = (struct NvKmsFlipRequestOneHead *)(flip + 1);
+
+    nvx_nvkms_lock_enter();
+    for (i = 0; i < NVX_WDDM_FLIP_SURFACES; i++) {
+        if (g_NvxFlipSurf[i].Handle && g_NvxFlipSurf[i].RmClient == f->RmClient && g_NvxFlipSurf[i].RmMemory == f->RmMemory &&
+            g_NvxFlipSurf[i].Offset == f->Offset && g_NvxFlipSurf[i].Pitch == f->Pitch &&
+            g_NvxFlipSurf[i].Width == f->Width && g_NvxFlipSurf[i].Height == f->Height) {
+            slot = i;
+            break;
+        }
+        if (i == g_NvxFlipShown[0] || i == g_NvxFlipShown[1])
+            continue;
+        if (victim == NVX_WDDM_FLIP_SURFACES || !g_NvxFlipSurf[i].Handle ||
+            (g_NvxFlipSurf[victim].Handle && g_NvxFlipSurf[i].Age < g_NvxFlipSurf[victim].Age))
+            victim = i;
+    }
+    if (slot == NVX_WDDM_FLIP_SURFACES) {
+        struct NvKmsRegisterSurfaceParams reg;
+        if (victim == NVX_WDDM_FLIP_SURFACES) {
+            nvx_nvkms_lock_leave();
+            nvx_nvkms_free(flip);
+            return FALSE;
+        }
+        if (g_NvxFlipSurf[victim].Handle) {
+            struct NvKmsUnregisterSurfaceParams unreg;
+            RtlZeroMemory(&unreg, sizeof(unreg));
+            unreg.request.deviceHandle = owner->NvkmsDeviceHandle;
+            unreg.request.surfaceHandle = g_NvxFlipSurf[victim].Handle;
+            (void)nvKmsIoctl(open, NVKMS_IOCTL_UNREGISTER_SURFACE, (NvU64)(ULONG_PTR)&unreg, sizeof(unreg));
+            g_NvxFlipSurf[victim].Handle = 0;
+        }
+        RtlZeroMemory(&reg, sizeof(reg));
+        reg.request.deviceHandle = owner->NvkmsDeviceHandle;
+        reg.request.useFd = NV_FALSE;
+        reg.request.rmClient = f->RmClient;
+        reg.request.planes[0].u.rmObject = f->RmMemory;
+        reg.request.planes[0].offset = f->Offset;
+        reg.request.planes[0].pitch = f->Pitch;
+        reg.request.planes[0].rmObjectSizeInBytes = f->MemoryBytes;
+        reg.request.widthInPixels = f->Width;
+        reg.request.heightInPixels = f->Height;
+        reg.request.layout = NvKmsSurfaceMemoryLayoutPitch;
+        reg.request.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
+        reg.request.noDisplayCaching = NV_TRUE;
+        reg.request.isoType = NVKMS_MEMORY_ISO;
+        InterlockedExchange(&g_NvxNvkmsSurfaceRegistration, 1);
+        ok = nvKmsIoctl(open, NVKMS_IOCTL_REGISTER_SURFACE, (NvU64)(ULONG_PTR)&reg, sizeof(reg));
+        InterlockedExchange(&g_NvxNvkmsSurfaceRegistration, 0);
+        if (!ok || !reg.reply.surfaceHandle) {
+            nvx_nvkms_lock_leave();
+            nvx_nvkms_free(flip);
+            LogStr("NVX [NVKMS]: WDDM flip surface registration failed offset=");
+            LogHex(f->Offset);LogStr(" pitch=");LogHex(f->Pitch);LogStr("\n");
+            return FALSE;
+        }
+        slot = victim;
+        g_NvxFlipSurf[slot].Handle = reg.reply.surfaceHandle;
+        g_NvxFlipSurf[slot].RmClient = f->RmClient;
+        g_NvxFlipSurf[slot].RmMemory = f->RmMemory;
+        g_NvxFlipSurf[slot].Offset = f->Offset;
+        g_NvxFlipSurf[slot].Pitch = f->Pitch;
+        g_NvxFlipSurf[slot].Width = f->Width;
+        g_NvxFlipSurf[slot].Height = f->Height;
+    }
+    g_NvxFlipSurf[slot].Age = ++g_NvxFlipAge;
+
+    flip->request.deviceHandle = owner->NvkmsDeviceHandle;
+    flip->request.pFlipHead = (NvU64)(ULONG_PTR)one;
+    flip->request.numFlipHeads = 1;
+    flip->request.commit = NV_TRUE;
+    flip->request.allowVrr = NV_FALSE;
+    one->sd = 0;
+    one->head = head;
+    one->flip.layer[0].surface.handle[0] = g_NvxFlipSurf[slot].Handle;
+    one->flip.layer[0].surface.specified = NV_TRUE;
+    one->flip.layer[0].sizeIn.val.width = f->Width;
+    one->flip.layer[0].sizeIn.val.height = f->Height;
+    one->flip.layer[0].sizeIn.specified = NV_TRUE;
+    one->flip.layer[0].sizeOut.val.width = f->Width;
+    one->flip.layer[0].sizeOut.val.height = f->Height;
+    one->flip.layer[0].sizeOut.specified = NV_TRUE;
+    one->flip.layer[0].completionNotifier.specified = NV_TRUE;
+    one->flip.layer[0].syncObjects.specified = NV_TRUE;
+    ok = nvKmsIoctl(open, NVKMS_IOCTL_FLIP, (NvU64)(ULONG_PTR)flip, sizeof(*flip));
+    if (ok)
+        g_NvxFlipShown[head] = slot;
+    nvx_nvkms_lock_leave();
+    {
+        static volatile LONG flipLog;
+        if (!ok || __sync_fetch_and_add(&flipLog, 1) < 8) {
+            LogStr("NVX [NVKMS]: WDDM flip ok=");LogHex(ok);LogStr(" head=");LogHex(head);
+            LogStr(" offset=");LogHex(f->Offset);LogStr(" surf=");LogHex(g_NvxFlipSurf[slot].Handle);LogStr("\n");
+        }
+    }
+    nvx_nvkms_free(flip);
+    return ok ? TRUE : FALSE;
 }
 
 static NvKmsSurfaceHandle g_NvxCursorSurfaceHandle;

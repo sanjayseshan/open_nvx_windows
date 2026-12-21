@@ -55,9 +55,11 @@ $(OUT_DIR)/nvx_wddm32.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/w
 	$(CC32) $(CFLAGS_KMD) -m32 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,_DriverEntry@8 -Ikmd -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o -lntoskrnl -lhal
 
 # x64 UMD is built against the real WDK d3dumddi.h (the 32-bit one is still the old placeholder).
-# Its rendering back end is Gallium Nine + softpipe from an x64 Mesa build (static libraries):
-#   NINE64_SRC   = Mesa 25.1.6 source tree (exported copy of submodules/x64/mesa, Windows build fixes applied)
-#   NINE64_BUILD = its meson build dir (-Dgallium-nine=true -Dgallium-drivers=softpipe -Ddefault_library=static)
+# Its rendering back end is Gallium Nine + nouveau (nvc0, GPU) from an x64 Mesa build (static libraries):
+#   NINE64_SRC   = Mesa 25.1.6 source tree (exported copy of submodules/x64/mesa, XP x64 patch series applied)
+#   NINE64_BUILD = its meson build dir (-Dgallium-nine=true -Dgallium-drivers=nouveau,softpipe -Ddefault_library=static;
+#                  softpipe is built only to satisfy Nine's configure check and is not linked)
+# nouveau talks to the KMD through the XP nvx winsys (MESA_PROJ below) over D3DKMTEscape.
 # Both live in the gitignored ../build/cache (not /tmp, which does not survive a
 # reboot) and are created by ../build/build_wddm_nine64.sh on first use.
 NINE64_SRC ?= $(abspath ../build/cache/mesa64-nine-src)
@@ -68,10 +70,14 @@ NINE64_INC = -I$(NINE64_BUILD)/src/gallium/frontends/nine -I$(NINE64_SRC)/src/ga
 	-I$(NINE64_BUILD)/src -I$(NINE64_SRC)/src -I$(NINE64_BUILD)/src/gallium/auxiliary -I$(NINE64_SRC)/src/gallium/auxiliary \
 	-I$(NINE64_SRC)/src/gallium/drivers -I$(NINE64_BUILD)/src/compiler/nir -I$(NINE64_SRC)/src/compiler/nir \
 	-I$(NINE64_BUILD)/src/compiler -I$(NINE64_SRC)/src/compiler -I$(NINE64_BUILD)/src/util/format
-NINE64_DEFS = -DNDEBUG -std=c11 -DHAVE_SOFTPIPE -DHAVE_SWRAST -DHAVE_WINDOWS_PLATFORM -D_WINDOWS -D_WIN32_WINNT=0x0601 \
-	-DWINVER=0x0601 -DPIPE_SUBSYSTEM_WINDOWS_USER -D_USE_MATH_DEFINES -D__MSVCRT_VERSION__=0x0700 -DUSE_GCC_ATOMIC_BUILTINS \
+MESA_PROJ = $(abspath ../patches/mesa9x/project)
+NINE64_INC += -I$(MESA_PROJ) -I$(MESA_PROJ)/xp_include -I$(NINE64_SRC)/src/nouveau/winsys -I$(NINE64_SRC)/src/gallium/winsys/nouveau/drm
+NINE64_DEFS = -DNDEBUG -std=c11 -DHAVE_NOUVEAU -DHAVE_WINDOWS_PLATFORM -D_WINDOWS -D_WIN32_WINNT=0x0502 \
+	-DWINVER=0x0502 -DNVX_XP_FUTEX=1 -DNVX_XP_WIN32_SHIMS=1 -DPIPE_SUBSYSTEM_WINDOWS_USER -D_USE_MATH_DEFINES -D__MSVCRT_VERSION__=0x0700 -DUSE_GCC_ATOMIC_BUILTINS \
 	-DHAVE_STRUCT_TIMESPEC -DWIN32_LEAN_AND_MEAN -DWINDOWS_NO_FUTEX -DHAVE___BUILTIN_EXPECT -DHAVE_FUNC_ATTRIBUTE_WEAK
-NINE64_LIBS = $(NINE64_BUILD)/src/gallium/frontends/nine/libnine_st.a $(NINE64_BUILD)/src/gallium/drivers/softpipe/libsoftpipe.a \
+NINE64_LIBS = $(NINE64_BUILD)/src/gallium/frontends/nine/libnine_st.a $(NINE64_BUILD)/src/gallium/winsys/nouveau/drm/libnouveauwinsys.a \
+	$(NINE64_BUILD)/src/gallium/drivers/nouveau/libnouveau.a $(NINE64_BUILD)/src/nouveau/codegen/libnouveau_codegen.a \
+	$(NINE64_BUILD)/src/nouveau/headers/libnvidia_headers_c.a \
 	$(NINE64_BUILD)/src/gallium/auxiliary/libgallium.a $(NINE64_BUILD)/src/gallium/auxiliary/libgalliumvl_stub.a \
 	$(NINE64_BUILD)/src/compiler/nir/libnir.a $(NINE64_BUILD)/src/compiler/libcompiler.a $(NINE64_BUILD)/src/util/libmesa_util.a \
 	$(NINE64_BUILD)/src/util/libmesa_util_sse41.a $(NINE64_BUILD)/src/util/libxmlconfig.a $(NINE64_BUILD)/src/util/blake3/libblake3.a \
@@ -87,8 +93,18 @@ $(NINE64_STAMP): nine64-libs
 $(OUT_DIR)/nine_bridge64.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(NINE64_STAMP) | $(OUT_DIR)
 	$(CC64) -c -O2 -Wall $(NINE64_INC) $(NINE64_DEFS) -Iumd -o $@ umd/nvx_nine_bridge.c
 
-$(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NINE64_STAMP) | $(OUT_DIR)
-	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o \
+# The XP nvx winsys (escape client, BO pool) shared with the XP ICD, and no-op
+# stand-ins for the XP WGL bridge's trace hooks that the patched nouveau calls.
+NVXWS64_OBJS = $(OUT_DIR)/nvx_winsys64.o $(OUT_DIR)/nvx_nouveau_bo64.o $(OUT_DIR)/nvx_umd_trace64.o
+$(OUT_DIR)/nvx_winsys64.o: $(MESA_PROJ)/nvx_winsys.c $(MESA_PROJ)/nvx_winsys.h $(NINE64_STAMP) | $(OUT_DIR)
+	$(CC64) -c -O2 -Wall $(NINE64_INC) $(NINE64_DEFS) -o $@ $<
+$(OUT_DIR)/nvx_nouveau_bo64.o: $(MESA_PROJ)/nvx_nouveau_bo.c $(MESA_PROJ)/nvx_nouveau_bo.h $(NINE64_STAMP) | $(OUT_DIR)
+	$(CC64) -c -O2 -Wall $(NINE64_INC) $(NINE64_DEFS) -o $@ $<
+$(OUT_DIR)/nvx_umd_trace64.o: umd/nvx_umd_trace.c | $(OUT_DIR)
+	$(CC64) -c -O2 -Wall -o $@ $<
+
+$(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) $(NINE64_STAMP) | $(OUT_DIR)
+	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) \
 		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
 
 $(OUT_DIR)/nvx_umd32.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm_shim_abi.h | $(OUT_DIR)
@@ -105,12 +121,14 @@ $(OUT_DIR)/kmd64.o: kmd/nvx_wddm_kmd.c include/wddm_shim_abi.h | $(OUT_DIR)
 	$(CC64) -c $(CFLAGS_KMD) -m64 -Ikmd -o $@ kmd/nvx_wddm_kmd.c
 $(OUT_DIR)/vpshim64.o: kmd/dxgk_videoprt_shim.c | $(OUT_DIR)
 	$(CC64) -c $(CFLAGS_KMD) -m64 -Ikmd -o $@ kmd/dxgk_videoprt_shim.c
+$(OUT_DIR)/xddm3d64.o: kmd/nvx_wddm_3d.c include/nvx_escape.h ../src_driver/nvx_3d_abi.h | $(OUT_DIR)
+	$(CC64) -c $(CFLAGS_KMD) -m64 -Ikmd -o $@ kmd/nvx_wddm_3d.c
 
 .PHONY: hosted64
-hosted64: $(OUT_DIR)/kmd64.o $(OUT_DIR)/vpshim64.o $(OUT_DIR)/vidpn64.o $(OUT_DIR)/caps64.o
+hosted64: $(OUT_DIR)/kmd64.o $(OUT_DIR)/vpshim64.o $(OUT_DIR)/vidpn64.o $(OUT_DIR)/caps64.o $(OUT_DIR)/xddm3d64.o
 	$(MAKE) -C ../src_driver libvideoprt.a
 	cd ../src_driver && NVX_WDDM_HOST=1 NVX_OPENRM_ARCHES=x64 \
-	NVX_EXTRA_LINK_OBJECTS="$(abspath $(OUT_DIR)/kmd64.o) $(abspath $(OUT_DIR)/vpshim64.o) $(abspath $(OUT_DIR)/vidpn64.o) $(abspath $(OUT_DIR)/caps64.o)" \
+	NVX_EXTRA_LINK_OBJECTS="$(abspath $(OUT_DIR)/kmd64.o) $(abspath $(OUT_DIR)/vpshim64.o) $(abspath $(OUT_DIR)/vidpn64.o) $(abspath $(OUT_DIR)/caps64.o) $(abspath $(OUT_DIR)/xddm3d64.o)" \
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INIT_SUPPORT=1 \
 	NVX_OPENRM_BUILD_FULL_DRIVER=1 NVX_OPENRM_RELINK=0 NVX_OPENRM_KEEP_OUTPUT=1 \
 	NVX_OPENRM_OUTPUT_DIR=$(HOST_OUT) ./tools/compile_openrm_manifest.sh

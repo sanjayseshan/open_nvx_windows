@@ -161,7 +161,7 @@ compile_arch() {
         cxx_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
     fi
 
-    local n=0 total=$((${#C_SOURCES[@]} + ${#CXX_SOURCES[@]}))
+    local n=0 total=$((${#C_SOURCES[@]} + 1 + ${#CXX_SOURCES[@]}))
     for src in "${C_SOURCES[@]}"; do
         obj="$arch_out/$n.o"
         local source="$MODESET_DIR/$src"
@@ -180,6 +180,13 @@ compile_arch() {
         fi
         n=$((n + 1))
     done
+    # WDDM: forwards NVKMS' vblank callback to the display miniport (unreferenced, so dropped by --gc-sections elsewhere).
+    obj="$arch_out/$n.o"
+    if ! "$cc" "${c_flags[@]}" -c "$DRIVER_DIR/nvx_nvkms_vblank.c" -o "$obj" >"$obj.log" 2>&1; then
+        cat "$obj.log" >&2
+        failed=1
+    fi
+    n=$((n + 1))
     for src in "${CXX_SOURCES[@]}"; do
         obj="$arch_out/$n.o"
         if ! "$cxx" "${cxx_flags[@]}" -c "$MODESET_DIR/$src" -o "$obj" \

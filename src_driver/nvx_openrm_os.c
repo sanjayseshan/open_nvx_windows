@@ -3295,7 +3295,7 @@ extern BOOLEAN NTAPI PsGetVersion(PULONG majorVersion,
                                   PVOID servicePackVersion);
 #if defined(NVX_OPENRM_OS_WIN98)
 extern PVOID MmHighestUserAddress;
-#else
+#elif !defined(NVX_NT31)
 extern PVOID __declspec(dllimport) MmHighestUserAddress;
 #endif
 NvU32 NV_API_CALL os_get_current_process(void)
@@ -3380,7 +3380,13 @@ NV_STATUS NV_API_CALL os_get_version_info(os_version_info *version)
         return NV_ERR_INVALID_ARGUMENT;
 
     portMemSet(version, 0, sizeof(*version));
+#if defined(NVX_NT31)
+    majorVersion = 3;
+    minorVersion = 1;
+    buildNumber = 0;
+#else
     (void)PsGetVersion(&majorVersion, &minorVersion, &buildNumber, NULL);
+#endif
     version->os_major_version = majorVersion;
     version->os_minor_version = minorVersion;
     version->os_build_number = buildNumber;
@@ -3389,7 +3395,11 @@ NV_STATUS NV_API_CALL os_get_version_info(os_version_info *version)
 
 NvU64 NV_API_CALL os_get_max_user_va(void)
 {
+#if defined(NVX_NT31)
+    return 0x7FFEFFFFULL;
+#else
     return (NvU64)(ULONG_PTR)MmHighestUserAddress;
+#endif
 }
 
 typedef struct NVX_OPENRM_PID_INFO {

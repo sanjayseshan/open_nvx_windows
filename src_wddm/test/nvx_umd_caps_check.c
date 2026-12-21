@@ -67,6 +67,26 @@ int main(int argc, char **argv)
     ZeroMemory(&gc, sizeof(gc));
     gc.Type = D3DDDICAPS_GETD3D9CAPS; gc.pData = &caps; gc.DataSize = sizeof(caps);
     check(funcs.pfnGetCaps(oa.hAdapter, &gc) == S_OK, "GETD3D9CAPS");
+    {
+        const DWORD *w = (const DWORD *)&caps; unsigned i;
+        printf("CAPSDUMP");
+        for (i = 0; i < sizeof(caps) / 4; i++) printf(" %08lx", w[i]);
+        printf("\n");
+    }
+    {
+        typedef int (*PFN_NINECAPS)(void *);
+        PFN_NINECAPS nc = (PFN_NINECAPS)GetProcAddress(m, "NvxDebugNineCaps");
+        static D3DCAPS9 nine;
+        if (nc && nc(&nine)) {
+            const DWORD *a = (const DWORD *)&caps, *b = (const DWORD *)&nine;
+            unsigned i;
+            printf("---- D3DCAPS9 dword diff: offset ours nine (ours&~nine | nine&~ours)\n");
+            for (i = 0; i < sizeof(caps) / 4; i++)
+                if (a[i] != b[i])
+                    printf("  +0x%03x ours=%08lx nine=%08lx  missing-in-ours=%08lx extra-in-ours=%08lx\n", i * 4, a[i], b[i], b[i] & ~a[i], a[i] & ~b[i]);
+            printf("---- end diff\n");
+        } else printf("NOTE  Nine caps not available\n");
+    }
     gc.Type = D3DDDICAPS_GETFORMATCOUNT; gc.pData = &count; gc.DataSize = sizeof(count);
     check(funcs.pfnGetCaps(oa.hAdapter, &gc) == S_OK && count > 0, "GETFORMATCOUNT > 0");
     fmts = (FORMATOP *)calloc(count ? count : 1, sizeof(*fmts));

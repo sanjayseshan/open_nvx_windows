@@ -1,24 +1,63 @@
 # Architecture
 
-The diagrams and tables below describe the **OpenRM 535 + NVKMS** architecture across all driver targets:
+The diagrams and tables below describe the architecture across all driver targets, including the legacy framebuffer-only NT 3.1 path:
 
 - **XDDM** (`Windows XP x64` with WoW64, and native `Windows XP x86`)
 - **Windows 98 SE** (`9x`, experimental single-monitor OpenRM VxD)
+- **Windows NT 3.1** (`nt31`, ages2001 WINVBE framebuffer driver, with a separate experimental NVX miniport using NT4/NT31 shims)
 - **Windows NT 4.0** (`nt4`, early-stage XDDM compatibility shim)
 - **WDDM 1.0** (`Windows Vista / 7 x64` with WoW64, and native `x86`, early-stage)
 
-All targets share the OpenRM 535.113.01 core and GSP firmware (`gsp_ga10x.bin`, `gsp_tu10x.bin`), targeting Turing, Ampere, and Ada Lovelace GPUs. Family-aware source paths do not establish runtime support: RTX 3070 XP x64/WoW64 WGL and 3DMark05 have passed; GTX 1660 `.509` reaches GDI/RM readback and NVC0 screen/channel init but fails fence completion; NT4 and WDDM remain early-stage.
+OpenRM-backed targets share the OpenRM 535.113.01 core and GSP firmware (`gsp_ga10x.bin`, `gsp_tu10x.bin`), targeting Turing, Ampere, and Ada Lovelace GPUs. NT 3.1 is the exception: its native and experimental NVX paths use VBE framebuffer scanout without OpenRM. Family-aware source paths do not establish runtime support: RTX 3070 XP x64/WoW64 WGL and 3DMark05 have passed; GTX 1660 `.509` reaches GDI/RM readback and NVC0 screen/channel init but fails fence completion; NT 3.1, NT4, and WDDM runtime remain unverified or early-stage.
 
-## Target Summary (OpenRM Paths)
+## Target Summary
 
 | Target | Driver Model | Kernel Binary | Display / UMD Binary | 3D User-Mode Stack | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **XP x64** (+ WoW64) | XDDM | `nvxmp.sys` (64-bit) | `nvxdisp.dll` (64-bit), `nvxdisp32.dll` (32-bit WoW64) | `nvxogl64.dll` / `nvxogl32.dll` (Mesa), `mesa99.dll` (x86 Nine), WineD3D (x64 & x86 fallback) | Primary; RTX 3070 WGL/3DMark05 passed, GTX 1660 `.509` 3D under diagnosis |
 | **XP x86** (native) | XDDM | `nvxmp.sys` (`nvxmp32.sys`) | `nvxdisp.dll` (`nvxdisp32.dll`) | `nvxogl32.dll` (Mesa), `mesa99.dll` (Nine), Wine9x D3D8/DDraw | RTX 3070 3DMark05 reported |
 | **Windows 98 SE** | 9x (VxD + DIB) | `nvx.vxd` (32-bit LE, OpenRM 535) | `nvx.drv` (16-bit DIB, `DibEngine=0`) | `nvxogl32.dll` (Mesa, opt-in), `mesa99.dll` (Nine, `dist_win98/nine/`) | Experimental; boots OpenRM 535 + GDI shadow, NVKMS modeset & 3D incomplete (`softpipe` / `0x51`) |
+| **Windows NT 3.1** | Legacy VideoPort miniport + CSRSS display DDI | Default: ages2001 `WINVBE.SYS`; experimental: NVX miniport staged as `dist_nt31/NVX/WINVBE.SYS`, NT4 shim + NT31 compatibility shims | ages2001 `WINVBE.DLL` (NT3X CSRSS DDI) | — (VBE framebuffer only) | Experimental NVX path; build and NT 3.1 import audit passed, runtime unverified |
 | **Windows NT 4.0** | NT4 (XDDM + shim) | `nvxmp.sys` (`nvxmp32.sys`) + `nvx_nt4_shim.o` | `nvxdisp.dll` (`nvxdisp32.dll`) | — (no packaged 3D stack) | Early-stage; `videoprt.sys` export shims compile, runtime unvalidated |
 | **WDDM 1.0 x64** (+ WoW64) | WDDM 1.0 | `nvx_wddm64.sys` (`dxgkrnl` + `videoprt` shim) | `nvx_umd64.dll` (`System32`), `nvx_umd32.dll` (`SysWOW64`) | D3D9Ex UMD -> `wddm_nine_winsys.c` -> `D3DDDI_DEVICECALLBACKS` | Early-stage; KMD/UMD compile and bridge to OpenRM lifecycle, runtime unvalidated |
 | **WDDM 1.0 x86** (native) | WDDM 1.0 | `nvx_wddm32.sys` (`dxgkrnl` + `videoprt` shim) | `nvx_umd32.dll` (`System32`) | D3D9Ex UMD -> `wddm_nine_winsys.c` -> `D3DDDI_DEVICECALLBACKS` | Early-stage; KMD/UMD compile and bridge to OpenRM lifecycle, runtime unvalidated |
+
+---
+
+### Windows NT 3.1 (legacy VBE framebuffer, experimental NVX miniport)
+
+```mermaid
+flowchart TB
+  subgraph Session[Windows NT 3.1 session]
+    GDI[GDI / NT 3.x display calls] --> DDI[WINVBE.DLL<br/>ages2001 NT3X CSRSS display DDI]
+    DDI -->|VideoPort mode, map, palette IOCTLs| MP[NVX miniport<br/>dist_nt31/NVX/WINVBE.SYS]
+  end
+  subgraph Kernel[Windows NT 3.1 kernel]
+    MP --> NT4SHIM[src_nt4/nvx_nt4_shim.c<br/>NT4 compatibility layer]
+    NT4SHIM --> NT31SHIM[src_nt31/nvx_nt31_shim.c<br/>NT 3.1 kernel and timing shims]
+    MP -->|VideoPortInt10 / VBE| BIOS[VBE 2.0+ BIOS]
+    MP -->|PCI config read-only probe| PCI[NVIDIA display BAR1 candidates]
+  end
+  BIOS -->|mode LFB address| MP
+  PCI -->|match BIOS LFB to BAR1| FB[Linear framebuffer]
+  GDI -->|software rendering| FB
+```
+
+The default `dist_nt31` package is the ages2001 WINVBE native VBE miniport and
+CSRSS display DDI. The experimental `dist_nt31/NVX` package keeps the WINVBE
+NT3X DDI and substitutes an NVX miniport built from the shared XDDM/OpenRM
+source with `src_nt4/nvx_nt4_shim.c` and `src_nt31/nvx_nt31_shim.c`. It follows
+the NT 3.1 `VideoPortInitialize`/`HwStartIO` interface, discovers supported
+VBE linear modes when CSRSS queries them, and maps the BIOS framebuffer. The
+miniport scans NVIDIA display functions and matches the VBE-reported LFB
+against read-only BAR1 values; it does not resize or rewrite PCI BARs. OpenRM,
+NVKMS, and GPU acceleration are not started on this target. The image is built
+with NT 3.1 imports audited and PE OS version 1.0 / native subsystem version
+3.10; runtime boot and scanout have not been verified.
+
+Build the native package with `make -C src_nt31 clean all dist`; add the
+experimental shim target with `make -C src_nt31 dist-nvx`. The release ZIP is
+created by `./package.sh nt31 --skip-build` after staging.
 
 ---
 

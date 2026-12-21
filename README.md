@@ -277,7 +277,7 @@ To prune which targets are built, pass target names (or `--targets=...`):
 ```sh
 ./package.sh xp              # XP x64 + x86
 ./package.sh nt4             # Windows NT 4.0 (miniport + DDI + OpenGL/Nine 3D)
-./package.sh nt31           # Windows NT 3.1 (VBE/framebuffer driver pair)
+./package.sh nt31           # Windows NT 3.1 (WINVBE plus experimental NVX shim package)
 ./package.sh 9x              # Windows 98 SE (OpenRM + Mesa ICD + Nine/DDraw)
 ./package.sh vista           # Windows Vista+ WDDM x64 + x86
 ./package.sh --with-installer xp-x64   # Also build universal .exe installer

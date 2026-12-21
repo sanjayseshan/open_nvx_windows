@@ -88,6 +88,14 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
                                         const void **firmware,
                                         NvU32 *firmware_size)
 {
+#if defined(NVX_NT31)
+    (void)nv;
+    (void)type;
+    (void)family;
+    if (firmware) *firmware = NULL;
+    if (firmware_size) *firmware_size = 0;
+    return NULL;
+#else
     const unsigned char *start = NULL;
     const unsigned char *end = NULL;
 
@@ -151,6 +159,7 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
     *firmware_size = (NvU32)(end - start);
     /* The stable embedded image address is its own release handle. */
     return start;
+#endif
 }
 
 void NV_API_CALL nv_put_firmware(const void *firmware_handle)
@@ -207,6 +216,11 @@ typedef struct _NVX_OPENRM_LIFECYCLE_STATE {
     NvU32 EvoWindowCount;
     NvU32 EvoHeadMask;
     NVX_OPENRM_SCANOUT Scanout[NVX_OPENRM_SCANOUT_SLOTS];
+    /* WDDM video-memory segment: one contiguous PRIMARY vidmem allocation under
+     * the OpenRM client, mapped into the GSP graphics VA space so the copy
+     * engine can present into it, and shared to NVKMS for flips. */
+    NVX_OPENRM_SCANOUT Segment;
+    NvU64 SegmentGpuVa;
     volatile LONG EvoSubmitLock[NVX_OPENRM_MAX_EVO_CHANNELS];
     volatile LONG DeferredTopHalfPending;
     volatile LONG DeferredBottomHalfPending;
@@ -1556,6 +1570,9 @@ NV_STATUS nvx_openrm_share_scanout_object_to_client(
             state->Scanout[slot].Size)
             break;
     }
+    if (slot == NVX_OPENRM_SCANOUT_SLOTS && state->Segment.Memory == sourceMemory &&
+        state->Segment.Size)
+        slot = 0;
     if (slot == NVX_OPENRM_SCANOUT_SLOTS) {
         LogStr("NVX [OPENRM]: NVKMS source object is not scanout; source=");
         LogHex(sourceMemory);LogStr(" slot0=");
@@ -1618,6 +1635,119 @@ BOOLEAN nvx_openrm_share_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
     *sourceMemory = scanout->Memory;
     *bytes = scanout->Size;
     return TRUE;
+}
+
+/* Allocate (once) the WDDM video-memory segment. Same RM contract as
+ * nvx_openrm_alloc_scanout (NVKMS PRIMARY pitch surface, contiguous, GPU
+ * cache off) but independent of the XP per-mode scanout slots. */
+BOOLEAN nvx_openrm_alloc_segment(PNVX_DEVICE_EXTENSION owner, NvU64 bytes,
+                                 NvU32 *client, NvU32 *memoryHandle,
+                                 NvU64 *gpuVa, NvU64 *barOffset, PVOID *cpu)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    NV_MEMORY_ALLOCATION_PARAMS mp;
+    NvHandle memory;
+    NV_STATUS st;
+    int pass = 0;
+
+    if (!owner || !owner->OpenRmLifecycleState || !bytes || !client ||
+        !memoryHandle || !gpuVa || !barOffset || !cpu || !owner->Bar1Length) {
+        static volatile LONG segArgLog;
+        if (owner && __sync_fetch_and_add(&segArgLog, 1) < 6) {
+            LogStr("NVX [OPENRM]: WDDM segment args state=");LogHex(owner->OpenRmLifecycleState != NULL);
+            LogStr(" bar1Len=");LogHex(owner->Bar1Length);LogStr(" bytes=");LogHex(bytes);LogStr("\n");
+        }
+        return FALSE;
+    }
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (state->Segment.Memory) {
+        if (state->Segment.Size < bytes) return FALSE;
+        goto report;
+    }
+    if (!state->RmApi || !state->RmApi->AllocWithHandle || !state->RmApi->Free ||
+        !owner->GspVaSpaceHandle || !state->RmApi->Map || bytes > owner->Bar1Length) {
+        static volatile LONG segGuardLog;
+        if (__sync_fetch_and_add(&segGuardLog, 1) < 6) {
+            LogStr("NVX [OPENRM]: WDDM segment guard api=");LogHex(state->RmApi != NULL);
+            LogStr(" vaSpace=");LogHex(owner->GspVaSpaceHandle);
+            LogStr(" bar1Len=");LogHex(owner->Bar1Length);LogStr(" bytes=");LogHex(bytes);LogStr("\n");
+        }
+        return FALSE;
+    }
+retry_alloc:
+    memory = nvx_openrm_next_display_handle(state);
+    if (!memory) return FALSE;
+    VideoPortZeroMemory(&mp, sizeof(mp));
+    mp.owner = 0xDCBAU; /* NVKMS_RM_HEAP_ID */
+    mp.type = NVOS32_TYPE_PRIMARY;
+    mp.size = bytes;
+    mp.attr = DRF_DEF(OS32, _ATTR, _FORMAT, _PITCH) |
+              DRF_DEF(OS32, _ATTR, _LOCATION, _VIDMEM) |
+              DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS);
+    mp.attr2 = DRF_DEF(OS32, _ATTR2, _GPU_CACHEABLE, _NO);
+    mp.alignment = 0x1000U;
+    mp.flags = NVOS32_ALLOC_FLAGS_ALIGNMENT_FORCE |
+               (pass ? NVOS32_ALLOC_FLAGS_FORCE_MEM_GROWS_DOWN : NVOS32_ALLOC_FLAGS_FORCE_MEM_GROWS_UP);
+    st = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient, state->RmDevice,
+                                       memory, NV01_MEMORY_LOCAL_USER, &mp, sizeof(mp));
+    if (st != NV_OK) {
+        LogStr("NVX [OPENRM]: WDDM segment alloc status=");LogHex(st);
+        LogStr(" bytes=");LogHex(bytes);LogStr("\n");
+        return FALSE;
+    }
+    /* mp.offset is a framebuffer offset (the FB is GBs, BAR1 only 256 MB): RM maps the range into BAR1 on demand, so only the size is checked here */
+    if (mp.size < bytes) {
+        LogStr("NVX [OPENRM]: WDDM segment outside BAR1 offset=");LogHex(mp.offset);
+        LogStr(" size=");LogHex(mp.size);LogStr(" bytes=");LogHex(bytes);
+        LogStr(" bar1Len=");LogHex(owner->Bar1Length);LogStr("\n");
+        (void)state->RmApi->Free(state->RmApi, state->RmClient, memory);
+        if (pass++ == 0) goto retry_alloc;   /* grows-up landed past BAR1: try the other end of the heap */
+        return FALSE;
+    }
+    {
+        NvHandle vaMem = nvx_openrm_next_display_handle(state);
+        NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS vp = {0};
+        NvU64 va = 0;
+        vp.hVASpace = owner->GspVaSpaceHandle;
+        if (!vaMem ||
+            state->RmApi->AllocWithHandle(state->RmApi, state->RmClient, state->RmDevice,
+                vaMem, NV01_MEMORY_VIRTUAL, &vp, sizeof(vp)) != NV_OK ||
+            state->RmApi->Map(state->RmApi, state->RmClient, state->RmDevice, vaMem,
+                memory, 0, bytes, 0, &va) != NV_OK || !va) {
+            LogStr("NVX [OPENRM]: WDDM segment GPU VA map failed\n");
+            (void)state->RmApi->Free(state->RmApi, state->RmClient, memory);
+            return FALSE;
+        }
+        state->SegmentGpuVa = va;
+    }
+    state->Segment.Memory = memory;
+    state->Segment.Offset = mp.offset;
+    state->Segment.Size = bytes;
+    if (!nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, memory, 0, bytes,
+                                &state->Segment.CpuMapped))
+        state->Segment.CpuMapped = NULL;
+    LogStr("NVX [OPENRM]: WDDM segment memory=");LogHex(memory);
+    LogStr(" bytes=");LogHex(bytes);LogStr(" BAR1 offset=");LogHex(mp.offset);
+    LogStr(" gpuVa=");LogHex(state->SegmentGpuVa);LogStr("\n");
+report:
+    if (!state->Segment.CpuMapped) return FALSE;
+    *client = state->RmClient;
+    *memoryHandle = state->Segment.Memory;
+    *gpuVa = state->SegmentGpuVa;
+    *barOffset = state->Segment.Offset;
+    *cpu = state->Segment.CpuMapped;
+    return TRUE;
+}
+
+NvU64 nvx_openrm_segment_gpu_va(PNVX_DEVICE_EXTENSION owner, NvU64 *size)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    if (size) *size = 0;
+    if (!owner || !owner->OpenRmLifecycleState) return 0;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (!state->Segment.Memory) return 0;
+    if (size) *size = state->Segment.Size;
+    return state->SegmentGpuVa;
 }
 
 static NvBool nvx_openrm_alloc_evo_buffer(

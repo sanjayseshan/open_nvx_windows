@@ -273,13 +273,44 @@ static int NvxVpEnsureMode(uint32_t head, uint32_t w, uint32_t h);
 extern void NvxRefreshAll(void);
 int NvxVpQueueJob(void (*fn)(void *), void *ctx);
 /* Modesets are slow (verbose NVKMS tracing); do them up front on the worker so the first Present does not outlive dxgkrnl's TDR timeout. */
+extern int nvx_nvkms_vblank_register(unsigned head);
+extern int nvx_nvkms_query_fb(unsigned long long out[4]);
+extern void NvxVsyncRealRegistered(unsigned head);
+/* Set once RM init, the modeset and the real NVKMS vblank hook are done. D3D contexts wait for it so that DWM never starts
+ * before a real vblank source exists (a wait with no vblank times out and DWM gets disabled by the system after repeated exits). */
+static uint64_t g_NvxReadyEvt[4];
+static volatile int g_NvxReadyInit;
+void NvxVpWaitReady(void)
+{
+    int64_t to = -2000000000LL; /* 200 s relative */
+    NTSTATUS_T st;
+    if (!g_NvxReadyInit || KeGetCurrentIrql() != 0) return;
+    st = KeWaitForSingleObject(g_NvxReadyEvt, 0, 0, 0, &to);
+    if (st != 0) nvx_wddm_serial_puts("NVX-WDDM: ready wait timed out\n");
+}
+static void NvxVpSignalReady(void) { if (g_NvxReadyInit) KeSetEvent(g_NvxReadyEvt, 0, 0); }
 static void NvxVpModeJob(void *ctx)
 {
     (void)ctx;
     NvxVpEnsureMode(0, 2560, 1440);
     if (g_NvxSecReady)
         NvxVpEnsureMode(1, 2560, 1440);
-    NvxRefreshAll(); /* presents that arrived before the modeset were dropped: push the whole desktop now */
+    {   /* hook NVKMS' real vblank callback to DXGK CRTC_VSYNC */
+        unsigned h;
+        for (h = 0; h < (g_NvxSecReady ? 2u : 1u); h++)
+            if (nvx_nvkms_vblank_register(h)) NvxVsyncRealRegistered(h);
+    }
+    {   /* real framebuffer size from RM (not yet reported as a DXGK segment: nothing backs it) */
+        unsigned long long fb[4];
+        if (nvx_nvkms_query_fb(fb)) {
+            nvx_wddm_serial_puts("NVX-WDDM: RM FB ram_KiB="); nvx_wddm_serial_hex(fb[0]);
+            nvx_wddm_serial_puts(" total_KiB="); nvx_wddm_serial_hex(fb[1]);
+            nvx_wddm_serial_puts(" usable_KiB="); nvx_wddm_serial_hex(fb[2]);
+            nvx_wddm_serial_puts(" bar1="); nvx_wddm_serial_hex(fb[3]); nvx_wddm_serial_puts("\n");
+        } else nvx_wddm_serial_puts("NVX-WDDM: RM FB query failed\n");
+    }
+    NvxRefreshAll(); /* show the current primaries: flip to them in the VRAM segment (or upload them in the host-RAM fallback) */
+    NvxVpSignalReady();
 }
 
 static void NvxVpBringUpSecondary(void)
@@ -321,9 +352,10 @@ static void __stdcall NvxVpInitThread(void *Ctx)
     nvx_wddm_serial_puts("NVX-WDDM: HwInitialize ok=");
     nvx_wddm_serial_hex(ok);
     nvx_wddm_serial_puts("\n");
-    if (!ok)
+    if (!ok) {
         g_Vp.Initialized = 0;
-    else {
+        NvxVpSignalReady();
+    } else {
         NvxVpBringUpSecondary();
         NvxVpQueueJob(NvxVpModeJob, 0);
     }
@@ -336,6 +368,8 @@ uint32_t NvxVpStartAdapter(void)
     uint8_t again = 0;
     uint32_t i;
 
+    KeInitializeEvent(g_NvxReadyEvt, 0 /* NotificationEvent */, 0);
+    g_NvxReadyInit = 1;
     if (!g_Hw || !g_Hw->HwFindAdapter) {
         nvx_wddm_serial_puts("NVX-WDDM: miniport did not register (VideoPortInitialize not called)\n");
         return (uint32_t)0xC0000001u;
@@ -410,16 +444,62 @@ static int g_WorkerStarted;
 uint32_t NvxVpStartIoHead(uint32_t head, void *Vrp);
 static volatile uint32_t g_IoHead, g_IoActive, g_IoSeq;
 static volatile uint32_t g_NvxVpPollOn = 1;
+/* XP VideoPort serializes miniport StartIo calls; WDDM escapes from user threads
+ * (the nouveau winsys) now race the worker thread, so do the same here with a
+ * synchronization event used as a lock (PASSIVE_LEVEL callers only). */
+static uint64_t g_IoLockEvt[4];
+static volatile long g_IoLockInit;
+static void NvxVpIoLock(int *held)
+{
+    *held = 0;
+    if (KeGetCurrentIrql() != 0) return;
+    if (__sync_val_compare_and_swap(&g_IoLockInit, 0, 1) == 0) {
+        KeInitializeEvent(g_IoLockEvt, 1 /* SynchronizationEvent */, 1);
+        __sync_synchronize();
+        g_IoLockInit = 2;
+    }
+    while (g_IoLockInit != 2) ;
+    KeWaitForSingleObject(g_IoLockEvt, 0, 0, 0, 0);
+    *held = 1;
+}
+static void NvxVpIoUnlock(int held) { if (held) KeSetEvent(g_IoLockEvt, 0, 0); }
+
 static uint32_t NvxVpIoctl(uint32_t head, uint32_t code, void *in, uint32_t inLen, void *out, uint32_t outLen, uint64_t *info)
 {
     NVX_SB sb = {0, 0};
     NVX_VRP v = { code, &sb, in, inLen, out, outLen };
     uint32_t ok;
+    int held;
+    NvxVpIoLock(&held);
     g_IoHead = head; g_IoActive = code; g_IoSeq++;
     ok = NvxVpStartIoHead(head, &v);
     g_IoActive = 0;
+    NvxVpIoUnlock(held);
     if (info) *info = sb.Information;
     return ok ? sb.Status : 0xFFFFFFFFu;
+}
+
+/* Miniport 3D / OpenRM RMAPI IOCTL for the UMD's nouveau winsys (DxgkDdiEscape).
+ * Runs in the calling process context, as XP's EngDeviceIoControl does, so
+ * MAP_BUFFER / RMAPI maps land in that process. Returns the NTSTATUS. */
+uint32_t NvxVp3dIoctl(uint32_t code, void *buf, uint32_t inLen, uint32_t outLen, uint64_t *info)
+{
+    NvxVpWaitReady();
+    return NvxVpIoctl(0, code, inLen ? buf : 0, inLen, outLen ? buf : 0, outLen, info);
+}
+
+/* WDDM VRAM segment under the OpenRM client (IOCTL_NVX_WDDM_SEGMENT = 0x2308c0). */
+typedef struct { uint64_t Bytes, CpuVa, GpuVa, BarOffset; uint32_t Client, Memory; } NVX_VP_SEGMENT;
+int NvxVpSegmentAlloc(uint64_t bytes, void **cpu, uint32_t *client, uint32_t *memory)
+{
+    NVX_VP_SEGMENT s;
+    uint64_t info = 0;
+    uint32_t st;
+    s.Bytes = bytes; s.CpuVa = s.GpuVa = s.BarOffset = 0; s.Client = s.Memory = 0;
+    st = NvxVpIoctl(0, 0x002308C0u, &s, sizeof(s), &s, sizeof(s), &info);
+    if (st || !s.CpuVa || !s.Memory) return 0;
+    *cpu = (void *)(uintptr_t)s.CpuVa; *client = s.Client; *memory = s.Memory;
+    return 1;
 }
 
 static uint32_t g_ScanWa[2], g_ScanHa[2], g_ScanStridea[2];
@@ -462,6 +542,21 @@ static int NvxVpEnsureMode(uint32_t head, uint32_t w, uint32_t h)
     if (st) return 0;
     g_ScanWa[head] = w; g_ScanHa[head] = h;
     return 1;
+}
+
+#define NVX_IOCTL_WDDM_FLIP         0x00230878u
+/* Scans head `head` out in place from `off` inside the RM video-memory object backing the memory segment (miniport IOCTL_NVX_WDDM_FLIP:
+ * NVKMS register-surface + NVKMS_IOCTL_FLIP). Returns 1 on success. Passive level (worker thread). */
+uint32_t NvxVpFlip(uint32_t head, uint32_t client, uint32_t mem, uint64_t memBytes, uint64_t off, uint32_t pitch, uint32_t w, uint32_t h)
+{
+    struct { uint32_t RmClient, RmMemory; uint64_t MemoryBytes, Offset; uint32_t Pitch, Width, Height, Display; } f;
+    uint32_t st;
+    if (head > 1 || !NvxVpEnsureMode(head, w, h)) return 0;
+    f.RmClient = client; f.RmMemory = mem; f.MemoryBytes = memBytes; f.Offset = off;
+    f.Pitch = pitch; f.Width = w; f.Height = h; f.Display = head;
+    st = NvxVpIoctl(head, NVX_IOCTL_WDDM_FLIP, &f, sizeof(f), 0, 0, 0);
+    if (st) { nvx_wddm_serial_puts("NVX-WDDM: flip failed st="); nvx_wddm_serial_hex(st); nvx_wddm_serial_puts("\n"); }
+    return st == 0;
 }
 
 /* Uploads rows [top,bottom) of a linear surface (pitch bytes/row) to the RM scanout surface. */

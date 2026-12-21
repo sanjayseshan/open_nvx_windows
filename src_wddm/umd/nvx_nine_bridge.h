@@ -13,4 +13,7 @@ int nvx_nine_get_caps(void *caps9);
 /* NineAdapter9_CheckDeviceFormat wrapper; 1 when supported. */
 int nvx_nine_check_format(unsigned adapter_fmt, unsigned usage, unsigned rtype, unsigned fmt);
 
+/* GPU copy of a Nine render-target surface (IDirect3DSurface9 *) into a locked video-memory-segment allocation. */
+int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch);
+
 #endif

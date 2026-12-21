@@ -18,7 +18,7 @@ long NvxFillDriverCaps(void *out, unsigned outSize)
     c->ApertureSegmentCommitLimit = 0;
     c->MaxPointerWidth = 64;
     c->MaxPointerHeight = 64;
-    c->PointerCaps.Value = 0; /* software cursor: the Win7 path composes it into the shadow (hardware pointer DDIs are not implemented) */
+    c->PointerCaps.Value = 7; /* Monochrome | Color | MaskedColor: hardware cursor through the NVKMS cursor IOCTLs */
     c->PresentationCaps.NoScreenToScreenBlt = 1;
     c->PresentationCaps.NoOverlapScreenBlt = 1;
     c->PresentationCaps.AlignmentShift = 2;
@@ -35,12 +35,179 @@ long NvxFillDriverCaps(void *out, unsigned outSize)
 static void *g_SegVa;
 static ULONGLONG g_SegPa;
 static SIZE_T g_SegSize;
+/* Segment 1 is real video memory when g_SegVram: an RM VIDMEM allocation with the NVKMS scanout contract, CPU-visible through BAR1
+ * (VirtualBox-style VRAM segment: primaries are scanned out in place from their segment offset, no copy to a separate scanout). */
+static int g_SegVram;
+static unsigned g_SegRmClient, g_SegRmMem;
+extern int NvxVpSegmentAlloc(unsigned long long bytes, void **cpu, unsigned *client, unsigned *memory);
+extern void nvx_wddm_serial_puts(const char *s);
+extern void nvx_wddm_serial_hex(unsigned long long v);
+
+/* BAR1 is write-combined: CPU writes are fast but plain loads are uncached (~25 MB/s measured). Reads of the VRAM segment use
+ * SSE4.1 streaming loads (MOVNTDQA), which fetch whole write-combining lines. x64 kernel code may use XMM registers directly. */
+#if defined(__x86_64__)
+#include <immintrin.h>
+static int g_HaveSse41 = -1;
+static int NvxSse41(void)
+{
+    if (g_HaveSse41 < 0) {
+        unsigned a, b, c, d;
+        __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
+        g_HaveSse41 = (c >> 19) & 1;
+    }
+    return g_HaveSse41;
+}
+__attribute__((target("sse4.1"))) static void NvxStreamCopy(void *dst, const void *src, SIZE_T n)
+{
+    UCHAR *d = (UCHAR *)dst;
+    const UCHAR *s = (const UCHAR *)src;
+    if (!g_SegVram || !NvxSse41() || (((ULONG_PTR)s ^ (ULONG_PTR)d) & 15)) {
+        RtlCopyMemory(d, s, n);
+        return;
+    }
+    while (n && ((ULONG_PTR)s & 15)) { *d++ = *s++; n--; }
+    while (n >= 64) {
+        __m128i x0 = _mm_stream_load_si128((__m128i *)(s + 0));
+        __m128i x1 = _mm_stream_load_si128((__m128i *)(s + 16));
+        __m128i x2 = _mm_stream_load_si128((__m128i *)(s + 32));
+        __m128i x3 = _mm_stream_load_si128((__m128i *)(s + 48));
+        _mm_store_si128((__m128i *)(d + 0), x0);
+        _mm_store_si128((__m128i *)(d + 16), x1);
+        _mm_store_si128((__m128i *)(d + 32), x2);
+        _mm_store_si128((__m128i *)(d + 48), x3);
+        s += 64; d += 64; n -= 64;
+    }
+    while (n >= 16) {
+        _mm_store_si128((__m128i *)d, _mm_stream_load_si128((__m128i *)s));
+        s += 16; d += 16; n -= 16;
+    }
+    while (n--) *d++ = *s++;
+}
+#else
+static void NvxStreamCopy(void *dst, const void *src, SIZE_T n) { RtlCopyMemory(dst, src, n); }
+#endif
+
+/* The UMD GPU-copied a frame into the allocation at segment offset 'off'; the next Blt present to that destination
+ * must not overwrite it with the (stale) CPU-side source. */
+static volatile LONG g_GpuPresentPending;
+static volatile LONGLONG g_GpuPresentDst = -1;
+void NvxNoteGpuPresent(unsigned long long off)
+{
+    InterlockedExchange64(&g_GpuPresentDst, (LONGLONG)off);
+    InterlockedIncrement(&g_GpuPresentPending);
+}
+
+/* Offset inside the VRAM segment of the page that user-mode VA 'va' (current process) maps, or ~0. */
+ULONGLONG NvxSegOffsetFromUserVa(void *va, ULONGLONG bytes)
+{
+    ULONGLONG pa;
+    if (!g_SegVram || !va) return ~0ULL;
+    pa = (ULONGLONG)MmGetPhysicalAddress(va).QuadPart;
+    if (pa < g_SegPa || pa >= g_SegPa + g_SegSize || bytes > g_SegSize - (pa - g_SegPa)) return ~0ULL;
+    return pa - g_SegPa;
+}
+
+static int NvxSegTryVram(void)
+{
+    static const ULONG mb[] = { 224, 192, 160, 128, 96, 64 };
+    UINT t;
+    for (t = 0; t < sizeof(mb) / sizeof(mb[0]); t++) {
+        SIZE_T sz = (SIZE_T)mb[t] << 20, off;
+        void *rmVa = NULL;
+        unsigned client = 0;
+        unsigned h = 0;
+        if (!NvxVpSegmentAlloc(sz, &rmVa, &client, &h))
+            h = 0;
+        ULONGLONG pa;
+        PHYSICAL_ADDRESS ppa;
+        if (!h || !rmVa)
+            continue;
+        /* dxgkrnl maps segment pages for Lock from CpuTranslatedAddress + offset: the BAR1 range must be physically contiguous. */
+        pa = (ULONGLONG)MmGetPhysicalAddress(rmVa).QuadPart;
+        for (off = 0; off < sz; off += 4096)
+            if ((ULONGLONG)MmGetPhysicalAddress((UCHAR *)rmVa + off).QuadPart != pa + off)
+                break;
+        nvx_wddm_serial_puts("NVX-WDDM: VRAM segment MB="); nvx_wddm_serial_hex(mb[t]);
+        nvx_wddm_serial_puts(" rmMem="); nvx_wddm_serial_hex(h);
+        nvx_wddm_serial_puts(" pa="); nvx_wddm_serial_hex(pa);
+        nvx_wddm_serial_puts(off == sz ? " contiguous\n" : " NOT contiguous\n");
+        if (off != sz)
+            return 0; /* leave it allocated; fall back to host RAM */
+        ppa.QuadPart = (LONGLONG)pa;
+        g_SegVa = MmMapIoSpace(ppa, sz, MmWriteCombined);
+        if (!g_SegVa)
+            g_SegVa = rmVa;
+        g_SegPa = pa;
+        g_SegSize = sz;
+        g_SegRmClient = client;
+        g_SegRmMem = h;
+        g_SegVram = 1;
+        return 1;
+    }
+    nvx_wddm_serial_puts("NVX-WDDM: VRAM segment allocation failed; host RAM fallback\n");
+    return 0;
+}
+
+/* Segment 2 (VRAM mode only): host-RAM memory segment for everything the CPU renders into or reads back (GDI shadow/staging, D3D
+ * textures and render targets of the CPU renderer). BAR1 reads are uncached, so only scanout surfaces live in video memory. */
+static void *g_HostVa;
+static ULONGLONG g_HostPa;
+static SIZE_T g_HostSize;
+#define NVX_HOST_BIT (1ULL << 40)   /* "virtual offset" tag: offset in segment 2 instead of segment 1 */
+
+static ULONGLONG NvxVOff(UINT seg, ULONGLONG off)
+{
+    return (seg == 2 && g_HostVa) ? (off | NVX_HOST_BIT) : off;
+}
+
+/* CPU pointer for `bytes` at a virtual offset, NULL when out of range. */
+static UCHAR *NvxVPtr(ULONGLONG voff, ULONGLONG bytes)
+{
+    if (voff & NVX_HOST_BIT) {
+        ULONGLONG off = voff & ~NVX_HOST_BIT;
+        if (!g_HostVa || off > g_HostSize || bytes > g_HostSize - off)
+            return NULL;
+        return (UCHAR *)g_HostVa + off;
+    }
+    if (!g_SegVa || voff > g_SegSize || bytes > g_SegSize - voff)
+        return NULL;
+    return (UCHAR *)g_SegVa + voff;
+}
+
+static void NvxHostSegEnsure(void)
+{
+    SIZE_T sz;
+    for (sz = 256UL << 20; sz >= (32UL << 20) && !g_HostVa; sz >>= 1) {
+        PHYSICAL_ADDRESS hi;
+        hi.QuadPart = 0xFFFFFFFFLL;
+        g_HostVa = MmAllocateContiguousMemory(sz, hi);
+        if (g_HostVa) { g_HostSize = sz; g_HostPa = (ULONGLONG)MmGetPhysicalAddress(g_HostVa).QuadPart; }
+    }
+    if (g_HostVa) {
+        zero(g_HostVa, (unsigned)g_HostSize);
+        nvx_wddm_serial_puts("NVX-WDDM: host segment MB="); nvx_wddm_serial_hex(g_HostSize >> 20); nvx_wddm_serial_puts("\n");
+    }
+}
 
 static void NvxSegEnsure(void)
 {
     SIZE_T sz;
     if (g_SegVa) return;
-    for (sz = 64UL << 20; sz >= (16UL << 20) && !g_SegVa; sz >>= 1) {
+    { extern void NvxVpWaitReady(void); NvxVpWaitReady(); } /* RM/NVKMS must be up to allocate video memory */
+    {   /* the miniport can still be finishing RM bring-up (GSP VA space): retry before falling back to host RAM */
+        int tries;
+        for (tries = 0; tries < 20 && !g_SegVa; tries++) {
+            if (NvxSegTryVram()) break;
+            if (g_SegVa) break;
+            { LARGE_INTEGER d; d.QuadPart = -5000000LL; KeDelayExecutionThread(KernelMode, FALSE, &d); }
+        }
+    }
+    if (g_SegVa && g_SegVram) {
+        zero(g_SegVa, (unsigned)g_SegSize);
+        NvxHostSegEnsure();
+        return;
+    }
+    for (sz = 256UL << 20; sz >= (16UL << 20) && !g_SegVa; sz >>= 1) {
         PHYSICAL_ADDRESS hi;
         hi.QuadPart = 0xFFFFFFFFLL;
         g_SegVa = MmAllocateContiguousMemory(sz, hi);
@@ -52,26 +219,36 @@ static void NvxSegEnsure(void)
 long NvxFillQuerySegment(void *out, unsigned outSize)
 {
     DXGK_QUERYSEGMENTOUT *s = (DXGK_QUERYSEGMENTOUT *)out;
+    UINT n, ap;
     if (outSize < sizeof(*s))
         return (long)0xC000000DL;
-    s->NbSegment = 2;
-    s->PagingBufferSegmentId = 2;
+    NvxSegEnsure();
+    n = (g_SegVram && g_HostVa) ? 3 : 2;   /* VRAM [+ host RAM] + aperture */
+    ap = n - 1;                            /* descriptor index of the aperture */
+    s->NbSegment = n;
+    s->PagingBufferSegmentId = n;
     s->PagingBufferSize = 65536;
     s->PagingBufferPrivateDataSize = 0;
     if (s->pSegmentDescriptor) {
         DXGK_SEGMENTDESCRIPTOR *d = s->pSegmentDescriptor;
-        zero(d, 2 * sizeof(*d));
-        NvxSegEnsure();
+        zero(d, n * sizeof(*d));
         d[0].BaseAddress.QuadPart = 0;
         d[0].CpuTranslatedAddress.QuadPart = (LONGLONG)g_SegPa;
         d[0].Size = g_SegSize ? g_SegSize : (64ULL << 20);
         d[0].Flags.CpuVisible = 1;
-        d[0].Flags.CacheCoherent = 1;
-        d[1].Size = 64ULL << 20;
-        d[1].CommitLimit = 64ULL << 20;
-        d[1].Flags.Aperture = 1;
-        d[1].Flags.CpuVisible = 1;
-        d[1].Flags.CacheCoherent = 1;
+        d[0].Flags.CacheCoherent = g_SegVram ? 0 : 1; /* BAR1 video memory is not snooped */
+        if (n == 3) {
+            d[1].BaseAddress.QuadPart = 0;
+            d[1].CpuTranslatedAddress.QuadPart = (LONGLONG)g_HostPa;
+            d[1].Size = g_HostSize;
+            d[1].Flags.CpuVisible = 1;
+            d[1].Flags.CacheCoherent = 1;
+        }
+        d[ap].Size = 1024ULL << 20;       /* DWM budgets against dedicated+shared video memory */
+        d[ap].CommitLimit = 1024ULL << 20;
+        d[ap].Flags.Aperture = 1;
+        d[ap].Flags.CpuVisible = 1;
+        d[ap].Flags.CacheCoherent = 1;
     }
     return 0;
 }
@@ -82,15 +259,24 @@ extern void nvx_wddm_serial_hex(unsigned long long v);
 static void NvxDbg(const char *a, ULONGLONG v);
 static void *NvxPagingPtr(UINT segId, LARGE_INTEGER segAddr, MDL *mdl, UINT mdlOff, UINT xferOff, SIZE_T size)
 {
-    if (segId == 1) {
-        ULONGLONG off = (ULONGLONG)segAddr.QuadPart + xferOff;
-        if (!g_SegVa || off > g_SegSize || size > g_SegSize - off)
-            return NULL;
-        return (UCHAR *)g_SegVa + off;
-    }
+    if (segId == 1 || (segId == 2 && g_HostVa))
+        return NvxVPtr(NvxVOff(segId, (ULONGLONG)segAddr.QuadPart + xferOff), size);
     if (segId == 0 && mdl) {
-        UCHAR *m = (UCHAR *)MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
-        return m ? m + (ULONGLONG)mdlOff * 4096 : NULL;
+        UCHAR *m;
+        ULONGLONG start = (ULONGLONG)mdlOff * 4096;
+        ULONGLONG have = MmGetMdlByteCount(mdl);
+        /* bounds: a transfer larger than the MDL would run off the system mapping and fault in nonpaged memory (bugcheck 0x50) */
+        if (start > have || (ULONGLONG)size > have - start) {
+            static LONG bad;
+            if (InterlockedIncrement(&bad) <= 8) {
+                nvx_wddm_serial_puts("NVX-WDDM: paging MDL too small have="); nvx_wddm_serial_hex(have);
+                nvx_wddm_serial_puts(" start="); nvx_wddm_serial_hex(start);
+                nvx_wddm_serial_puts(" size="); nvx_wddm_serial_hex(size); nvx_wddm_serial_puts("\n");
+            }
+            return NULL;
+        }
+        m = (UCHAR *)MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
+        return m ? m + start : NULL;
     }
     return NULL;
 }
@@ -115,13 +301,17 @@ long NvxDoPaging(void *arg)
             NvxDbg("NVX-WDDM:   dstAddr=", (ULONGLONG)a->Transfer.Destination.SegmentAddress.QuadPart);
             NvxDbg("NVX-WDDM:   ok=", (src && dst) ? 1 : 0);
         }
-        if (src && dst)
-            RtlMoveMemory(dst, src, a->Transfer.TransferSize);
+        if (src && dst) {
+            if (a->Transfer.Source.SegmentId == 1 && a->Transfer.Destination.SegmentId != 1)
+                NvxStreamCopy(dst, src, a->Transfer.TransferSize);   /* video memory -> system memory */
+            else
+                RtlMoveMemory(dst, src, a->Transfer.TransferSize);
+        }
     } else if (a->Operation == DXGK_OPERATION_FILL) {
-        if (a->Fill.Destination.SegmentId == 1) {
-            ULONGLONG off = (ULONGLONG)a->Fill.Destination.SegmentAddress.QuadPart;
-            if (g_SegVa && off <= g_SegSize && a->Fill.FillSize <= g_SegSize - off) {
-                UINT *p = (UINT *)((UCHAR *)g_SegVa + off);
+        UINT fs = a->Fill.Destination.SegmentId;
+        if (fs == 1 || (fs == 2 && g_HostVa)) {
+            UINT *p = (UINT *)NvxVPtr(NvxVOff(fs, (ULONGLONG)a->Fill.Destination.SegmentAddress.QuadPart), a->Fill.FillSize);
+            if (p) {
                 SIZE_T i, cnt = a->Fill.FillSize / 4;
                 for (i = 0; i < cnt; i++) p[i] = a->Fill.FillPattern;
             }
@@ -172,6 +362,7 @@ long NvxCreateContextFill(void *hDevice, void *arg)
     (void)hDevice;
     if (a->NodeOrdinal != 0)
         return (long)0xC000000DL;
+    { extern void NvxVpWaitReady(void); NvxVpWaitReady(); }
     ctx = ExAllocatePoolWithTag(NonPagedPool, 64, NVX_TAG);
     if (!ctx)
         return (long)0xC0000017L;
@@ -198,6 +389,18 @@ typedef struct NVX_ALLOCINFO {
     UINT Width, Height, Format, Bpp, Pitch, SizeBytes;
     UINT RefreshNum, RefreshDen, SourceId;
 } NVX_ALLOCINFO;
+static ULONGLONG g_PrimOff[2];
+static NVX_ALLOCINFO *g_PrimInfo[2];
+static UINT g_PrimPitch[2], g_PrimW[2], g_PrimH[2];   /* by value: g_PrimInfo[] dangles once dxgkrnl frees the allocation */
+
+/* Primary of head 0 (segment offset, pitch, size) for GPU presents whose destination the runtime leaves to the KMD. */
+int NvxGetPrimary(unsigned head, unsigned long long *off, unsigned *pitch, unsigned *w, unsigned *h)
+{
+    if (head > 1 || !g_PrimPitch[head] || !g_SegVram) return 0;
+    *off = g_PrimOff[head]; *pitch = g_PrimPitch[head]; *w = g_PrimW[head]; *h = g_PrimH[head];
+    return 1;
+}
+
 
 static UINT NvxBpp(UINT fmt)
 {
@@ -259,6 +462,62 @@ long NvxGetStandardAllocation(void *arg)
 }
 
 /* CreateAllocation: one pool object per allocation holds the NVX_ALLOCINFO the UMD/dxgkrnl gave us. */
+void NvxLogCreateAlloc(void *arg)
+{
+    extern void nvx_wddm_serial_puts(const char *), nvx_wddm_serial_hex(unsigned long long);
+    DXGKARG_CREATEALLOCATION *c = (DXGKARG_CREATEALLOCATION *)arg;
+    nvx_wddm_serial_puts("NVX-WDDM:   create flags="); nvx_wddm_serial_hex(c->Flags.Value);
+    nvx_wddm_serial_puts(" n="); nvx_wddm_serial_hex(c->NumAllocations);
+    nvx_wddm_serial_puts(" resPriv="); nvx_wddm_serial_hex(c->PrivateDriverDataSize);
+    nvx_wddm_serial_puts(" hRes="); nvx_wddm_serial_hex((ULONGLONG)(ULONG_PTR)c->hResource);
+    nvx_wddm_serial_puts("\n");
+}
+
+void NvxLogOpenAlloc(void *arg)
+{
+    extern void nvx_wddm_serial_puts(const char *), nvx_wddm_serial_hex(unsigned long long);
+    DXGKARG_OPENALLOCATION *o = (DXGKARG_OPENALLOCATION *)arg;
+    UINT i;
+    nvx_wddm_serial_puts("NVX-WDDM:   open flags="); nvx_wddm_serial_hex(o->Flags.Value);
+    nvx_wddm_serial_puts(" n="); nvx_wddm_serial_hex(o->NumAllocations);
+    nvx_wddm_serial_puts(" priv="); nvx_wddm_serial_hex(o->PrivateDriverSize);
+    for (i = 0; i < o->NumAllocations && i < 2; i++) {
+        nvx_wddm_serial_puts(" hAlloc="); nvx_wddm_serial_hex(o->pOpenAllocation[i].hAllocation);
+        nvx_wddm_serial_puts(" hDev="); nvx_wddm_serial_hex((ULONGLONG)(ULONG_PTR)o->pOpenAllocation[i].hDeviceSpecificAllocation);
+        nvx_wddm_serial_puts(" pd="); nvx_wddm_serial_hex(o->pOpenAllocation[i].PrivateDriverDataSize);
+    }
+    nvx_wddm_serial_puts("\n");
+}
+
+/* Per-open handle: a private copy of the allocation description (hDeviceSpecificAllocation). */
+long NvxOpenAllocationFill(void *arg)
+{
+    DXGKARG_OPENALLOCATION *o = (DXGKARG_OPENALLOCATION *)arg;
+    UINT i;
+    for (i = 0; i < o->NumAllocations; i++) {
+        DXGK_OPENALLOCATIONINFO *oi = &o->pOpenAllocation[i];
+        NVX_ALLOCINFO *h;
+        if (!oi->pPrivateDriverData || oi->PrivateDriverDataSize < sizeof(NVX_ALLOCINFO))
+            return (long)0xC000000DL;
+        h = (NVX_ALLOCINFO *)ExAllocatePoolWithTag(NonPagedPool, sizeof(*h), NVX_TAG);
+        if (!h)
+            return (long)0xC000009AL;
+        *h = *(NVX_ALLOCINFO *)oi->pPrivateDriverData;
+        oi->hDeviceSpecificAllocation = h;
+    }
+    return 0;
+}
+
+long NvxCloseAllocationFree(void *arg)
+{
+    DXGKARG_CLOSEALLOCATION *c = (DXGKARG_CLOSEALLOCATION *)arg;
+    UINT i;
+    for (i = 0; i < c->NumAllocations; i++)
+        if (c->pOpenHandleList[i])
+            ExFreePoolWithTag(c->pOpenHandleList[i], NVX_TAG);
+    return 0;
+}
+
 long NvxCreateAllocationFill(void *arg)
 {
     DXGKARG_CREATEALLOCATION *c = (DXGKARG_CREATEALLOCATION *)arg;
@@ -281,10 +540,19 @@ long NvxCreateAllocationFill(void *arg)
         ai->PreferredSegment.SegmentId0 = 1;
         ai->SupportedReadSegmentSet = 1;   /* segment id 1 -> bit 0 */
         ai->SupportedWriteSegmentSet = 1;
+        if (g_SegVram && g_HostVa && obj->Type != 1 && obj->SourceId == (UINT)-1) {
+            /* not a scanout surface: host-RAM segment (fast CPU access), video memory only as a fallback */
+            ai->PreferredSegment.SegmentId0 = 2;
+            ai->PreferredSegment.SegmentId1 = 1;
+            ai->SupportedReadSegmentSet = 3;
+            ai->SupportedWriteSegmentSet = 3;
+        }
         ai->EvictionSegmentSet = 0;
         ai->MaximumRenamingListLength = 0;
         ai->Flags.Value = 0;
         ai->Flags.CpuVisible = 1;
+        if (obj->Type == 5)            /* shared resource: dxgkrnl rejects a shared allocation that is CpuVisible (h143 sweep) */
+            ai->Flags.CpuVisible = 0;
         ai->pAllocationUsageHint = NULL;
         ai->AllocationPriority = 3;       /* D3DDDI_ALLOCATIONPRIORITY_NORMAL */
     }
@@ -388,12 +656,14 @@ long NvxPresentFill(void *arg)
     priv->dst = p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].hDeviceSpecificAllocation;
     /* Present-time allocation list: when dxgkrnl has the allocation resident in our segment (id 1) its
      * offset is already known here, even if no Patch call follows (recycled, already-patched DMA buffer). */
-    if (p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].SegmentId == 1) {
-        priv->srcOff = (ULONGLONG)p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].PhysicalAddress.QuadPart;
+    if (p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].SegmentId == 1 || p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].SegmentId == 2) {
+        priv->srcOff = NvxVOff(p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].SegmentId,
+                               (ULONGLONG)p->pAllocationList[DXGK_PRESENT_SOURCE_INDEX].PhysicalAddress.QuadPart);
         priv->flags |= 0x40000000u;
     }
-    if (p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].SegmentId == 1) {
-        priv->dstOff = (ULONGLONG)p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].PhysicalAddress.QuadPart;
+    if (p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].SegmentId == 1 || p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].SegmentId == 2) {
+        priv->dstOff = NvxVOff(p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].SegmentId,
+                               (ULONGLONG)p->pAllocationList[DXGK_PRESENT_DESTINATION_INDEX].PhysicalAddress.QuadPart);
         priv->flags |= 0x20000000u;
     }
     priv->sl = p->SrcRect.left; priv->st = p->SrcRect.top; priv->sr = p->SrcRect.right; priv->sb = p->SrcRect.bottom;
@@ -411,8 +681,6 @@ long NvxPresentFill(void *arg)
     return 0;
 }
 
-static ULONGLONG g_PrimOff[2];
-static NVX_ALLOCINFO *g_PrimInfo[2];
 static ULONGLONG g_LastSrcOff, g_LastDstOff;
 
 /* Resolve segment offsets of the source/destination allocations (physical = offset in segment 1). */
@@ -446,7 +714,8 @@ long NvxPatchFill(void *arg)
     }
     for (i = 0; i < pa->PatchLocationListSubmissionLength; i++) {
         const D3DDDI_PATCHLOCATIONLIST *e = &pa->pPatchLocationList[pa->PatchLocationListSubmissionStart + i];
-        ULONGLONG off = (ULONGLONG)pa->pAllocationList[e->AllocationIndex].PhysicalAddress.QuadPart + e->AllocationOffset;
+        ULONGLONG off = NvxVOff(pa->pAllocationList[e->AllocationIndex].SegmentId,
+                                (ULONGLONG)pa->pAllocationList[e->AllocationIndex].PhysicalAddress.QuadPart + e->AllocationOffset);
         void *h = pa->pAllocationList[e->AllocationIndex].hDeviceSpecificAllocation;
         (void)h;
         if (e->AllocationIndex == DXGK_PRESENT_SOURCE_INDEX) { priv->srcOff = off; priv->flags |= 0x80000000u; g_LastSrcOff = off; }
@@ -490,11 +759,47 @@ static void NvxSignalFenceNow(void *iface, UINT fence)
         ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(iface, 7))(*(HANDLE *)((UCHAR *)iface + 8), NvxSyncSignal, &c, 0, &ret);
 }
 
-static int NvxSegOk(ULONGLONG off, ULONGLONG bytes)
+static int NvxSegOk(ULONGLONG voff, ULONGLONG bytes)
 {
-    return g_SegVa && off <= g_SegSize && bytes <= g_SegSize - off;
+    return NvxVPtr(voff, bytes) != NULL;
 }
 
+
+extern unsigned NvxVpFlip(unsigned head, unsigned client, unsigned mem, unsigned long long memBytes, unsigned long long off,
+                          unsigned pitch, unsigned w, unsigned h);
+static volatile LONG g_FlipReady;        /* modesets done: flips may be issued */
+static volatile LONG g_FlipQueued[2];
+static volatile LONGLONG g_ScanOff[2];   /* segment address each head is scanning out (reported with CRTC_VSYNC) */
+
+/* Worker: scan head `head` out from its current primary's offset in the VRAM segment. */
+static void NvxFlipJob(void *ctx)
+{
+    UINT head = (UINT)(ULONG_PTR)ctx;
+    NVX_ALLOCINFO *pi;
+    ULONGLONG off;
+    static LONG nf;
+    InterlockedExchange(&g_FlipQueued[head], 0);
+    pi = g_PrimInfo[head];
+    off = g_PrimOff[head];
+    if (!pi || !g_SegVram || !NvxSegOk(off, (ULONGLONG)pi->Pitch * pi->Height))
+        return;
+    if (NvxVpFlip(head, g_SegRmClient, g_SegRmMem, g_SegSize, off, pi->Pitch, pi->Width, pi->Height)) {
+        InterlockedExchange64(&g_ScanOff[head], (LONGLONG)off);
+        if (InterlockedIncrement(&nf) <= 8) {
+            NvxDbg("NVX-WDDM: flipped head=", head);
+            NvxDbg("NVX-WDDM:   off=", off);
+        }
+    }
+}
+
+static void NvxQueueFlip(UINT head)
+{
+    if (!g_SegVram || !g_FlipReady || head > 1)
+        return;
+    if (InterlockedCompareExchange(&g_FlipQueued[head], 1, 0) == 0)
+        if (!NvxVpQueueJob(NvxFlipJob, (void *)(ULONG_PTR)head))
+            InterlockedExchange(&g_FlipQueued[head], 0);
+}
 
 void NvxNoteSourceAddress(void *arg)
 {
@@ -504,9 +809,16 @@ void NvxNoteSourceAddress(void *arg)
         return;
     g_PrimOff[id] = (ULONGLONG)a->PrimaryAddress.QuadPart;
     g_PrimInfo[id] = (NVX_ALLOCINFO *)a->hAllocation;
+    if (g_PrimInfo[id] && g_PrimInfo[id]->Pitch && g_PrimInfo[id]->Width) {
+        g_PrimPitch[id] = g_PrimInfo[id]->Pitch; g_PrimW[id] = g_PrimInfo[id]->Width; g_PrimH[id] = g_PrimInfo[id]->Height;
+    }
     NvxDbg("NVX-WDDM: primary source=", id);
     NvxDbg("NVX-WDDM: primary off=", g_PrimOff[id]);
     if (g_PrimInfo[id]) NvxDbg("NVX-WDDM: primary wh=", ((ULONGLONG)g_PrimInfo[id]->Width << 32) | g_PrimInfo[id]->Height);
+    if (g_SegVram)
+        NvxQueueFlip(id);
+    else
+        InterlockedExchange64(&g_ScanOff[id], (LONGLONG)g_PrimOff[id]); /* host-RAM fallback: the primary is uploaded, not flipped */
 }
 
 static LONG g_NeedFull[2];
@@ -515,9 +827,11 @@ static LONG g_NeedFull[2];
 static void NvxRefreshAllHead(UINT head)
 {
     NVX_ALLOCINFO *pi = g_PrimInfo[head];
+    if (g_SegVram)
+        return; /* scanned out in place */
     if (!pi || !g_SegVa || !NvxSegOk(g_PrimOff[head], (ULONGLONG)pi->Pitch * pi->Height))
         return;
-    if (NvxVpScanoutUpload(head, pi->Width, pi->Height, (UCHAR *)g_SegVa + g_PrimOff[head], pi->Pitch, 0, pi->Height))
+    if (NvxVpScanoutUpload(head, pi->Width, pi->Height, NvxVPtr(g_PrimOff[head], 0), pi->Pitch, 0, pi->Height))
         InterlockedExchange(&g_NeedFull[head], 0);
     else
         InterlockedExchange(&g_NeedFull[head], 1);
@@ -526,11 +840,20 @@ static void NvxRefreshAllHead(UINT head)
 void NvxRefreshAll(void)
 {
     UINT head;
+    InterlockedExchange(&g_FlipReady, 1); /* modesets are done (the segment may be created later, at QUERYSEGMENT) */
+    if (g_SegVram) {
+        for (head = 0; head < 2; head++)
+            if (g_PrimInfo[head]) {
+                InterlockedExchange(&g_FlipQueued[head], 1);
+                NvxFlipJob((void *)(ULONG_PTR)head); /* called on the worker already */
+            }
+        return;
+    }
     for (head = 0; head < 2; head++) {
         NVX_ALLOCINFO *pi = g_PrimInfo[head];
         if (!pi || !g_SegVa || !NvxSegOk(g_PrimOff[head], (ULONGLONG)pi->Pitch * pi->Height))
             continue;
-        if (NvxVpScanoutUpload(head, pi->Width, pi->Height, (UCHAR *)g_SegVa + g_PrimOff[head], pi->Pitch, 0, pi->Height))
+        if (NvxVpScanoutUpload(head, pi->Width, pi->Height, NvxVPtr(g_PrimOff[head], 0), pi->Pitch, 0, pi->Height))
             InterlockedExchange(&g_NeedFull[head], 0);
         else
             InterlockedExchange(&g_NeedFull[head], 1);
@@ -596,22 +919,31 @@ static void NvxPresentJob(void *ctx)
                 continue;
             pitch = pi->Pitch; W = pi->Width; H = pi->Height;
             if (fl.Blt && dstOff == g_PrimOff[head]) {
-                if (w > 0 && h > 0 && p->sl >= 0 && p->st >= 0 && p->dl >= 0 && p->dt >= 0 &&
+                BOOLEAN gpuDone = FALSE;
+                if (g_GpuPresentPending > 0 && (ULONGLONG)g_GpuPresentDst == dstOff) {
+                    InterlockedDecrement(&g_GpuPresentPending);
+                    gpuDone = TRUE;
+                }
+                if (!gpuDone && w > 0 && h > 0 && p->sl >= 0 && p->st >= 0 && p->dl >= 0 && p->dt >= 0 &&
                     (UINT)(p->sl + w) <= W && (UINT)(p->st + h) <= H && (UINT)(p->dl + w) <= W && (UINT)(p->dt + h) <= H &&
                     NvxSegOk(srcOff, (ULONGLONG)pitch * H) && NvxSegOk(dstOff, (ULONGLONG)pitch * H)) {
                     for (y = 0; y < h; y++)
-                        RtlCopyMemory((UCHAR *)g_SegVa + dstOff + (ULONGLONG)(p->dt + y) * pitch + (ULONGLONG)p->dl * 4,
-                                      (UCHAR *)g_SegVa + srcOff + (ULONGLONG)(p->st + y) * pitch + (ULONGLONG)p->sl * 4,
+                        NvxStreamCopy(NvxVPtr(dstOff, 0) + (ULONGLONG)(p->dt + y) * pitch + (ULONGLONG)p->dl * 4,
+                                      NvxVPtr(srcOff, 0) + (ULONGLONG)(p->st + y) * pitch + (ULONGLONG)p->sl * 4,
                                       (SIZE_T)w * 4);
-                    if (InterlockedCompareExchange(&g_NeedFull[head], 0, 1) == 1 ||
-                        !NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + dstOff, pitch, (UINT)p->dt, (UINT)(p->dt + h)))
+                    if (g_SegVram)
+                        ;   /* the destination primary is the scanout */
+                    else if (InterlockedCompareExchange(&g_NeedFull[head], 0, 1) == 1 ||
+                        !NvxVpScanoutUpload(head, W, H, NvxVPtr(dstOff, 0), pitch, (UINT)p->dt, (UINT)(p->dt + h)))
                         NvxRefreshAllHead(head);
                 }
                 break;
             }
             if (fl.Flip && srcOff == g_PrimOff[head]) {
-                if (NvxSegOk(srcOff, (ULONGLONG)pitch * H))
-                    if (!NvxVpScanoutUpload(head, W, H, (UCHAR *)g_SegVa + srcOff, pitch, 0, H))
+                if (g_SegVram)
+                    NvxQueueFlip(head);   /* normally already queued by SetVidPnSourceAddress */
+                else if (NvxSegOk(srcOff, (ULONGLONG)pitch * H))
+                    if (!NvxVpScanoutUpload(head, W, H, NvxVPtr(srcOff, 0), pitch, 0, H))
                         InterlockedExchange(&g_NeedFull[head], 1);
                 break;
             }
@@ -647,7 +979,7 @@ static void NvxPollJob(void *ctx)
                 continue;
             RtlZeroMemory(g_PollCache[head], (SIZE_T)pitch * H);
         }
-        base = (const UCHAR *)g_SegVa + g_PrimOff[head];
+        base = NvxVPtr(g_PrimOff[head], 0);
         top = H; bottom = 0;
         for (y = 0; y < H; y++) {
             if (RtlCompareMemory(base + (ULONGLONG)y * pitch, g_PollCache[head] + (ULONGLONG)y * pitch, (SIZE_T)W * 4) != (SIZE_T)W * 4) {
@@ -674,8 +1006,8 @@ static void NvxPollJob(void *ctx)
 /* Called from the shim's poll thread; queues at most one sync job at a time. */
 void NvxPollTick(void)
 {
-    if (!g_SegVa || (!g_PrimInfo[0] && !g_PrimInfo[1]))
-        return;
+    if (!g_SegVa || g_SegVram || (!g_PrimInfo[0] && !g_PrimInfo[1]))
+        return;   /* in the VRAM segment GDI draws straight into the scanned-out primary */
     if (InterlockedCompareExchange(&g_PollBusy, 1, 0) == 0)
         if (!NvxVpQueueJob(NvxPollJob, NULL))
             InterlockedExchange(&g_PollBusy, 0);
@@ -711,6 +1043,75 @@ UINT NvxSubmitCommandComplete(void *iface, void *arg)
     }
     NvxSignalFenceNow(iface, fence);
     return fence;
+}
+
+/* Vertical blank. dxgkrnl's D3DKMTWaitForVerticalBlankEvent (IDXGIOutput::WaitForVBlank, timed by DWM against a 75 ms limit) needs
+ * DXGK_INTERRUPT_CRTC_VSYNC from the driver. It is posted only from NVKMS' real per-head vblank callback (see NvxRealVblank). */
+extern unsigned g_NvxHeadCount;
+static volatile LONG g_VsyncOn;
+static void *g_VsyncIface;
+typedef struct { void *iface; UINT id; } NVX_VSYNC_CTX;
+
+static BOOLEAN NvxSyncVsync(PVOID ctx)
+{
+    NVX_VSYNC_CTX *c = (NVX_VSYNC_CTX *)ctx;
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA n;
+    zero(&n, sizeof(n));
+    n.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+    n.CrtcVsync.VidPnTargetId = c->id;
+    n.CrtcVsync.PhysicalAddress.QuadPart = c->id < 2 ? g_ScanOff[c->id] : 0; /* flip completion: the address now scanned out */
+    ((DXGKCB_NOTIFY_INTERRUPT)NVX_CB(c->iface, 14))(*(HANDLE *)((UCHAR *)c->iface + 8), &n);
+    ((DXGKCB_QUEUE_DPC)NVX_CB(c->iface, 4))(*(HANDLE *)((UCHAR *)c->iface + 8));
+    return TRUE;
+}
+
+/* Real vblank: NVKMS' per-head vblank callback (nvx_nvkms_vblank.c) lands here and is forwarded as DXGK_INTERRUPT_CRTC_VSYNC. */
+extern void (*nvx_wddm_vblank_hook)(unsigned head);
+static volatile LONG g_RealVsync[2];
+
+extern void nvx_wddm_serial_hex(unsigned long long v);
+static void NvxRealVblank(unsigned head)
+{
+    NVX_VSYNC_CTX c; BOOLEAN ret = FALSE;
+    static unsigned long long last; static unsigned n, nOn;
+    unsigned long long now = KeQueryInterruptTime(); /* 100 ns */
+    n++;
+    if (last && (now - last) > 400000ULL) { /* >40 ms gap between real vblank callbacks */
+        static unsigned gaps;
+        if (++gaps <= 40) { nvx_wddm_serial_puts("NVX-WDDM: vblank gap ms="); nvx_wddm_serial_hex((now - last) / 10000); nvx_wddm_serial_puts(" n="); nvx_wddm_serial_hex(n); nvx_wddm_serial_puts("\n"); }
+    }
+    last = now;
+    if (g_VsyncOn && ++nOn <= 6) { nvx_wddm_serial_puts("NVX-WDDM: vblank posted, t_ms="); nvx_wddm_serial_hex(now / 10000); nvx_wddm_serial_puts("\n"); }
+    if (!g_VsyncOn || !g_VsyncIface) return;
+    c.iface = g_VsyncIface; c.id = head;
+    ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(g_VsyncIface, 7))(*(HANDLE *)((UCHAR *)g_VsyncIface + 8), NvxSyncVsync, &c, 0, &ret);
+}
+
+void NvxVsyncRealRegistered(unsigned head)
+{
+    if (head >= 2) return;
+    nvx_wddm_vblank_hook = NvxRealVblank;
+    g_RealVsync[head] = 1;
+    nvx_wddm_serial_puts("NVX-WDDM: real vblank callback registered\n");
+}
+
+void NvxVsyncControl(void *iface, unsigned type, unsigned char enable)
+{
+    if (type != DXGK_INTERRUPT_CRTC_VSYNC || !iface) return;
+    g_VsyncIface = iface;
+    g_VsyncOn = enable ? 1 : 0;
+    nvx_wddm_serial_puts(enable ? "NVX-WDDM: vsync enable t_ms=" : "NVX-WDDM: vsync disable t_ms=");
+    nvx_wddm_serial_hex(KeQueryInterruptTime() / 10000); nvx_wddm_serial_puts("\n");
+}
+
+long NvxFillScanLine(void *out)
+{
+    DXGKARG_GETSCANLINE *g = (DXGKARG_GETSCANLINE *)out;
+    unsigned long long t = KeQueryInterruptTime() % 166667ULL; /* 100 ns units within a 60 Hz frame */
+    unsigned line = (unsigned)(t * 1500ULL / 166667ULL);       /* 1440 active + 60 blank */
+    g->ScanLine = line < 1440 ? line : 0;
+    g->InVerticalBlank = line >= 1440;
+    return 0;
 }
 
 void NvxNotifyDpc(void *iface)

@@ -466,6 +466,93 @@ __R0_CloseFile@4:
     pop ebp
     ret 4
 
+; int __attribute__((stdcall)) _R0_OpenLogFile(const char *path, uint32_t truncate, uint32_t *phFile);
+; Opens (creating if needed) a read/write, write-through file via IFSMgr_Ring0_FileIO.
+global __R0_OpenLogFile@12
+__R0_OpenLogFile@12:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov eax, 0x0000D500     ; R0_OPENCREATFILE
+    mov ebx, 0x00006042     ; read/write, deny none, no critical errors, auto-commit
+    xor ecx, ecx            ; Normal attributes
+    mov edx, 0x00000011     ; open existing, else create
+    cmp dword [ebp + 12], 0
+    je .olf_go
+    mov edx, 0x00000012     ; truncate existing, else create
+.olf_go:
+    mov esi, [ebp + 8]      ; Filename path
+    int 0x20
+    dd 0x00400032           ; IFSMgr_Ring0_FileIO (Service 0x32)
+    jc .olf_err
+    mov edx, [ebp + 16]     ; phFile
+    mov [edx], eax
+    xor eax, eax
+    jmp .olf_done
+.olf_err:
+    mov edx, [ebp + 16]
+    mov dword [edx], 0
+    movzx eax, ax
+    test eax, eax
+    jnz .olf_done
+    mov eax, 0xFFFFFFFF
+.olf_done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop ebp
+    ret 12
+
+; int __attribute__((stdcall)) _R0_WriteFileAt(uint32_t hFile, uint32_t count, const void *buf, uint32_t fileOffset, uint32_t *pWritten);
+global __R0_WriteFileAt@20
+__R0_WriteFileAt@20:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov eax, 0x0000D601     ; R0_WRITEFILE
+    mov ebx, [ebp + 8]      ; File handle
+    mov ecx, [ebp + 12]     ; Count
+    mov esi, [ebp + 16]     ; Source buffer
+    mov edx, [ebp + 20]     ; File offset
+    int 0x20
+    dd 0x00400032           ; IFSMgr_Ring0_FileIO (Service 0x32)
+    jc .wf_err
+    mov edx, [ebp + 24]     ; pWritten
+    test edx, edx
+    jz .wf_ok
+    mov [edx], eax
+.wf_ok:
+    xor eax, eax
+    jmp .wf_done
+.wf_err:
+    mov edx, [ebp + 24]
+    test edx, edx
+    jz .wf_errcode
+    mov dword [edx], 0
+.wf_errcode:
+    movzx eax, ax
+    test eax, eax
+    jnz .wf_done
+    mov eax, 0xFFFFFFFF
+.wf_done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop ebp
+    ret 20
+
 ; uint32_t __attribute__((stdcall)) _NvxCallOnLargeStack(void *fn, uint32_t arg1, uint32_t arg2);
 ; Runs fn(arg1, arg2) (cdecl) on one of several private 64 KiB stacks. Each
 ; entry acquires its own stack atomically, so a call preempted by a VMM thread

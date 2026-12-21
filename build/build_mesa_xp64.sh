@@ -287,9 +287,9 @@ if printf '%s\n' "$imports" | grep -Eiq 'api-ms-win|winpthread|libz'; then
 fi
 
 if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
-    # This is a compile/link smoke build for the DIOC transport selection.
-    # Mesa's Windows SDK floor and imports still need Win98-specific auditing;
-    # never place this artifact in the XP package or claim it is installable.
+    # Win98 DIOC transport build. The import audit below rejects any API the
+    # Win9x kernel32/msvcrt lack. The artifact goes to dist_win98 only; it must
+    # never replace the XP ICD in dist_full.
     unsupported=$("$MESA_OBJDUMP" -p "$DLL" | \
         grep -E 'GetConsoleWindow|GetModuleHandleExW|GetProcessAffinityMask|GetProcessTimes|GetThreadTimes|GlobalMemoryStatusEx|IsDebuggerPresent|SetThreadAffinityMask|GetRandomRgn|SwitchToThread|_aligned_(malloc|realloc|free)' || true)
     if [[ -n "$unsupported" ]]; then
@@ -297,7 +297,9 @@ if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
         printf '%s\n' "$unsupported" >&2
         exit 1
     fi
-    echo "Built Win98-DIOC x86 Mesa transport smoke artifact: $DLL"
+    mkdir -p "$ROOT/dist_win98"
+    install -m 0644 "$DLL" "$ROOT/dist_win98/${MESA_DLL_NAME}.dll"
+    echo "Built Win98-DIOC x86 Mesa WGL ICD: $ROOT/dist_win98/${MESA_DLL_NAME}.dll"
 elif [[ "$NVX_MESA_NT4" == 1 ]]; then
     mkdir -p "$NVX_MESA_NT4_OUT"
     install -m 0644 "$DLL" "$NVX_MESA_NT4_OUT/${MESA_DLL_NAME}.dll"
@@ -315,8 +317,8 @@ fi
 echo "Imported DLLs:"
 printf '%s\n' "$imports"
 
-# Record only packaged XP builds. The Win98-DIOC smoke artifact is intentionally
-# isolated in /tmp and must not alter XP release manifests.
+# Record only packaged XP builds. The Win98-DIOC ICD goes to dist_win98 and
+# must not alter XP release manifests.
 if [[ "$NVX_MESA_TRANSPORT" == xp && "$NVX_MESA_NT4" != 1 ]]; then
     mkdir -p "$ROOT/vm/build_manifests"
     {

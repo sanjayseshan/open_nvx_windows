@@ -23,6 +23,7 @@ Firmware.Copy = 11
 nvx.drv = 1
 nvxogl32.dll = 1
 nvx.vxd = 1
+nvxrm.dll = 1
 GSPGA10X.BIN = 1
 GSPTU10X.BIN = 1
 
@@ -223,6 +224,7 @@ UpdateInis= Driver.Inis
 [Driver.Copy]
 nvx.drv
 nvx.vxd
+nvxrm.dll
 
 [MesaICD.Copy]
 nvxogl32.dll

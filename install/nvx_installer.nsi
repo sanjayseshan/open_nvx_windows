@@ -34,7 +34,7 @@ Name "${PRODUCT_NAME} v${VERSION}"
 OutFile "${OUT_FILE}"
 InstallDir "C:\nvx_driver"
 RequestExecutionLevel admin
-SetCompressor /SOLID lzma
+SetCompressor lzma
 ShowInstDetails show
 ShowUninstDetails show
 

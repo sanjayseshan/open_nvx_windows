@@ -225,16 +225,116 @@ static inline uint8_t inb(uint16_t port) {
     return val;
 }
 
-/* COM1 Direct Serial Logging */
-static void NvxShimLog(const char *str) {
-    while (*str) {
-        if (*str == '\n') {
-            for (volatile uint32_t to = 0; (inb(0x3FD) & 0x20) == 0 && to < 100000; to++);
-            outb(0x3F8, '\r');
+/* Logging: every message goes to a resident ring (flushed to C:\NVXLOG.TXT at
+ * safe points, for machines without a serial port) and to COM1. COM1 is
+ * dropped for good when no UART answers, so a bare-metal boot is not slowed. */
+#define NVX_LOG_RING_SIZE 0x20000U
+static char g_NvxLogRing[NVX_LOG_RING_SIZE];
+static volatile uint32_t g_NvxLogWrite;      /* bytes ever appended */
+static volatile uint32_t g_NvxLogFlushed;    /* bytes already in the file */
+static volatile uint32_t g_NvxLogDropped;
+static uint32_t g_NvxLogFileOff;
+static uint32_t g_NvxLogFileOpened;
+static volatile uint32_t g_NvxLogBusy;
+static volatile uint32_t g_NvxLogAuto;       /* allow flush from inside NvxShimLog */
+static uint32_t g_NvxLogSerialDead;
+static uint32_t g_NvxLogFileFailures;
+static void NvxShimLogFlush(void);
+
+extern int __attribute__((stdcall)) _R0_OpenLogFile(const char *path, uint32_t truncate, uint32_t *phFile);
+extern int __attribute__((stdcall)) _R0_WriteFileAt(uint32_t hFile, uint32_t count, const void *buf, uint32_t fileOffset, uint32_t *pWritten);
+extern int __attribute__((stdcall)) _R0_CloseFile(uint32_t hFile);
+
+static int NvxShimLogSerialByte(uint8_t c) {
+    if (g_NvxLogSerialDead)
+        return 0;
+    for (uint32_t to = 0; to < 4096; to++) {
+        uint8_t st = inb(0x3FD);
+        if (st == 0xFF)
+            break;
+        if (st & 0x20) {
+            outb(0x3F8, c);
+            return 1;
         }
-        for (volatile uint32_t to = 0; (inb(0x3FD) & 0x20) == 0 && to < 100000; to++);
-        outb(0x3F8, (uint8_t)*str++);
     }
+    g_NvxLogSerialDead = 1;
+    return 0;
+}
+
+static void NvxShimLogRing(char c) {
+    uint32_t pos = __sync_fetch_and_add(&g_NvxLogWrite, 1);
+    if (pos - g_NvxLogFlushed >= NVX_LOG_RING_SIZE) {
+        __sync_fetch_and_sub(&g_NvxLogWrite, 1);
+        g_NvxLogDropped++;
+        return;
+    }
+    g_NvxLogRing[pos & (NVX_LOG_RING_SIZE - 1U)] = c;
+}
+
+static void NvxShimLog(const char *str) {
+    const char *s = str;
+    while (*s) {
+        if (*s == '\n') {
+            NvxShimLogRing('\r');
+            if (NvxShimLogSerialByte('\r')) { }
+        }
+        NvxShimLogRing(*s);
+        (void)NvxShimLogSerialByte((uint8_t)*s);
+        s++;
+    }
+    if (g_NvxLogAuto && g_NvxLogWrite - g_NvxLogFlushed >= 4096U)
+        NvxShimLogFlush();
+}
+
+/* Append pending ring bytes to C:\NVXLOG.TXT. Only from thread context with
+ * interrupts enabled and outside RM critical sections; elsewhere it is a no-op
+ * and the bytes wait for the next safe point. */
+static void NvxShimLogFlush(void) {
+    static const char path[] = "C:\\NVXLOG.TXT";
+    uint32_t flags, pending, hFile = 0;
+    if (g_NvxLogFileFailures > 8)
+        return;
+    __asm__ __volatile__("pushfl; popl %0" : "=r"(flags));
+    if (!(flags & 0x200U) || g_NvxCritDepth != 0)
+        return;
+    if (!__sync_bool_compare_and_swap(&g_NvxLogBusy, 0, 1))
+        return;
+    pending = g_NvxLogWrite - g_NvxLogFlushed;
+    if (!pending && g_NvxLogFileOpened && !g_NvxLogDropped) {
+        g_NvxLogBusy = 0;
+        return;
+    }
+    if (_R0_OpenLogFile(path, g_NvxLogFileOpened ? 0 : 1, &hFile) != 0 || !hFile) {
+        g_NvxLogFileFailures++;
+        g_NvxLogBusy = 0;
+        return;
+    }
+    g_NvxLogFileOpened = 1;
+    while (pending) {
+        uint32_t start = g_NvxLogFlushed & (NVX_LOG_RING_SIZE - 1U);
+        uint32_t chunk = pending;
+        uint32_t wrote = 0;
+        if (chunk > NVX_LOG_RING_SIZE - start)
+            chunk = NVX_LOG_RING_SIZE - start;
+        if (chunk > 16384U)
+            chunk = 16384U;
+        if (_R0_WriteFileAt(hFile, chunk, g_NvxLogRing + start, g_NvxLogFileOff, &wrote) != 0 || !wrote) {
+            g_NvxLogFileFailures++;
+            break;
+        }
+        g_NvxLogFileOff += wrote;
+        g_NvxLogFlushed += wrote;
+        pending -= wrote;
+    }
+    if (g_NvxLogDropped) {
+        static const char msg[] = "\r\n[NVXLOG: ring overflow, some messages dropped]\r\n";
+        uint32_t wrote = 0;
+        if (_R0_WriteFileAt(hFile, sizeof(msg) - 1, msg, g_NvxLogFileOff, &wrote) == 0)
+            g_NvxLogFileOff += wrote;
+        g_NvxLogDropped = 0;
+    }
+    _R0_CloseFile(hFile);
+    g_NvxLogBusy = 0;
 }
 
 static void NvxShimLogHex(uint32_t val) {
@@ -748,11 +848,66 @@ static void PciWriteConfig32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off
     outl(0xCFC, val);
 }
 
+/* The GPU is on bus 0 in the QEMU guest but behind a PCIe root port (bus >= 1)
+ * on real hardware, so locate the first NVIDIA display-class function on any
+ * bus and remember it. */
+static uint8_t g_NvxGpuBus, g_NvxGpuDev, g_NvxGpuFunc;
+static int g_NvxGpuFound;
+
+static int NvxFindGpuFunction(uint8_t *pBus, uint8_t *pDev, uint8_t *pFunc) {
+    if (!g_NvxGpuFound) {
+        for (uint32_t b = 0; b < 256 && !g_NvxGpuFound; ++b) {
+            for (uint32_t d = 0; d < 32 && !g_NvxGpuFound; ++d) {
+                uint32_t id0 = PciReadConfig32((uint8_t)b, (uint8_t)d, 0, 0x00);
+                uint32_t nfunc;
+                if ((id0 & 0xffffU) == 0xffffU)
+                    continue;
+                nfunc = (PciReadConfig32((uint8_t)b, (uint8_t)d, 0, 0x0C) & 0x00800000U) ? 8 : 1;
+                for (uint32_t f = 0; f < nfunc; ++f) {
+                    uint32_t id = PciReadConfig32((uint8_t)b, (uint8_t)d, (uint8_t)f, 0x00);
+                    uint32_t cls = PciReadConfig32((uint8_t)b, (uint8_t)d, (uint8_t)f, 0x08);
+                    if ((id & 0xffffU) == 0x10deU && ((cls >> 16) & 0xffffU) == 0x0300U) {
+                        g_NvxGpuBus = (uint8_t)b;
+                        g_NvxGpuDev = (uint8_t)d;
+                        g_NvxGpuFunc = (uint8_t)f;
+                        g_NvxGpuFound = 1;
+                        NvxShimLog("NVX [PCI]: GPU at bus=");
+                        NvxShimLogHex(b);
+                        NvxShimLog(" dev=");
+                        NvxShimLogHex(d);
+                        NvxShimLog(" func=");
+                        NvxShimLogHex(f);
+                        NvxShimLog(" id=");
+                        NvxShimLogHex(id);
+                        NvxShimLog("\n");
+                        break;
+                    }
+                }
+            }
+        }
+        if (!g_NvxGpuFound)
+            NvxShimLog("NVX [PCI]: no NVIDIA display-class function found on any bus\n");
+    }
+    if (!g_NvxGpuFound)
+        return 0;
+    *pBus = g_NvxGpuBus; *pDev = g_NvxGpuDev; *pFunc = g_NvxGpuFunc;
+    return 1;
+}
+
+/* Config-space accesses from the miniport name only dev/func: route the GPU's
+ * slot to the bus it was found on, everything else stays on bus 0. */
+static uint8_t NvxPciBusForSlot(uint8_t dev, uint8_t func) {
+    uint8_t b, d, f;
+    if (NvxFindGpuFunction(&b, &d, &f) && d == dev && f == func)
+        return b;
+    return 0;
+}
+
 ULONG VPAPI VideoPortGetBusData(PVOID HwDeviceExtension, BUS_DATA_TYPE BusDataType, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
     (void)HwDeviceExtension; (void)BusDataType;
-    uint8_t bus = 0;
     uint8_t dev = (SlotNumber >> 3) & 0x1F;
     uint8_t func = SlotNumber & 0x07;
+    uint8_t bus = NvxPciBusForSlot(dev, func);
     uint8_t *dest = (uint8_t *)Buffer;
 
     for (ULONG i = 0; i < Length; i++) {
@@ -765,9 +920,9 @@ ULONG VPAPI VideoPortGetBusData(PVOID HwDeviceExtension, BUS_DATA_TYPE BusDataTy
 
 ULONG VPAPI VideoPortSetBusData(PVOID HwDeviceExtension, BUS_DATA_TYPE BusDataType, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
     (void)HwDeviceExtension; (void)BusDataType;
-    uint8_t bus = 0;
     uint8_t dev = (SlotNumber >> 3) & 0x1F;
     uint8_t func = SlotNumber & 0x07;
+    uint8_t bus = NvxPciBusForSlot(dev, func);
     const uint8_t *src = (const uint8_t *)Buffer;
 
     for (ULONG i = 0; i < Length; i++) {
@@ -800,29 +955,29 @@ VP_STATUS VPAPI VideoPortGetAccessRanges(
     /* The miniport is loaded for a PCI ID from NVX.INF. Locate its NVIDIA
        display-class function instead of assuming a particular slot or GPU. */
     uint8_t bus = 0, dev = 0, func = 0;
-    uint8_t found = 0;
-    for (uint8_t candidateDev = 0; candidateDev < 32 && !found;
-         ++candidateDev) {
-        for (uint8_t candidateFunc = 0; candidateFunc < 8; ++candidateFunc) {
-            uint32_t id = PciReadConfig32(bus, candidateDev, candidateFunc, 0x00);
-            uint32_t classCode = PciReadConfig32(bus, candidateDev,
-                                                 candidateFunc, 0x08);
-            if ((id & 0xffffU) == 0x10deU &&
-                ((classCode >> 16) & 0xffffU) == 0x0300U) {
-                dev = candidateDev;
-                func = candidateFunc;
-                found = 1;
-                break;
-            }
-        }
-    }
-    if (!found)
+    if (!NvxFindGpuFunction(&bus, &dev, &func))
         return ERROR_DEV_NOT_EXIST;
 
     uint32_t bar0 = PciReadConfig32(bus, dev, func, 0x10) & ~0xF;
     uint32_t bar1 = PciReadConfig32(bus, dev, func, 0x14) & ~0xF;
     uint32_t bar2 = PciReadConfig32(bus, dev, func, 0x1C) & ~0xF;
     uint32_t bar3 = PciReadConfig32(bus, dev, func, 0x24) & ~0x3;
+
+    NvxShimLog("NVX [PCI]: BAR0=");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x10));
+    NvxShimLog(" BAR1=");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x14));
+    NvxShimLog("/");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x18));
+    NvxShimLog(" BAR3=");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x1C));
+    NvxShimLog("/");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x20));
+    NvxShimLog(" BAR5=");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x24));
+    NvxShimLog(" cmd=");
+    NvxShimLogHex(PciReadConfig32(bus, dev, func, 0x04));
+    NvxShimLog("\n");
 
     if (Slot) *Slot = (dev << 3) | func;
 
@@ -1976,6 +2131,7 @@ VOID NvxVxDLogControlMsg(uint32_t msg) {
             }
         }
     }
+    NvxShimLogFlush();
 }
 
 VOID NvxVxDDeviceInit(VOID) {
@@ -2081,21 +2237,30 @@ static void NvxEnsureLargeStack(void) {
 static uint32_t NvxInitWork(void) {
     /* NVXRM.DLL snapshots the firmware pointers from the import table in its
        entry point, so load the GSP image before loading the DLL. */
+    g_NvxLogAuto = 1;
     NvxShimLog("NVX [OPENRM]: Loading firmware before NVXRM.DLL.\n");
+    NvxShimLogFlush();
     if (!NvxLoadFirmwareIntoMemory()) {
         NvxShimLog("NVX [OPENRM]: Firmware load failed; adapter remains detached.\n");
-        return;
+        g_NvxLogAuto = 0;
+        NvxShimLogFlush();
+        return 0;
     }
     NvxShimLog("NVX [SHIM]: Loading NVXRM.DLL...\n");
+    NvxShimLogFlush();
     if (!NvxLoadRmDll()) {
         NvxShimLog("NVX [SHIM]: Failed to load NVXRM.DLL\n");
-        return;
+        g_NvxLogAuto = 0;
+        NvxShimLogFlush();
+        return 0;
     }
     NvxShimLog("NVX [SHIM]: Calling DriverEntry...\n");
+    NvxShimLogFlush();
     ULONG st = g_RmExports.DriverEntry(NULL, NULL);
     NvxShimLog("NVX [SHIM]: DriverEntry returned: 0x");
     NvxShimLogHex(st);
     NvxShimLog("\n");
+    NvxShimLogFlush();
 #if defined(NVX_WIN98_DIAG_NO_ATTACH)
     NvxShimLog("NVX [DIAG]: DLL loaded and DriverEntry done; skipping RM attach.\n");
     return 0;
@@ -2138,6 +2303,8 @@ static uint32_t NvxInitWork(void) {
 #endif
     NvxShimLogPoolStats();
     NvxShimLog("NVX [SHIM]: Init_Complete returning to VMM.\n");
+    g_NvxLogAuto = 0;
+    NvxShimLogFlush();
     return 0;
 }
 
@@ -2184,6 +2351,7 @@ static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_
        stalls Windows startup and Windows exits (System_Exit). Wait for the
        first IOCTL_NVX_INIT_GSP from a normal thread context instead. */
     NvxShimLog("NVX [OPENRM]: RM attach waits for IOCTL_NVX_INIT_GSP.\n");
+    NvxShimLogFlush();
     return 0;
 #endif
 }
@@ -2193,21 +2361,14 @@ static uint32_t __cdecl NvxVxDInitCompleteOnLargeStack(uint32_t unused1, uint32_
    (bit 10) on the NVIDIA display function so the line stays quiet. */
 static void NvxMaskGpuIntx(void)
 {
-    uint8_t dev, func;
-    for (dev = 0; dev < 32; ++dev) {
-        for (func = 0; func < 8; ++func) {
-            uint32_t id = PciReadConfig32(0, dev, func, 0x00);
-            uint32_t cls = PciReadConfig32(0, dev, func, 0x08);
-            if ((id & 0xffffU) == 0x10deU && ((cls >> 16) & 0xffffU) == 0x0300U) {
-                uint32_t cmd = PciReadConfig32(0, dev, func, 0x04);
-                #if defined(NVX_WIN98_DIAG_CLEAR_BUSMASTER)
-                cmd &= ~0x0004U;   /* diagnostic: stop all GPU DMA */
+    uint8_t bus, dev, func;
+    if (NvxFindGpuFunction(&bus, &dev, &func)) {
+        uint32_t cmd = PciReadConfig32(bus, dev, func, 0x04);
+#if defined(NVX_WIN98_DIAG_CLEAR_BUSMASTER)
+        cmd &= ~0x0004U;   /* diagnostic: stop all GPU DMA */
 #endif
-                PciWriteConfig32(0, dev, func, 0x04, cmd | 0x0400U);
-                NvxShimLog("NVX [SHIM]: GPU INTx masked via PCI command bit 10.\n");
-                return;
-            }
-        }
+        PciWriteConfig32(bus, dev, func, 0x04, cmd | 0x0400U);
+        NvxShimLog("NVX [SHIM]: GPU INTx masked via PCI command bit 10.\n");
     }
 }
 
@@ -2227,10 +2388,14 @@ static int NvxVxDEnsureAttached(void)
     if (!__sync_bool_compare_and_swap(&attachBusy, 0, 1))
         return 0;   /* another caller is already attaching */
     NvxShimLog("NVX [OPENRM]: firmware/DLL/RM attach in caller context.\n");
+    NvxShimLogFlush();
     NvxEnsureLargeStack();
     (void)_NvxCallOnLargeStack((void *)NvxInitWorkBody, 0, 0);
     NvxMaskGpuIntx();
-    NvxShimLog("NVX [OPENRM]: attach in caller context finished.\n");
+    NvxShimLog("NVX [OPENRM]: attach in caller context finished, attached=");
+    NvxShimLogHex((uint32_t)g_NvxOpenRmAttached);
+    NvxShimLog("\n");
+    NvxShimLogFlush();
     __sync_lock_release(&attachBusy);
     return g_NvxOpenRmAttached ? 1 : 0;
 }
@@ -2677,6 +2842,13 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
         } else {
             clientRegs->eax = 0;
         }
+        NvxShimLog("NVX [PM]: QueryNativeMode -> ");
+        NvxShimLogHex(clientRegs->eax);
+        NvxShimLog(" attached=");
+        NvxShimLogHex((uint32_t)g_NvxOpenRmAttached);
+        NvxShimLog(" monitors=");
+        NvxShimLogHex(g_pPrimaryDevExt ? (uint32_t)g_PrimaryDevExt.MonitorCount : 0xFFFFFFFFU);
+        NvxShimLog("\n");
     } else if (clientRegs && clientRegs->ebx == 9U) {
         /* EnumNativeMode: ecx = index; eax = (w<<16)|h, 0 past the end. */
         PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
@@ -2721,6 +2893,7 @@ void NvxVxDPMDispatch(uint32_t vmHandle, NVX_CLIENT_REGS32 *clientRegs) {
     NvxEnsureLargeStack();
     (void)_NvxCallOnLargeStack((void *)NvxVxDPMDispatchBody, vmHandle,
                                (uint32_t)(uintptr_t)clientRegs);
+    NvxShimLogFlush();
 }
 
 /* Per-process DIOC handle counts: when the last handle of a process closes,
@@ -2918,6 +3091,10 @@ int NvxVxDDeviceIoControl(DIOCParams *params) {
         return (int)NvxVxDDeviceIoControlBody((uint32_t)(uintptr_t)params, 0);
     }
     NvxEnsureLargeStack();
-    return (int)_NvxCallOnLargeStack((void *)NvxVxDDeviceIoControlBody,
-                                     (uint32_t)(uintptr_t)params, 0);
+    {
+        int rc = (int)_NvxCallOnLargeStack((void *)NvxVxDDeviceIoControlBody,
+                                           (uint32_t)(uintptr_t)params, 0);
+        NvxShimLogFlush();
+        return rc;
+    }
 }

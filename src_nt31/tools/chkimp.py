@@ -1,14 +1,43 @@
 #!/usr/bin/env python3
-"""chkimp.py <winvbe.sys> : the i386 miniport must load on Windows NT 3.1 -
+"""chkimp.py <driver.sys> : the i386 miniport must load on Windows NT 3.1 -
 every import has to exist in NT 3.1's VIDEOPRT.SYS / NTOSKRNL.EXE.
 Functions of later versions are looked up at run time instead
 (VIDEO_PORT_CONFIG_INFO.VideoPortGetProcAddress, Windows 2000 and later)."""
 import struct, sys
 
 NT31_VIDEOPRT = set(['VideoPortCompareMemory', 'VideoPortDisableInterrupt', 'VideoPortEnableInterrupt', 'VideoPortFreeDeviceBase', 'VideoPortGetDeviceBase', 'VideoPortGetDeviceData', 'VideoPortGetRegistryParameters', 'VideoPortInitialize', 'VideoPortInt10', 'VideoPortLogError', 'VideoPortMapMemory', 'VideoPortMoveMemory', 'VideoPortReadPortBufferUchar', 'VideoPortReadPortBufferUlong', 'VideoPortReadPortBufferUshort', 'VideoPortReadPortUchar', 'VideoPortReadPortUlong', 'VideoPortReadPortUshort', 'VideoPortReadRegisterBufferUchar', 'VideoPortReadRegisterBufferUlong', 'VideoPortReadRegisterBufferUshort', 'VideoPortReadRegisterUchar', 'VideoPortReadRegisterUlong', 'VideoPortReadRegisterUshort', 'VideoPortScanRom', 'VideoPortSetRegistryParameters', 'VideoPortSetTrappedEmulatorPorts', 'VideoPortStallExecution', 'VideoPortSynchronizeExecution', 'VideoPortUnmapMemory', 'VideoPortVerifyAccessRanges', 'VideoPortWritePortBufferUchar', 'VideoPortWritePortBufferUlong', 'VideoPortWritePortBufferUshort', 'VideoPortWritePortUchar', 'VideoPortWritePortUlong', 'VideoPortWritePortUshort', 'VideoPortWriteRegisterBufferUchar', 'VideoPortWriteRegisterBufferUlong', 'VideoPortWriteRegisterBufferUshort', 'VideoPortWriteRegisterUchar', 'VideoPortWriteRegisterUlong', 'VideoPortWriteRegisterUshort', 'VideoPortZeroMemory'])
-# NTOSKRNL.EXE imports checked against NT 3.1 (add new ones only after checking)
-NT31_NTOSKRNL = {"IoGetCurrentProcess", "MmIsAddressValid", "ZwOpenKey", "ZwSetValueKey", "ZwClose",
-                 "ExAllocatePool", "ExFreePool", "MmMapIoSpace", "MmUnmapIoSpace"}  # checked against NT 3.1 NTOSKRNL.EXE
+# The first allowlist only covered imports used by WINVBE and incorrectly
+# treated every other NTOSKRNL import as absent. This set also includes the
+# kernel exports whose histories begin in NT 3.1. Version history reference:
+# https://geoff.blahaj.beauty/studies/windows/km/ntoskrnl/api/index.htm
+# Keep APIs first exported in 3.5/3.51/4.0 out of this list; those need a real
+# NT 3.1 implementation or a call-site port, not an allowlist exception.
+NT31_NTOSKRNL = {
+    "DbgBreakPoint",
+    "ExAcquireResourceExclusive", "ExAcquireResourceShared",
+    "ExAllocatePool", "ExDeleteResource", "ExFreePool",
+    "ExInitializeResource", "ExQueueWorkItem", "ExReleaseResource",
+    "IoAllocateMdl", "IoFreeMdl", "IoGetCurrentProcess",
+    "KeAttachProcess", "KeBugCheckEx", "KeCancelTimer",
+    "KeDelayExecutionThread", "KeDetachProcess", "KeInitializeDpc",
+    "KeInitializeEvent", "KeInitializeMutex", "KeInitializeSemaphore",
+    "KeGetCurrentThread", "KeInitializeSpinLock", "KeInitializeTimer",
+    "KeInsertQueueDpc",
+    "KeLeaveCriticalRegion", "KeReleaseMutex", "KeReleaseSemaphore",
+    "KeResetEvent", "KeSetEvent", "KeSetTimer", "KeWaitForSingleObject",
+    "MmAllocateContiguousMemory", "MmBuildMdlForNonPagedPool",
+    "MmFreeContiguousMemory", "MmGetPhysicalAddress", "MmIsAddressValid",
+    "MmMapIoSpace", "MmMapLockedPages", "MmProbeAndLockPages",
+    "MmUnmapIoSpace", "MmUnmapLockedPages", "MmUnlockPages",
+    "ObDereferenceObject", "ObReferenceObjectByPointer", "RtlRandom",
+    "ZwClose", "ZwCreateFile",
+    "ZwOpenKey", "ZwSetValueKey", "ZwWriteFile", "_vsnprintf",
+    # NT 3.1 kernel data exports.
+    "KdDebuggerEnabled", "KeNumberProcessors",
+}
+NT31_HAL = {
+    "KeAcquireSpinLock", "KeLowerIrql", "KeRaiseIrql", "KeReleaseSpinLock",
+}
 
 def main(p):
     d = open(p, 'rb').read()
@@ -36,7 +65,9 @@ def main(p):
         if not name:
             break
         dll = cstr(r(name)).lower()
-        allow = NT31_VIDEOPRT if dll == 'videoprt.sys' else NT31_NTOSKRNL if dll == 'ntoskrnl.exe' else set()
+        allow = (NT31_VIDEOPRT if dll == 'videoprt.sys' else
+                 NT31_NTOSKRNL if dll == 'ntoskrnl.exe' else
+                 NT31_HAL if dll == 'hal.dll' else set())
         t = r(oft or ft)
         while True:
             v = struct.unpack_from('<I', d, t)[0]
@@ -48,7 +79,7 @@ def main(p):
             t += 4
         io += 20
     if bad:
-        print('%s: imports missing on Windows NT 3.1: %s' % (p, ', '.join(bad)))
+        print('%s: imports not verified for Windows NT 3.1: %s' % (p, ', '.join(bad)))
         sys.exit(1)
 
 main(sys.argv[1])

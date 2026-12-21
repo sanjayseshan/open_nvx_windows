@@ -8,6 +8,7 @@ PYTHON ?= python3
 NT31_DIR = vendor/winvbe_nt
 OUT_DIR = build
 DIST_DIR = ../dist_nt31
+NVX_OUT_DIR = $(OUT_DIR)/nvx/openrm
 KFLAGS = -O2 -fno-common -fno-zero-initialized-in-bss -ffreestanding \
 	-fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables \
 	-mno-sse -mno-mmx -mno-stack-arg-probe -fno-builtin -Wall \
@@ -21,16 +22,27 @@ $(OUT_DIR):
 
 $(OUT_DIR)/nvx_nt31_timing_shim.o: nvx_nt31_shim.c ../src_driver/miniport.h | $(OUT_DIR)
 	$(CC32) -Wall -Wextra -O2 -m32 -fno-builtin -fno-stack-protector \
-		-DNVX_NT31=1 -I../src_driver -c $< -o $@
+		-D_X86_=1 -DNVX_NT31=1 -I../src_driver -c $< -o $@
 
 $(OUT_DIR)/nvx_nt4_shim_nt31.o: ../src_nt4/nvx_nt4_shim.c nvx_nt31_shim.c | $(OUT_DIR)
 	$(CC32) -Wall -Wextra -O2 -m32 -fno-builtin -fno-stack-protector \
 		-DKeGetCurrentIrql=NvxNt31GetCurrentIrql \
 		-DExAllocatePoolWithTag=NvxNt31AllocatePoolWithTag \
+		-DKeClearEvent=NvxNt31ClearEvent \
+		-DKfAcquireSpinLock=NvxNt31KfAcquireSpinLock \
+		-DKfReleaseSpinLock=NvxNt31KfReleaseSpinLock \
+		-DPsGetCurrentProcessId=NvxNt31GetCurrentProcessId \
+		-DPsGetCurrentThreadId=NvxNt31GetCurrentThreadId \
+		-DPsGetVersion=NvxNt31GetVersion \
+		-DObfReferenceObject=NvxNt31ReferenceObject \
+		-DObfDereferenceObject=NvxNt31DereferenceObject \
 		-DKeQueryPerformanceCounter=NvxNt31QueryPerformanceCounter \
 		-DKeQuerySystemTime=NvxNt31QuerySystemTime -c $< -o $@
 
-nvx-shim: $(OUT_DIR)/nvx_nt31_timing_shim.o $(OUT_DIR)/nvx_nt4_shim_nt31.o
+$(OUT_DIR)/libnt31.a: ntoskrnl_nt31.def | $(OUT_DIR)
+	$(DLLTOOL32) -k -d $< -l $@
+
+nvx-shim: $(OUT_DIR)/nvx_nt31_timing_shim.o $(OUT_DIR)/nvx_nt4_shim_nt31.o $(OUT_DIR)/libnt31.a
 
 $(OUT_DIR)/obj/i386.x: | $(OUT_DIR)
 	$(PYTHON) tools/mkld.py $(LD32) $@
@@ -110,6 +122,22 @@ dist: all
 	cp -a tools $(DIST_DIR)/BUILD-TOOLS
 	cp -f Makefile $(DIST_DIR)/BUILD-MAKEFILE
 	printf 'WINVBE 1.3, ages2001, commit aca0a2c602f393c73e80c328ceea1a1f67ceda41\nNT 3.1 native VBE miniport and CSRSS display driver.\nBuilt locally from the included GPL-3.0 source.\n' > $(DIST_DIR)/BUILD-INFO.txt
+
+# Experimental NVX miniport build. Its CSRSS DDI is the NT3X WINVBE display
+# driver; the NVX miniport uses the same VideoPortInt10/VBE framebuffer path.
+.PHONY: nvx dist-nvx
+nvx:
+	$(MAKE) -C ../src_driver openrm-nt31-nvx-driver \
+		OPENRM_NT31_NVX_OUT="$(abspath $(NVX_OUT_DIR))"
+
+dist-nvx: dist nvx
+	mkdir -p $(DIST_DIR)/NVX
+	$(PYTHON) tools/nt31_nvxpkg.py $(DIST_DIR)/OEMSETUP.INF $(DIST_DIR)/NVX/OEMSETUP.INF
+	cp -f $(NVX_OUT_DIR)/nvxmp-openrm32.sys $(DIST_DIR)/NVX/WINVBE.SYS
+	cp -f $(OUT_DIR)/WINVBE.DLL $(DIST_DIR)/NVX/WINVBE.DLL
+	cp -f vendor/WINVBE_LICENSE $(DIST_DIR)/NVX/LICENSE
+	printf 'Experimental NVX NT 3.1 miniport using the WINVBE NT3X display DDI.\nOffers VBE 8/15/16/24/32-bpp modes; 8-bpp palettes use VBE 4F09. Scans NVIDIA display functions and matches the VBE linear framebuffer to the active NVIDIA BAR1. NVIDIA PCI BARs are not resized or rewritten. No OpenRM startup or acceleration is enabled.\nNT 3.1 imports were audited; PE is about 10 MiB. Runtime boot is not yet verified.\nInstall this folder using NT Setup Display > Other to try the NVX shim miniport.\n' > $(DIST_DIR)/NVX/README.txt
+	printf 'Experimental NVX VBE miniport is included under NVX/; runtime is unverified.\n' >> $(DIST_DIR)/BUILD-INFO.txt
 
 clean:
 	rm -rf $(OUT_DIR) $(DIST_DIR)

@@ -13,6 +13,10 @@ optional_size = struct.unpack_from("<H", data, pe + 20)[0]
 optional = pe + 24
 if "noentry" in options:
     struct.pack_into("<I", data, optional + 16, 0)
+# NT 3.1's loader must not see the generic NT 4.0 OS version emitted by
+# the shared OpenRM link. Match ages2001's NT 3.x images (1.0 here); the
+# NT 3.10 target ABI is represented separately by SubsystemVersion.
+struct.pack_into("<HH", data, optional + 40, 1, 0)
 struct.pack_into("<I", data, optional + 64, 0)
 data[optional + 2] = 3
 data[optional + 3] = 10

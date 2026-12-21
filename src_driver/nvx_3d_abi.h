@@ -64,6 +64,28 @@ typedef struct NVX_SCANOUT_UPLOAD {
     uint8_t Data[1];
 } NVX_SCANOUT_UPLOAD;
 #define NVX_SCANOUT_UPLOAD_MAX_BYTES 0x0000F000U
+/* IOCTL_NVX_WDDM_SEGMENT: allocate (once) the WDDM VRAM segment under the OpenRM client. In: Bytes. */
+typedef struct NVX_WDDM_SEGMENT {
+    uint64_t Bytes;
+    uint64_t CpuVa;       /* out: kernel BAR1 mapping */
+    uint64_t GpuVa;       /* out: segment base in the GSP graphics VA space */
+    uint64_t BarOffset;   /* out: offset of the segment inside BAR1 */
+    uint32_t Client;      /* out: RM client owning Memory (share/dup source for NVKMS) */
+    uint32_t Memory;      /* out: RM memory handle */
+} NVX_WDDM_SEGMENT;
+
+
+/* IOCTL_NVX_WDDM_FLIP input: scan out Width x Height at Offset/Pitch of the RM memory object RmMemory (owned by RmClient). */
+typedef struct NVX_WDDM_FLIP {
+    uint32_t RmClient;
+    uint32_t RmMemory;
+    uint64_t MemoryBytes;
+    uint64_t Offset;
+    uint32_t Pitch;
+    uint32_t Width;
+    uint32_t Height;
+    uint32_t Display;
+} NVX_WDDM_FLIP;
 #define NVX_3D_READBACK_BYTES (NVX_3D_READBACK_PIXELS * sizeof(uint32_t))
 
 #define NVX_3D_FEATURE_GR_CHANNEL       0x00000001U
@@ -1319,6 +1341,17 @@ Nvx3dValidatePresentCopy(const NVX_3D_PRESENT_COPY *request,
 }
 
 /* Bounded array, validated in full before submitting any rectangle. */
+/* IOCTL_NVX_WDDM_PRESENT: GPU copy of a linear GART buffer rectangle into the VRAM segment at DstOffset/DstPitch
+ * (the Copy.Destination* fields are relative to that surface; VisWidth/VisHeight bound it). */
+typedef struct NVX_WDDM_PRESENT {
+    NVX_3D_PRESENT_COPY Copy;
+    uint64_t DstOffset;
+    uint32_t DstPitch;
+    uint32_t VisWidth;
+    uint32_t VisHeight;
+    uint32_t Reserved;
+} NVX_WDDM_PRESENT;
+
 typedef struct NVX_3D_PRESENT_BATCH {
     uint32_t Size;
     uint32_t Version;

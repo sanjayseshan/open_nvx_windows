@@ -22,5 +22,8 @@ typedef struct {
 VP_STATUS VPAPI VideoPortQueryServices(PVOID extension, ULONG service, PVOID interface);
 BOOLEAN NvxVbeInitialize(PVOID extension);
 BOOLEAN NvxVbeSetMode(PVOID extension, ULONG index);
+BOOLEAN NvxVbeResetMode(PVOID extension);
+BOOLEAN NvxVbeSetColorRegisters(PVOID extension, const VOID *buffer,
+                                ULONG bufferLength);
 BOOLEAN NvxVbeSuccess(VP_STATUS status, ULONG eax);
 #endif

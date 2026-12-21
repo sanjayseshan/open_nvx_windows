@@ -22,7 +22,7 @@ Targets (default: all, or NVX_PACKAGE_TARGETS=all|xp):
   xp-x86 | 2k-x86     Build Windows 2000/XP/2003 x86 (XDDM) ZIP
   9x | win98          Build Windows 98 SE (experimental) ZIP
   nt4                 Build Windows NT 4.0 x86 (experimental) ZIP
-  nt31                Build Windows NT 3.1 x86 (experimental VBE/framebuffer) ZIP
+  nt31                Build Windows NT 3.1 VBE and experimental NVX ZIP
   vista | wddm        Build both vista-x64 and vista-x86
   vista-x64 | wddm-x64 Build Windows Vista+ x64 (WDDM experimental) ZIP
   vista-x86 | wddm-x86 Build Windows Vista+ x86 (WDDM experimental) ZIP
@@ -235,15 +235,19 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
     fi
 
     if [[ $WANT_NT31 -eq 1 ]]; then
-        echo '==> Building Windows NT 3.1 VBE miniport and CSRSS display driver'
-        make -C "$ROOT/src_nt31" clean all dist
+        echo '==> Building Windows NT 3.1 VBE and experimental NVX miniport packages'
+        make -C "$ROOT/src_nt31" clean all dist-nvx
     fi
 
     # 4. Win98 SE OpenRM driver and 3D stack (Mesa ICD, Nine, legacy DDraw/D3D)
     if [[ $WANT_9X -eq 1 ]]; then
         echo '==> Building Win98 SE OpenRM driver and 3D stack'
-        WIN98_ICD="$ROOT/dist_full/nvxogl32.dll"
-        [[ -s "$WIN98_ICD" ]] || WIN98_ICD="$ROOT/dist32/nvxogl32.dll"
+        # The Win98 package needs the Win98 DIOC-transport Mesa ICD (Win9x-safe
+        # imports), not the XP x86 ICD in dist_full. It is built into dist_win98
+        # and staged through a temp copy because src_win98/build.sh reinstalls it.
+        NVX_MESA_ARCH=x86 NVX_MESA_TRANSPORT=win98 "$ROOT/build/build_mesa_xp64.sh"
+        WIN98_ICD="$(mktemp "${TMPDIR:-/tmp}/nvxogl32-win98.XXXXXX")"
+        cp "$ROOT/dist_win98/nvxogl32.dll" "$WIN98_ICD"
         (
             set -a
             # shellcheck disable=SC1091
@@ -444,7 +448,7 @@ EOF
 fi
 
 if [[ $WANT_NT31 -eq 1 ]]; then
-    make_zip 'NVX-WindowsNT31-x86-VBE-framebuffer' "$ROOT/dist_nt31"
+    make_zip 'NVX-WindowsNT31-x86-VBE-and-NVX-experimental' "$ROOT/dist_nt31"
 fi
 
 if [[ $WANT_INSTALLER -eq 1 ]]; then

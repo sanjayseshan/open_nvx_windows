@@ -22,6 +22,7 @@ Firmware.Copy = 11
 [SourceDisksFiles]
 nvx.drv = 1
 nvx.vxd = 1
+nvxrm.dll = 1
 GSPGA10X.BIN = 1
 GSPTU10X.BIN = 1
 
@@ -222,6 +223,7 @@ UpdateInis= Driver.Inis
 [Driver.Copy]
 nvx.drv
 nvx.vxd
+nvxrm.dll
 
 [Firmware.Copy]
 GSPGA10X.BIN
