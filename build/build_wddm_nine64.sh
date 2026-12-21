@@ -13,13 +13,23 @@
 # src_wddm/Makefile calls it before linking nvx_umd64.dll.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="${NINE64_SRC:-$ROOT/build/cache/mesa64-nine-src}"
-B="${NINE64_BUILD:-$ROOT/build/cache/mesa64-nine-build}"
+# NVX_NINE_ARCH=x86 builds the 32-bit (WoW64) libraries for nvx_umd32.dll
+# (NINE32_SRC / NINE32_BUILD); the default x64 build is unchanged.
+NVX_NINE_ARCH="${NVX_NINE_ARCH:-x64}"
+if [ "$NVX_NINE_ARCH" = x86 ]; then
+    SRC="${NINE32_SRC:-$ROOT/build/cache/mesa32-nine-src}"
+    B="${NINE32_BUILD:-$ROOT/build/cache/mesa32-nine-build}"
+    BASE_INI="$ROOT/build/mesa_xp32.ini"
+else
+    SRC="${NINE64_SRC:-$ROOT/build/cache/mesa64-nine-src}"
+    B="${NINE64_BUILD:-$ROOT/build/cache/mesa64-nine-build}"
+    BASE_INI="$ROOT/build/mesa_xp64.ini"
+fi
 STAMP="$B/.nvx-nine64-ready"
 MESON="${MESON:-$(command -v meson || true)}"
 [ -n "$MESON" ] || { echo "meson not found in PATH (set MESON=...)" >&2; exit 1; }
 
-KEY="mesa=$(git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD) script=$(sha256sum "$0" | cut -d' ' -f1) meson=$("$MESON" --version) patches=$(cd "$ROOT" && cat build/mesa25_patch_series.txt patches/mesa9x/project/nvx_xf86drm.c $(cat build/mesa25_patch_series.txt) | sha256sum | cut -d' ' -f1)"
+KEY="$([ "$NVX_NINE_ARCH" = x86 ] && echo "arch=x86 ")mesa=$(git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD) script=$(sha256sum "$0" | cut -d' ' -f1) meson=$("$MESON" --version) patches=$(cd "$ROOT" && cat build/mesa25_patch_series.txt patches/mesa9x/project/nvx_xf86drm.c $(cat build/mesa25_patch_series.txt) | sha256sum | cut -d' ' -f1)"
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$KEY" ]; then
     exit 0
 fi
@@ -37,7 +47,7 @@ while IFS= read -r rel; do
 done < "$ROOT/build/mesa25_patch_series.txt"
 cp "$ROOT/patches/mesa9x/project/nvx_xf86drm.c" "$SRC/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c"
 CROSS="$B.cross.ini"
-python3 - "$ROOT/build/mesa_xp64.ini" "$CROSS" "$ROOT/patches/mesa9x/project/xp_include" <<'EOF2'
+python3 - "$BASE_INI" "$CROSS" "$ROOT/patches/mesa9x/project/xp_include" <<'EOF2'
 import sys
 from pathlib import Path
 src, dst, inc = sys.argv[1:]

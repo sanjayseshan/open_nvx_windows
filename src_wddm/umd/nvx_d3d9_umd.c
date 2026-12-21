@@ -93,9 +93,34 @@ static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long 
 }
 
 /* Generic logging stub: x64 passes the first four arguments in registers, so one signature covers every DDI. */
+/* x86 is stdcall (the callee pops its arguments), so the stub must take exactly what the runtime pushes: every device DDI stubbed here is
+ * (HANDLE hDevice, const ARGS *pData). */
+#ifdef _X86_
+#define NVX_STUB(name) \
+    static __attribute__((unused)) HRESULT APIENTRY NvxUmd_##name(void *a, void *b) \
+    { NvxUmdLog(#name, (unsigned long long)(ULONG_PTR)a, (unsigned long long)(ULONG_PTR)b); return S_OK; }
+#else
 #define NVX_STUB(name) \
     static __attribute__((unused)) HRESULT APIENTRY NvxUmd_##name(void *a, void *b, void *c, void *d) \
     { (void)c; (void)d; NvxUmdLog(#name, (unsigned long long)(ULONG_PTR)a, (unsigned long long)(ULONG_PTR)b); return S_OK; }
+#endif
+
+
+/* DXVA / video-processor / overlay / authenticated-channel / crypto DDIs are not implemented: fail honestly (none is advertised in
+ * the caps) instead of the logging stub that reported success. */
+#ifdef _X86_
+static HRESULT APIENTRY NvxUmd_Unsupported(void *a, void *b)
+{
+    (void)a; (void)b;
+    return E_NOTIMPL;
+}
+#else
+static HRESULT APIENTRY NvxUmd_Unsupported(void *a, void *b, void *c, void *d)
+{
+    (void)a; (void)b; (void)c; (void)d;
+    return E_NOTIMPL;
+}
+#endif
 
 NVX_STUB(pfnSetRenderState)
 NVX_STUB(pfnUpdateWInfo)
@@ -1883,6 +1908,98 @@ static HRESULT APIENTRY NvxUmdSetTransform(HANDLE hDevice, CONST D3DDDIARG_SETTR
     return S_OK;
 }
 
+static HRESULT APIENTRY NvxUmdSetMaterial(HANDLE hDevice, CONST D3DDDIARG_SETMATERIAL *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    /* D3DDDIARG_SETMATERIAL has the D3DMATERIAL9 layout (Diffuse, Ambient, Specular, Emissive, Power). */
+    IDirect3DDevice9_SetMaterial(dev->nine, (CONST D3DMATERIAL9 *)a);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdSetLight(HANDLE hDevice, CONST D3DDDIARG_SETLIGHT *a, CONST D3DDDI_LIGHT *light)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr = S_OK;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    switch (a->DataType) {
+    case D3DDDI_SETLIGHT_ENABLE:
+        hr = IDirect3DDevice9_LightEnable(dev->nine, a->Index, TRUE);
+        break;
+    case D3DDDI_SETLIGHT_DISABLE:
+        hr = IDirect3DDevice9_LightEnable(dev->nine, a->Index, FALSE);
+        break;
+    case D3DDDI_SETLIGHT_DATA:
+        /* D3DDDI_LIGHT has the D3DLIGHT9 layout. */
+        hr = light ? IDirect3DDevice9_SetLight(dev->nine, a->Index, (CONST D3DLIGHT9 *)light) : E_INVALIDARG;
+        break;
+    default:
+        hr = E_INVALIDARG;
+        break;
+    }
+    LeaveCriticalSection(&dev->lock);
+    return hr;
+}
+
+/* Nine keeps lights in a sparse table indexed by SetLight, so there is no per-index object to create or free. */
+static HRESULT APIENTRY NvxUmdCreateLight(HANDLE hDevice, CONST D3DDDIARG_CREATELIGHT *a)
+{
+    return (hDevice && a) ? S_OK : E_INVALIDARG;
+}
+
+static HRESULT APIENTRY NvxUmdDestroyLight(HANDLE hDevice, CONST D3DDDIARG_DESTROYLIGHT *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_LightEnable(dev->nine, a->Index, FALSE);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+static HRESULT APIENTRY NvxUmdMultiplyTransform(HANDLE hDevice, CONST D3DDDIARG_MULTIPLYTRANSFORM *a)
+{
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    if (!dev || !a)
+        return E_INVALIDARG;
+    EnterCriticalSection(&dev->lock);
+    IDirect3DDevice9_MultiplyTransform(dev->nine, a->TransformType, &a->Matrix);
+    LeaveCriticalSection(&dev->lock);
+    return S_OK;
+}
+
+/* Every allocation lives in the VRAM/GART segments the KMD manages; the D3D runtime only needs S_OK ("all resident"). */
+static HRESULT APIENTRY NvxUmdQueryResourceResidency(HANDLE hDevice, CONST D3DDDIARG_QUERYRESOURCERESIDENCY *a)
+{
+    return (hDevice && a) ? S_OK : E_INVALIDARG;
+}
+
+/* Exact-arity entries (x86 stdcall: the callee pops what the runtime pushed). Patches are not advertised in the caps. */
+static HRESULT APIENTRY NvxUmdDrawRectPatch(HANDLE hDevice, CONST D3DDDIARG_DRAWRECTPATCH *a, CONST D3DDDIRECTPATCH_INFO *i, CONST FLOAT *s)
+{
+    (void)hDevice; (void)a; (void)i; (void)s;
+    return E_NOTIMPL;
+}
+
+static HRESULT APIENTRY NvxUmdDrawTriPatch(HANDLE hDevice, CONST D3DDDIARG_DRAWTRIPATCH *a, CONST D3DDDITRIPATCH_INFO *i, CONST FLOAT *s)
+{
+    (void)hDevice; (void)a; (void)i; (void)s;
+    return E_NOTIMPL;
+}
+
+/* Palettized surfaces are not advertised (no P8 format in the format table), so there is no palette state to update. */
+static HRESULT APIENTRY NvxUmdUpdatePalette(HANDLE hDevice, CONST D3DDDIARG_UPDATEPALETTE *a, CONST PALETTEENTRY *e)
+{
+    (void)e;
+    return (hDevice && a) ? S_OK : E_INVALIDARG;
+}
+
 static HRESULT APIENTRY NvxUmdValidateDevice(HANDLE hDevice, D3DDDIARG_VALIDATETEXTURESTAGESTATE *a)
 {
     (void)hDevice;
@@ -2234,8 +2351,8 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnSetIndicesUm = NvxUmdSetIndicesUm;
     f->pfnDrawPrimitive = NvxUmdDrawPrimitive_T;
     f->pfnDrawIndexedPrimitive = NvxUmdDrawIndexedPrimitive_T;
-    f->pfnDrawRectPatch = (void *)NvxUmd_pfnDrawRectPatch;
-    f->pfnDrawTriPatch = (void *)NvxUmd_pfnDrawTriPatch;
+    f->pfnDrawRectPatch = NvxUmdDrawRectPatch;
+    f->pfnDrawTriPatch = NvxUmdDrawTriPatch;
     f->pfnDrawPrimitive2 = NvxUmdDrawPrimitive2_T;
     f->pfnDrawIndexedPrimitive2 = NvxUmdDrawIndexedPrimitive2_T;
     f->pfnVolBlt = (void *)NvxUmd_pfnVolBlt;
@@ -2244,17 +2361,17 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnStateSet = NvxUmdStateSet;
     f->pfnSetPriority = (void *)NvxUmd_pfnSetPriority;
     f->pfnClear = NvxUmdClear_T;
-    f->pfnUpdatePalette = (void *)NvxUmd_pfnUpdatePalette;
+    f->pfnUpdatePalette = NvxUmdUpdatePalette;
     f->pfnSetPalette = (void *)NvxUmd_pfnSetPalette;
     f->pfnSetVertexShaderConst = NvxUmdSetVsConstF;
-    f->pfnMultiplyTransform = (void *)NvxUmd_pfnMultiplyTransform;
+    f->pfnMultiplyTransform = NvxUmdMultiplyTransform;
     f->pfnSetTransform = NvxUmdSetTransform;
     f->pfnSetViewport = NvxUmdSetViewport;
     f->pfnSetZRange = NvxUmdSetZRange;
-    f->pfnSetMaterial = (void *)NvxUmd_pfnSetMaterial;
-    f->pfnSetLight = (void *)NvxUmd_pfnSetLight;
-    f->pfnCreateLight = (void *)NvxUmd_pfnCreateLight;
-    f->pfnDestroyLight = (void *)NvxUmd_pfnDestroyLight;
+    f->pfnSetMaterial = NvxUmdSetMaterial;
+    f->pfnSetLight = NvxUmdSetLight;
+    f->pfnCreateLight = NvxUmdCreateLight;
+    f->pfnDestroyLight = NvxUmdDestroyLight;
     f->pfnSetClipPlane = NvxUmdSetClipPlane;
     f->pfnGetInfo = NvxUmdGetInfo;
     f->pfnLock = NvxUmdLock_T;
@@ -2292,56 +2409,56 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnSetPixelShaderConstB = NvxUmdSetPsConstB;
     f->pfnCreatePixelShader = NvxUmdCreatePixelShader;
     f->pfnDeletePixelShader = NvxUmdDeletePixelShader;
-    f->pfnCreateDecodeDevice = (void *)NvxUmd_pfnCreateDecodeDevice;
-    f->pfnDestroyDecodeDevice = (void *)NvxUmd_pfnDestroyDecodeDevice;
-    f->pfnSetDecodeRenderTarget = (void *)NvxUmd_pfnSetDecodeRenderTarget;
-    f->pfnDecodeBeginFrame = (void *)NvxUmd_pfnDecodeBeginFrame;
-    f->pfnDecodeEndFrame = (void *)NvxUmd_pfnDecodeEndFrame;
-    f->pfnDecodeExecute = (void *)NvxUmd_pfnDecodeExecute;
-    f->pfnDecodeExtensionExecute = (void *)NvxUmd_pfnDecodeExtensionExecute;
-    f->pfnCreateVideoProcessDevice = (void *)NvxUmd_pfnCreateVideoProcessDevice;
-    f->pfnDestroyVideoProcessDevice = (void *)NvxUmd_pfnDestroyVideoProcessDevice;
-    f->pfnVideoProcessBeginFrame = (void *)NvxUmd_pfnVideoProcessBeginFrame;
-    f->pfnVideoProcessEndFrame = (void *)NvxUmd_pfnVideoProcessEndFrame;
-    f->pfnSetVideoProcessRenderTarget = (void *)NvxUmd_pfnSetVideoProcessRenderTarget;
-    f->pfnVideoProcessBlt = (void *)NvxUmd_pfnVideoProcessBlt;
-    f->pfnCreateExtensionDevice = (void *)NvxUmd_pfnCreateExtensionDevice;
-    f->pfnDestroyExtensionDevice = (void *)NvxUmd_pfnDestroyExtensionDevice;
-    f->pfnExtensionExecute = (void *)NvxUmd_pfnExtensionExecute;
-    f->pfnCreateOverlay = (void *)NvxUmd_pfnCreateOverlay;
-    f->pfnUpdateOverlay = (void *)NvxUmd_pfnUpdateOverlay;
-    f->pfnFlipOverlay = (void *)NvxUmd_pfnFlipOverlay;
-    f->pfnGetOverlayColorControls = (void *)NvxUmd_pfnGetOverlayColorControls;
-    f->pfnSetOverlayColorControls = (void *)NvxUmd_pfnSetOverlayColorControls;
-    f->pfnDestroyOverlay = (void *)NvxUmd_pfnDestroyOverlay;
-    f->pfnQueryResourceResidency = (void *)NvxUmd_pfnQueryResourceResidency;
+    f->pfnCreateDecodeDevice = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyDecodeDevice = (void *)NvxUmd_Unsupported;
+    f->pfnSetDecodeRenderTarget = (void *)NvxUmd_Unsupported;
+    f->pfnDecodeBeginFrame = (void *)NvxUmd_Unsupported;
+    f->pfnDecodeEndFrame = (void *)NvxUmd_Unsupported;
+    f->pfnDecodeExecute = (void *)NvxUmd_Unsupported;
+    f->pfnDecodeExtensionExecute = (void *)NvxUmd_Unsupported;
+    f->pfnCreateVideoProcessDevice = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyVideoProcessDevice = (void *)NvxUmd_Unsupported;
+    f->pfnVideoProcessBeginFrame = (void *)NvxUmd_Unsupported;
+    f->pfnVideoProcessEndFrame = (void *)NvxUmd_Unsupported;
+    f->pfnSetVideoProcessRenderTarget = (void *)NvxUmd_Unsupported;
+    f->pfnVideoProcessBlt = (void *)NvxUmd_Unsupported;
+    f->pfnCreateExtensionDevice = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyExtensionDevice = (void *)NvxUmd_Unsupported;
+    f->pfnExtensionExecute = (void *)NvxUmd_Unsupported;
+    f->pfnCreateOverlay = (void *)NvxUmd_Unsupported;
+    f->pfnUpdateOverlay = (void *)NvxUmd_Unsupported;
+    f->pfnFlipOverlay = (void *)NvxUmd_Unsupported;
+    f->pfnGetOverlayColorControls = (void *)NvxUmd_Unsupported;
+    f->pfnSetOverlayColorControls = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyOverlay = (void *)NvxUmd_Unsupported;
+    f->pfnQueryResourceResidency = NvxUmdQueryResourceResidency;
     f->pfnOpenResource = NvxUmdOpenResource;
     f->pfnGetCaptureAllocationHandle = (void *)NvxUmd_pfnGetCaptureAllocationHandle;
     f->pfnCaptureToSysMem = (void *)NvxUmd_pfnCaptureToSysMem;
     f->pfnLockAsync = (void *)NvxUmd_pfnLockAsync;
     f->pfnUnlockAsync = (void *)NvxUmd_pfnUnlockAsync;
     f->pfnRename = (void *)NvxUmd_pfnRename;
-    f->pfnCreateVideoProcessor = (void *)NvxUmd_pfnCreateVideoProcessor;
-    f->pfnSetVideoProcessBltState = (void *)NvxUmd_pfnSetVideoProcessBltState;
-    f->pfnGetVideoProcessBltStatePrivate = (void *)NvxUmd_pfnGetVideoProcessBltStatePrivate;
-    f->pfnSetVideoProcessStreamState = (void *)NvxUmd_pfnSetVideoProcessStreamState;
-    f->pfnGetVideoProcessStreamStatePrivate = (void *)NvxUmd_pfnGetVideoProcessStreamStatePrivate;
-    f->pfnVideoProcessBltHD = (void *)NvxUmd_pfnVideoProcessBltHD;
-    f->pfnDestroyVideoProcessor = (void *)NvxUmd_pfnDestroyVideoProcessor;
-    f->pfnCreateAuthenticatedChannel = (void *)NvxUmd_pfnCreateAuthenticatedChannel;
-    f->pfnAuthenticatedChannelKeyExchange = (void *)NvxUmd_pfnAuthenticatedChannelKeyExchange;
-    f->pfnQueryAuthenticatedChannel = (void *)NvxUmd_pfnQueryAuthenticatedChannel;
-    f->pfnConfigureAuthenticatedChannel = (void *)NvxUmd_pfnConfigureAuthenticatedChannel;
-    f->pfnDestroyAuthenticatedChannel = (void *)NvxUmd_pfnDestroyAuthenticatedChannel;
-    f->pfnCreateCryptoSession = (void *)NvxUmd_pfnCreateCryptoSession;
-    f->pfnCryptoSessionKeyExchange = (void *)NvxUmd_pfnCryptoSessionKeyExchange;
-    f->pfnDestroyCryptoSession = (void *)NvxUmd_pfnDestroyCryptoSession;
-    f->pfnEncryptionBlt = (void *)NvxUmd_pfnEncryptionBlt;
+    f->pfnCreateVideoProcessor = (void *)NvxUmd_Unsupported;
+    f->pfnSetVideoProcessBltState = (void *)NvxUmd_Unsupported;
+    f->pfnGetVideoProcessBltStatePrivate = (void *)NvxUmd_Unsupported;
+    f->pfnSetVideoProcessStreamState = (void *)NvxUmd_Unsupported;
+    f->pfnGetVideoProcessStreamStatePrivate = (void *)NvxUmd_Unsupported;
+    f->pfnVideoProcessBltHD = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyVideoProcessor = (void *)NvxUmd_Unsupported;
+    f->pfnCreateAuthenticatedChannel = (void *)NvxUmd_Unsupported;
+    f->pfnAuthenticatedChannelKeyExchange = (void *)NvxUmd_Unsupported;
+    f->pfnQueryAuthenticatedChannel = (void *)NvxUmd_Unsupported;
+    f->pfnConfigureAuthenticatedChannel = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyAuthenticatedChannel = (void *)NvxUmd_Unsupported;
+    f->pfnCreateCryptoSession = (void *)NvxUmd_Unsupported;
+    f->pfnCryptoSessionKeyExchange = (void *)NvxUmd_Unsupported;
+    f->pfnDestroyCryptoSession = (void *)NvxUmd_Unsupported;
+    f->pfnEncryptionBlt = (void *)NvxUmd_Unsupported;
     f->pfnGetPitch = (void *)NvxUmd_pfnGetPitch;
-    f->pfnStartSessionKeyRefresh = (void *)NvxUmd_pfnStartSessionKeyRefresh;
-    f->pfnFinishSessionKeyRefresh = (void *)NvxUmd_pfnFinishSessionKeyRefresh;
-    f->pfnGetEncryptionBltKey = (void *)NvxUmd_pfnGetEncryptionBltKey;
-    f->pfnDecryptionBlt = (void *)NvxUmd_pfnDecryptionBlt;
+    f->pfnStartSessionKeyRefresh = (void *)NvxUmd_Unsupported;
+    f->pfnFinishSessionKeyRefresh = (void *)NvxUmd_Unsupported;
+    f->pfnGetEncryptionBltKey = (void *)NvxUmd_Unsupported;
+    f->pfnDecryptionBlt = (void *)NvxUmd_Unsupported;
     f->pfnResolveSharedResource = (void *)NvxUmd_pfnResolveSharedResource;
     f->pfnDestroyDevice = NvxUmdDestroyDevice;
     a->hDevice = (HANDLE)dev;
@@ -2597,6 +2714,17 @@ static HRESULT APIENTRY NvxUmdGetCaps(HANDLE hAdapter, CONST D3DDDIARG_GETCAPS *
     case D3DDDICAPS_GETD3DQUERYDATA:
         if (g->DataSize >= sizeof(D3DDDIQUERYTYPE))
             *(D3DDDIQUERYTYPE *)g->pData = D3DDDIQUERYTYPE_EVENT;
+        return S_OK;
+    case D3DDDICAPS_GETD3D3CAPS:
+    case D3DDDICAPS_GETD3D5CAPS:
+    case D3DDDICAPS_GETD3D6CAPS:
+    case D3DDDICAPS_GETD3D7CAPS:
+    case D3DDDICAPS_GETD3D8CAPS:
+        /* Legacy DirectDraw/D3D3-8 capability blocks (D3DHAL_GLOBALDRIVERDATA, D3DHAL_D3DEXTENDEDCAPS, ...) all start with dwSize.
+         * A zeroed block with dwSize 0 sent 32-bit ddraw.dll (dxdiag) into a NULL write; fill it as an empty, correctly sized block
+         * (no fixed-function D3D<=7 hardware caps are advertised; D3D9 goes through GETD3D9CAPS). */
+        if (g->pData && g->DataSize >= sizeof(UINT))
+            *(UINT *)g->pData = g->DataSize;
         return S_OK;
     default:
         return S_OK; /* zero-filled */

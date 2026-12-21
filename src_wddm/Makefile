@@ -107,8 +107,31 @@ $(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_
 	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) \
 		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
 
-$(OUT_DIR)/nvx_umd32.dll: umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c include/wddm_shim_abi.h | $(OUT_DIR)
-	$(CC32) $(CFLAGS_UMD) -m32 -Wl,--kill-at -o $@ umd/nvx_wddm_umd.c umd/wddm_nine_winsys.c
+# 32-bit (WoW64) UMD: the same Nine + nouveau (nvc0) UMD as nvx_umd64.dll, built against the x86 Mesa libraries
+# produced by NVX_NINE_ARCH=x86 ../build/build_wddm_nine64.sh. 32-bit Direct3D9/DirectDraw (dxdiag, games) loads it.
+NINE32_SRC ?= $(abspath ../build/cache/mesa32-nine-src)
+NINE32_BUILD ?= $(abspath ../build/cache/mesa32-nine-build)
+NINE32_STAMP = $(NINE32_BUILD)/.nvx-nine64-ready
+NINE32_INC = $(subst $(NINE64_BUILD),$(NINE32_BUILD),$(subst $(NINE64_SRC),$(NINE32_SRC),$(NINE64_INC)))
+NINE32_LIBS = $(subst $(NINE64_BUILD),$(NINE32_BUILD),$(NINE64_LIBS))
+.PHONY: nine32-libs
+nine32-libs:
+	NVX_NINE_ARCH=x86 NINE32_SRC=$(NINE32_SRC) NINE32_BUILD=$(NINE32_BUILD) ../build/build_wddm_nine64.sh
+$(NINE32_STAMP): nine32-libs
+
+NVXWS32_OBJS = $(OUT_DIR)/nvx_winsys32.o $(OUT_DIR)/nvx_nouveau_bo32.o $(OUT_DIR)/nvx_umd_trace32.o
+$(OUT_DIR)/nvx_winsys32.o: $(MESA_PROJ)/nvx_winsys.c $(MESA_PROJ)/nvx_winsys.h $(NINE32_STAMP) | $(OUT_DIR)
+	$(CC32) -c -O2 -Wall $(NINE32_INC) $(NINE64_DEFS) -o $@ $<
+$(OUT_DIR)/nvx_nouveau_bo32.o: $(MESA_PROJ)/nvx_nouveau_bo.c $(MESA_PROJ)/nvx_nouveau_bo.h $(NINE32_STAMP) | $(OUT_DIR)
+	$(CC32) -c -O2 -Wall $(NINE32_INC) $(NINE64_DEFS) -o $@ $<
+$(OUT_DIR)/nvx_umd_trace32.o: umd/nvx_umd_trace.c | $(OUT_DIR)
+	$(CC32) -c -O2 -Wall -o $@ $<
+$(OUT_DIR)/nine_bridge32.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(NINE32_STAMP) | $(OUT_DIR)
+	$(CC32) -c -O2 -Wall $(NINE32_INC) $(NINE64_DEFS) -Iumd -o $@ umd/nvx_nine_bridge.c
+
+$(OUT_DIR)/nvx_umd32.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) $(NINE32_STAMP) | $(OUT_DIR)
+	i686-w64-mingw32-gcc-posix -shared -O2 -Wall -Wno-unknown-pragmas -D_X86_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) \
+		-Wl,--start-group $(NINE32_LIBS) -Wl,--end-group -Wl,--kill-at -static-libgcc -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
 
 clean:
 	rm -rf $(OUT_DIR)
