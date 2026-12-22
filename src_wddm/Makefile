@@ -39,6 +39,15 @@ dist32: $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd32.dll
 	cp -f $(OUT_DIR)/nvx_wddm32.sys $(OUT_DIR)/nvx_umd32.dll $(DIST32_DIR)/
 	@if [ -f nvx_test.cer ]; then cp -f nvx_test.cer $(DIST32_DIR)/; fi
 
+# x86 package with the OpenRM-hosted KMD (build-only: no x86 Vista/7 guest has run it).
+.PHONY: dist32-hosted
+dist32-hosted: hosted32 $(OUT_DIR)/nvx_umd32.dll
+	mkdir -p $(DIST32_DIR)
+	cp -f nvx_wddm.inf $(DIST32_DIR)/
+	cp -f $(HOST_OUT32)/nvxmp-openrm32.sys $(DIST32_DIR)/nvx_wddm32.sys
+	cp -f $(OUT_DIR)/nvx_umd32.dll $(DIST32_DIR)/
+	@if [ -f nvx_test.cer ]; then cp -f nvx_test.cer $(DIST32_DIR)/; fi
+
 $(OUT_DIR):
 	mkdir -p $(OUT_DIR)
 
