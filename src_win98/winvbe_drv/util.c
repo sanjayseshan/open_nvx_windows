@@ -23,6 +23,7 @@ static char ini_app[]  = "WINVBE2";
 static char ini_app[]  = "WINVBE";
 #endif
 static char ini_file[] = "SYSTEM.INI";
+extern void nvx_log_vxd(const char *s);
 WORD dbg_port = 0x3F8;
 
 static void dbg_putc(char c)
@@ -134,6 +135,7 @@ void dbg_printf(const char *fmt, ...)
     *o = 0;
     va_end(ap);
     dbg_puts(out);
+    nvx_log_vxd(out);
 }
 
 WORD get_ini_int(const char *key, WORD def)

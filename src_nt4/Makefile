@@ -7,7 +7,7 @@ DIST_DIR = ../dist_nt4
 # NT4 miniport: the OpenRM link with nvx_nt4_shim.o (see package.sh), never
 # the XP x86 miniport.
 NT4_MINIPORT ?= $(OUT_DIR)/openrm/nvxmp-openrm32.sys
-NT4_DISPLAY ?= ../src_disp/nvxdisp32.dll
+NT4_DISPLAY ?= ../src_disp/nvxdisp_nt4.dll
 NT4_3D_DIR ?= ../dist_nt4_3d
 
 all: $(OUT_DIR)/nvx_nt4_shim.o

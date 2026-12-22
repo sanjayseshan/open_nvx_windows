@@ -693,6 +693,7 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG GspVirtualMemoryHandle;
     ULONG64 GspScratchGpuVa;
     ULONG64 GspVramGpuVa,GspVramMapBytes;
+    BOOLEAN GspSecondaryVaMapped;
     ULONG GspChannelGroupHandle;
     ULONG GspContextShareHandle;
     ULONG GspChannelHandle;
@@ -807,6 +808,10 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
                            NvU32 head, const NVX_DISPLAY_TIMING *timing,
                            NvU32 width, NvU32 height, NvU32 pitch,
                            NvU64 framebufferAddress);
+BOOLEAN nvx_openrm_evo_cursor_image(PNVX_DEVICE_EXTENSION owner, ULONG head,
+    const ULONG *argbPixels, ULONG width, ULONG height, BOOLEAN visible);
+BOOLEAN nvx_openrm_evo_cursor_move(PNVX_DEVICE_EXTENSION owner, ULONG head,
+    LONG x, LONG y);
 BOOLEAN nvx_nvkms_set_cursor_image(PNVX_DEVICE_EXTENSION owner,
                                    const ULONG *argbPixels, ULONG width,
                                    ULONG height, BOOLEAN visible,

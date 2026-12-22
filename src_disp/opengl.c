@@ -57,6 +57,30 @@ NvxDispReadTscLow(VOID)
 }
 #endif
 
+/* Remember where the OpenGL ICD last presented (union of consecutive copies),
+   so a later GDI repaint of that area can tell the window is gone. */
+static VOID
+NvxNoteGlPresent(PPDEV ppdev,const NVX_3D_PRESENT_COPY *c)
+{
+    LONGLONG now=NvxNow100ns();
+    RECTL r;
+    if(!c||!c->Width||!c->Height) return;
+    r.left=(LONG)c->DestinationX; r.top=(LONG)c->DestinationY;
+    r.right=r.left+(LONG)c->Width; r.bottom=r.top+(LONG)c->Height;
+    if(ppdev->GlSwapValid&&(now-ppdev->GlSwapTime)<NVX_GL_IDLE_100NS) {
+        RECTL *g=&ppdev->GlSwapRect;
+        if(r.left<g->left) g->left=r.left;
+        if(r.top<g->top) g->top=r.top;
+        if(r.right>g->right) g->right=r.right;
+        if(r.bottom>g->bottom) g->bottom=r.bottom;
+    } else {
+        ppdev->GlSwapRect=r;
+    }
+    ppdev->GlSwapValid=TRUE;
+    ppdev->GlTouched=FALSE;
+    ppdev->GlSwapTime=now;
+}
+
 ULONG APIENTRY
 DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
           ULONG cjOut,PVOID pvOut)
@@ -217,10 +241,17 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
         code=IOCTL_NVX_3D_UPLOAD_SPANS;break;
     case NVX_ESCAPE_3D_PRESENT_BATCH:
         if(!pvIn||cjIn!=sizeof(NVX_3D_PRESENT_BATCH)||cjOut||pvOut) return 0;
+        {
+            const NVX_3D_PRESENT_BATCH *pb=(const NVX_3D_PRESENT_BATCH *)pvIn;
+            ULONG ci;
+            for(ci=0;ci<pb->Count&&ci<NVX_3D_MAX_COPY_RECTS;ci++)
+                NvxNoteGlPresent(ppdev,&pb->Copies[ci]);
+        }
         code=IOCTL_NVX_3D_PRESENT_BATCH;break;
     case NVX_ESCAPE_3D_PRESENT_COPY:
         if(cjIn!=sizeof(NVX_3D_PRESENT_COPY)||!pvIn||cjOut||pvOut)
             return 0;
+        NvxNoteGlPresent(ppdev,(const NVX_3D_PRESENT_COPY *)pvIn);
         code=IOCTL_NVX_3D_PRESENT_COPY;break;
     case NVX_ESCAPE_3D_MAP_BUFFER:
         if(cjIn!=sizeof(NVX_3D_MAP_BUFFER)||!pvIn||
@@ -381,16 +412,63 @@ DrvDescribePixelFormat(
  * DrvSetPixelFormat:
  * Confirms pixel format selection on the surface.
  */
+/* Per-window state for tracking where a GL window has been. */
+typedef struct _NVX_GLWND {
+    RECTL last;
+} NVX_GLWND;
+
+/* GDI reports changes to a window that has a pixel format. The window's pixels
+   live only in VRAM, so when it is destroyed or moved the area it occupied has
+   to be rewritten from the GDI shadow; record it here and let the next upload
+   do the work (this runs under GDI locks and must stay cheap). */
+static VOID APIENTRY
+NvxGlWndChange(WNDOBJ *pwo, FLONG fl)
+{
+    NVX_GLWND *w;
+    PPDEV ppdev;
+
+    if (!pwo) return;
+    ppdev = pwo->psoOwner ? (PPDEV)pwo->psoOwner->dhpdev : NULL;
+    w = (NVX_GLWND *)pwo->pvConsumer;
+    if (fl & WOC_DELETE) {
+        if (w) {
+            if (ppdev) NvxMarkRegionDirty(ppdev, &w->last);
+            EngFreeMem(w);
+            WNDOBJ_vSetConsumer(pwo, NULL);
+        }
+        return;
+    }
+    if (fl & (WOC_RGN_CLIENT | WOC_RGN_CLIENT_DELTA | WOC_CHANGED)) {
+        if (!w) {
+            w = (NVX_GLWND *)EngAllocMem(FL_ZERO_MEMORY, sizeof(*w), ALLOC_TAG);
+            if (!w) return;
+            w->last = pwo->rclClient;
+            WNDOBJ_vSetConsumer(pwo, w);
+            return;
+        }
+        if (w->last.left != pwo->rclClient.left ||
+            w->last.top != pwo->rclClient.top ||
+            w->last.right != pwo->rclClient.right ||
+            w->last.bottom != pwo->rclClient.bottom) {
+            if (ppdev) NvxMarkRegionDirty(ppdev, &w->last);
+            w->last = pwo->rclClient;
+        }
+    }
+}
+
 BOOL APIENTRY
 DrvSetPixelFormat(
     SURFOBJ *pso,
     LONG iPixelFormat,
     HWND hwnd)
 {
-    (void)pso;
-    (void)hwnd;
     if (iPixelFormat < 1 || iPixelFormat > NVX_DRIVER_PIXEL_FORMATS)
         return FALSE;
+    /* Tracking is best effort: GL works without it, only stale pixels after
+       the window goes away would remain. */
+    if (pso && hwnd)
+        (void)EngCreateWnd(pso, hwnd, NvxGlWndChange,
+                           WO_RGN_CLIENT_DELTA | WO_RGN_CLIENT, (int)iPixelFormat);
     return TRUE;
 }
 
@@ -426,5 +504,9 @@ DrvSwapBuffers(
     if (rcl.left >= rcl.right || rcl.top >= rcl.bottom)
         return TRUE;
 
+    ppdev->GlSwapRect = rcl;
+    ppdev->GlSwapValid = TRUE;
+    ppdev->GlTouched = FALSE;
+    ppdev->GlSwapTime = NvxNow100ns();
     return NvxUploadSurfaceRect(ppdev, pso, &rcl, NVX_UPLOAD_KIND_BITBLT);
 }

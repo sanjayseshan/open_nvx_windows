@@ -64,6 +64,22 @@ typedef struct NVX_SCANOUT_UPLOAD {
     uint8_t Data[1];
 } NVX_SCANOUT_UPLOAD;
 #define NVX_SCANOUT_UPLOAD_MAX_BYTES 0x0000F000U
+
+/* IOCTL_NVX_SCANOUT_UPLOAD_SPANS: several (offset, bytes) runs in one request,
+ * so a window-sized update costs one user/kernel transition instead of one per
+ * scanline. Only the listed bytes are written; the pixels between runs are left
+ * alone (GPU-rendered pixels live there). The payload is packed in Span order
+ * starting at Data; the request length is FIELD_OFFSET(Data) + DataBytes. */
+#define NVX_SCANOUT_UPLOAD_SPANS_MAX 128U
+typedef struct NVX_SCANOUT_UPLOAD_SPANS {
+    uint32_t Count;
+    uint32_t DataBytes;
+    struct {
+        uint32_t Offset;
+        uint32_t Bytes;
+    } Span[NVX_SCANOUT_UPLOAD_SPANS_MAX];
+    uint8_t Data[1];
+} NVX_SCANOUT_UPLOAD_SPANS;
 /* IOCTL_NVX_WDDM_SEGMENT: allocate (once) the WDDM VRAM segment under the OpenRM client. In: Bytes. */
 typedef struct NVX_WDDM_SEGMENT {
     uint64_t Bytes;

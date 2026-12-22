@@ -42,12 +42,23 @@ nvx_wgl_get_system_region(HDC hdc, HRGN region)
 {
    typedef int (WINAPI *get_random_rgn_fn)(HDC, HRGN, int);
    static get_random_rgn_fn get_random_rgn;
+   int result;
    if (!get_random_rgn) {
       HMODULE gdi = GetModuleHandleA("GDI32.DLL");
       if (gdi)
          get_random_rgn = (get_random_rgn_fn)GetProcAddress(gdi, "GetRandomRgn");
    }
-   return get_random_rgn ? get_random_rgn(hdc, region, SYSRGN) : 0;
+   result = get_random_rgn ? get_random_rgn(hdc, region, SYSRGN) : 0;
+   /* NT returns the system region in screen coordinates. Win9x returns it in
+    * the DC's own coordinates (a window at org 104,123 reports 0,0,w,h), so
+    * the present path would clip the copy to (w-org.x) x (h-org.y). Move it to
+    * screen space to match the NT contract the callers assume. */
+   if (result == 1 && (GetVersion() & 0x80000000UL)) {
+      POINT origin;
+      if (GetDCOrgEx(hdc, &origin))
+         OffsetRgn(region, origin.x, origin.y);
+   }
+   return result;
 }
 
 int NvxXf86DrmWaitBufferFence(int fd, uint32_t handle);

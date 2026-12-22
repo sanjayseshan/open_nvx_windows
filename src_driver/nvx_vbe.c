@@ -35,6 +35,7 @@ static BOOLEAN AddMode(PNVX_DEVICE_EXTENSION dev, ULONG id, const VBE_MODE_INFO 
                        USHORT version, ULONG64 totalMemoryBytes)
 {
     PVIDEO_MODE_INFORMATION m;
+    (void)totalMemoryBytes;
     ULONG stride = v->BytesPerScanLine;
     ULONG rb=v->RedMaskSize, gb=v->GreenMaskSize, bb=v->BlueMaskSize;
     ULONG rp=v->RedFieldPosition, gp=v->GreenFieldPosition, bp=v->BlueFieldPosition;

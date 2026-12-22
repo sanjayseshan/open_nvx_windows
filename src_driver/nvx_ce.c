@@ -293,9 +293,19 @@ BOOLEAN NvxGspSubmitFillRect(PVOID extension, ULONG64 dstVa, ULONG color,
     ULONG n = 0, fv, pixels;
     ULONG64 pushVa, fenceVa;
     if (!NvxOpenRmCeReady(dev) || !rowBytes || (rowBytes & 3U) ||
-        !lines || pitch < rowBytes || (pitch & 3U))
+        !lines || pitch < rowBytes || (pitch & 3U)) {
+        static ULONG s_rejLog;
+        if (s_rejLog++ < 4) {
+            LogStr("NVX [CE-FILL]: rejected ready=");LogHex(NvxOpenRmCeReady(dev));
+            LogStr(" rowBytes=");LogHex(rowBytes);LogStr(" lines=");LogHex(lines);
+            LogStr(" pitch=");LogHex(pitch);LogStr("\n");
+        }
         return FALSE;
-    if (!NvxOpenRmCeLock()) return FALSE;
+    }
+    if (!NvxOpenRmCeLock()) {
+        LogStr("NVX [CE-FILL]: CE lock timeout\n");
+        return FALSE;
+    }
     pixels = rowBytes / 4U;
     base = (PUCHAR)dev->GspCeGpfifoVirtual;
     push = (PULONG)(base + 0x10000UL);
@@ -306,12 +316,16 @@ BOOLEAN NvxGspSubmitFillRect(PVOID extension, ULONG64 dstVa, ULONG color,
     if (!fv) fv = dev->GspCeNextFence++;
     fence[0] = 0;
     push[n++] = 0x20018000U; push[n++] = dev->GspCeCopyClassId;
-    push[n++] = 0x20028102U;
+    /* Multi-line launches also latch the source registers: point them at the
+       destination (unused by a constant remap, but always a valid VA). */
+    push[n++] = 0x20048100U;
     push[n++] = (ULONG)(dstVa >> 32); push[n++] = (ULONG)dstVa;
-    push[n++] = 0x20038105U;
-    push[n++] = pitch; push[n++] = pixels; push[n++] = lines;
+    push[n++] = (ULONG)(dstVa >> 32); push[n++] = (ULONG)dstVa;
+    push[n++] = 0x20048104U;
+    push[n++] = pitch; push[n++] = pitch; push[n++] = pixels; push[n++] = lines;
     push[n++] = 0x200281c1U; push[n++] = color; push[n++] = 0x00030005U;
-    push[n++] = 0x200180c0U; push[n++] = 0x04000586U;
+    /* MULTI_LINE_ENABLE (bit 9) is required for LINE_COUNT > 1 */
+    push[n++] = 0x200180c0U; push[n++] = 0x04000786U;
     push[n++] = 0x20038090U;
     push[n++] = (ULONG)(fenceVa >> 32); push[n++] = (ULONG)fenceVa;
     push[n++] = fv;
@@ -319,6 +333,18 @@ BOOLEAN NvxGspSubmitFillRect(PVOID extension, ULONG64 dstVa, ULONG color,
     NvxOpenRmCeKick(dev, pushVa, n);
     {
         BOOLEAN ok = NvxOpenRmCeWaitFencePtr(fence, fv, 5000U);
+        if (!ok) {
+            static ULONG s_toLog;
+            if (s_toLog++ < 4) {
+                LogStr("NVX [CE-FILL]: fence timeout fence=");LogHex(fence[0]);
+                LogStr(" want=");LogHex(fv);LogStr(" dst=");LogHex(dstVa);
+                LogStr(" rowBytes=");LogHex(rowBytes);LogStr(" pitch=");LogHex(pitch);
+                LogStr(" lines=");LogHex(lines);
+                LogStr(" gpGet=");LogHex(((volatile ULONG *)dev->GspCeUserdVirtual)[NVX_RM_USERD_GP_GET_OFFSET/4]);
+                LogStr(" gpPut=");LogHex(((volatile ULONG *)dev->GspCeUserdVirtual)[NVX_RM_USERD_GP_PUT_OFFSET/4]);
+                LogStr(" swPut=");LogHex(dev->GspCePut);LogStr("\n");
+            }
+        }
         NvxOpenRmCeUnlock();
         return ok;
     }

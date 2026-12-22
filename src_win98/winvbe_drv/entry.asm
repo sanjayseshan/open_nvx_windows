@@ -210,6 +210,73 @@ _nvx_pm_readback_call:
         pop     bp
         retf
 
+; DWORD far cdecl nvx_pm_cursor_image_call(linear, wh, visible)
+; EBX=10, ECX=linear address of the pixels (0 = keep image), EDX=(h<<16)|w,
+; ESI=visible. Returns 0 on success.
+        global  _nvx_pm_cursor_image_call
+_nvx_pm_cursor_image_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        push    esi
+        mov     ecx,dword [bp+6]
+        mov     edx,dword [bp+10]
+        movzx   esi,word [bp+14]
+        mov     ebx,10
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     esi
+        pop     ebx
+        pop     bp
+        retf
+
+; DWORD far cdecl nvx_pm_cursor_move_call(x, y)   EBX=11, ECX=x, EDX=y (signed)
+        global  _nvx_pm_cursor_move_call
+_nvx_pm_cursor_move_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        movsx   ecx,word [bp+6]
+        movsx   edx,word [bp+8]
+        mov     ebx,11
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
+; DWORD far cdecl nvx_pm_cursor_query_call(void)   EBX=12, 0 = supported
+        global  _nvx_pm_cursor_query_call
+_nvx_pm_cursor_query_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        mov     ebx,12
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
+; DWORD far cdecl nvx_pm_log_call(DWORD linear, WORD len)   EBX=13
+        global  _nvx_pm_log_call
+_nvx_pm_log_call:
+        push    bp
+        mov     bp,sp
+        push    ebx
+        mov     ecx,[bp+6]
+        movzx   edx,word [bp+10]
+        mov     ebx,13
+        call    far [_nvx_vxd_api_entry_asm wrt DGROUP]
+        mov     edx,eax
+        shr     edx,16
+        pop     ebx
+        pop     bp
+        retf
+
         global  LibEntry
 ..start:
 LibEntry:
@@ -500,6 +567,7 @@ unhook_int2f:
 ; The DIB_xxxExt functions take one more argument (the last one): the
 ; screen PDEVICE or the palettized flag, pushed below the return address.
         extern  dibeng_on           ; BYTE
+        extern  dibeng_hwc          ; BYTE
         extern  dibe_tab             ; DWORD[]
         extern  scr_pdev            ; DWORD
         extern  dib_palettized      ; WORD
@@ -576,5 +644,22 @@ unhook_int2f:
         DIBFWD  W_SELECTBITMAP, SELECTBITMAP, 24
         DIBFWD  W_BITMAPBITS, BITMAPBITS, 25
         DIBFWD  W_INQUIRE, INQUIRE, 26
-        DIBFWDP W_MOVECURSOR, MOVECURSOR, 28
+        extern  MOVECURSOR
+        extern  NVXHWMOVECURSOR
+        global  W_MOVECURSOR
+W_MOVECURSOR:
+        mov     ax,DGROUP
+        mov     es,ax
+        cmp     byte [es:dibeng_on wrt DGROUP],0
+        jne     .dib
+        jmp     far MOVECURSOR
+.dib:
+        cmp     byte [es:dibeng_hwc wrt DGROUP],0
+        je      .eng
+        jmp     far NVXHWMOVECURSOR
+.eng:
+        pop     ecx
+        push    dword [es:scr_pdev wrt DGROUP]
+        push    ecx
+        jmp     far [es:dibe_tab + 4*28 wrt DGROUP]
 %endif

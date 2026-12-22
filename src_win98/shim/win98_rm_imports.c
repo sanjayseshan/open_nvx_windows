@@ -17,6 +17,12 @@ extern int NvxOpenRmGetPrimaryScanoutCpuMapping(void *devExt,
 extern void __stdcall nvx_dplib_timer_timeout(void *ctx);
 extern int NvxNativeSetSecondaryScanout(void *devExt, uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 
+/* Miniport LogStr (already on COM1) -> the VxD's disk-log ring. */
+void NvxShimLogRingOnly(const char *s) {
+    if (g_Imp && g_Imp->LogRingOnly)
+        g_Imp->LogRingOnly(s);
+}
+
 void *g_pNvxFirmwareStart = NULL;
 void *g_pNvxFirmwareEnd = NULL;
 void *MmHighestUserAddress = (void *)0x7FFEFFFFU;

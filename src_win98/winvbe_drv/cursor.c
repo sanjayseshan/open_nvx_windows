@@ -236,6 +236,57 @@ void cursor_invalidate(void)
     drawn = 0;
 }
 
+#ifndef OLDWIN
+BYTE dibeng_hwc;
+#pragma aux dibeng_hwc "*"
+
+/* The DIB engine draws its own pointer. When the adapter has a hardware
+   pointer take over instead: returns 1 when it now shows (or hides, for no
+   shape) the pointer, so the engine is given no pointer at all. */
+int dib_hwc_setcursor(LPCURSORSHAPE cs)
+{
+    if (!cs) {
+        cur_valid = 0;
+        if (dibeng_hwc) { svga_cursor_move(0, 0, 0); return 1; }
+        return 0;
+    }
+    if (cs->csColor != 0x0101 || cs->csWidth > CMAX || cs->csHeight > CMAX ||
+        !svga_cursor_possible()) {
+        if (dibeng_hwc) { svga_cursor_move(0, 0, 0); dibeng_hwc = 0; }
+        cur_valid = 0;
+        return 0;
+    }
+    {
+        SHORT w = cs->csWidth, h = cs->csHeight, wb = cs->csWidthBytes, r, i;
+        LPBYTE andm = (LPBYTE)(cs + 1);
+        LPBYTE xorm = andm + wb * h;
+        memset(cur_and, 0xFF, sizeof(cur_and));
+        memset(cur_xor, 0, sizeof(cur_xor));
+        for (r = 0; r < h; r++)
+            for (i = 0; i < 4 && i < wb; i++) {
+                cur_and[r * 4 + i] = andm[r * wb + i];
+                cur_xor[r * 4 + i] = xorm[r * wb + i];
+            }
+        cur_hx = cs->csHotX; cur_hy = cs->csHotY;
+        cur_w = w; cur_h = h;
+        cur_valid = 1;
+    }
+    if (!hwc_define()) { dibeng_hwc = 0; cur_valid = 0; return 0; }
+    dibeng_hwc = 1;
+    svga_cursor_move(cur_x, cur_y, (BYTE)(g.enabled && !g.in_background));
+    return 1;
+}
+
+/* MOVECURSOR while the hardware pointer is in use (entry.asm) */
+void EXPORT NvxHwMoveCursor(SHORT x, SHORT y)
+{
+    cur_x = x; cur_y = y;
+    if (!cur_valid) return;
+    if (!svga_cursor_defined() && !hwc_define()) return;
+    svga_cursor_move(x, y, (BYTE)(g.enabled && !g.in_background));
+}
+#endif
+
 void EXPORT SetCursor(LPCURSORSHAPE cs)
 {
     win30_icon_fix();

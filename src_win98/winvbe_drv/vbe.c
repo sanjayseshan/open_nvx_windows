@@ -757,14 +757,72 @@ static int svga_set(void)
    without lag; no save-under, no exclusion). Defined through the FIFO as a
    1-bit AND mask and a 32-bit XOR image, positioned with the CURSOR_*
    registers. [WINVBE] HwCursor=0: WINVBE's own pointer. */
+/* NVKMS hardware pointer (NVX native scanout): the 16-bit driver hands the
+   ARGB image and positions to the VxD, which forwards the XDDM cursor IOCTLs
+   to the miniport. Used instead of the software pointer when available. */
+static BYTE  nvx_hwc_ok;               /* 0 unknown, 1 usable, 2 not */
+static BYTE  nvx_hwc_def, nvx_hwc_on;
+static WORD  nvx_hwc_sel, nvx_hwc_hx, nvx_hwc_hy, nvx_hwc_w, nvx_hwc_h;
+static SHORT nvx_hwc_x, nvx_hwc_y;
+
+static int nvx_hwc_possible(void)
+{
+    if (!nvx_native_scanout || !g.ini_hwcursor || g.xf) return 0;
+    if (!nvx_hwc_ok) nvx_hwc_ok = nvx_cursor_supported() ? 1 : 2;
+    return nvx_hwc_ok == 1;
+}
+
+static int nvx_hwc_define(WORD hx, WORD hy, WORD w, WORD h, SVGA_CURPX px)
+{
+    DWORD __far *pix;
+    WORD x, y;
+    if (w > 64 || h > 64 || !w || !h) return 0;
+    if (!nvx_hwc_sel) {
+        DWORD db = GlobalDosAlloc(64UL * 64UL * 4UL);
+        if (!db) return 0;
+        nvx_hwc_sel = LOWORD(db);
+    }
+    pix = (DWORD __far *)MK_FP(nvx_hwc_sel, 0);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            DWORD xo = 0;
+            int a = px(x, y, &xo);
+            pix[(DWORD)y * w + x] = !a ? (0xFF000000UL | (xo & 0xFFFFFFUL))
+                                       : (xo & 0xFFFFFFUL ? (0xFF000000UL | (xo & 0xFFFFFFUL)) : 0UL);
+        }
+    nvx_hwc_on = 0;
+    if (!nvx_cursor_image(nvx_hwc_sel, w, h, FALSE)) return 0;
+    nvx_hwc_hx = hx; nvx_hwc_hy = hy; nvx_hwc_w = w; nvx_hwc_h = h;
+    nvx_hwc_def = 1;
+    nvx_hwc_x = nvx_hwc_y = -32768;
+    DBG("NVX hardware pointer %ux%u hot %u,%u\n", w, h, hx, hy);
+    return 1;
+}
+
+static void nvx_hwc_move(SHORT x, SHORT y, BYTE on)
+{
+    if (!nvx_hwc_def) return;
+    if (g.in_background) on = 0;
+    if (on && (x != nvx_hwc_x || y != nvx_hwc_y)) {
+        if (nvx_cursor_move((SHORT)(x - (SHORT)nvx_hwc_hx), (SHORT)(y - (SHORT)nvx_hwc_hy))) {
+            nvx_hwc_x = x; nvx_hwc_y = y;
+        }
+    }
+    if (on != nvx_hwc_on) {
+        if (nvx_cursor_image(0, nvx_hwc_w, nvx_hwc_h, on)) nvx_hwc_on = on;
+    }
+}
+
 int svga_cursor_possible(void)
 {
+    if (nvx_hwc_possible()) return 1;
     return g.svga && svga_fifo_on && (svga_caps & SVGA_CAP_CURSOR) && (svga_caps & SVGA_CAP_CURSOR_BYPASS) &&
            g.ini_hwcursor && !g.xf;
 }
 
 int svga_cursor_defined(void)
 {
+    if (nvx_hwc_possible()) return nvx_hwc_def;
     return svga_hwc_def;
 }
 
@@ -773,6 +831,7 @@ int svga_cursor_defined(void)
    pixels out, which would hide the I-beam */
 int svga_cursor_inverts(void)
 {
+    if (nvx_hwc_possible()) return 0;
     return (svga_caps & 0x8000UL) != 0;
 }
 
@@ -782,7 +841,9 @@ int svga_cursor_define(WORD hx, WORD hy, WORD w, WORD h, SVGA_CURPX px)
 {
     DWORD __far *f = (DWORD __far *)MK_FP(svga_fifosel, 0);
     WORD aw = (w + 31) / 32, i;
-    DWORD n = 7 + (DWORD)aw * h + (DWORD)w * h;
+    DWORD n;
+    if (nvx_hwc_possible()) return g.in_background ? 0 : nvx_hwc_define(hx, hy, w, h, px);
+    n = 7 + (DWORD)aw * h + (DWORD)w * h;
     if (!svga_cursor_possible() || g.in_background || w > 64 || h > 64) return 0;
     if (n * 4 + 16 > svga_fmax - svga_fmin) return 0;
     svga_flush();
@@ -817,6 +878,7 @@ int svga_cursor_define(WORD hx, WORD hy, WORD w, WORD h, SVGA_CURPX px)
 /* the hotspot at (x, y), shown or not */
 void svga_cursor_move(SHORT x, SHORT y, BYTE on)
 {
+    if (nvx_hwc_possible()) { nvx_hwc_move(x, y, on); return; }
     if (!svga_port || !g.svga || !svga_hwc_def) return;
     if (g.in_background) on = 0;
     if (on && (x != svga_hwc_x || y != svga_hwc_y)) {
@@ -1806,6 +1868,7 @@ int vbe_set_mode(void)
                         return 0;
                     }
                     nvx_native_scanout = 1;
+                    nvx_hwc_ok = 0; nvx_hwc_def = nvx_hwc_on = 0;
                     DBG("NVX: OpenRM native primary modeset committed %ux%ux%u fb=%lx\n",
                         g.xres, g.yres, g.bpp, g.mi.physbase);
                 } else if (vbe_cand) {

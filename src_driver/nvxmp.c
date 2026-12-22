@@ -6,6 +6,22 @@
  */
 
 #include "miniport.h"
+/* Let the GDI DDI use CE fills/copies on OpenRM (uploads stay CPU copies).
+   On only for Win98 (see below); XP/NT stay on CPU uploads until validated. */
+#if !NVX_GDI_CE_ACCEL
+#undef NVX_GDI_CE_ACCEL
+#ifdef NVX_OPENRM_OS_WIN98
+/* Win98: validated on hardware (multi-line CE fill lands in scanout). */
+#define NVX_GDI_CE_ACCEL 1
+#else
+/* XP/NT: off by default. CE works (the earlier fence timeouts were a CE channel
+   fault from filling the unmapped secondary scanout VA, now mapped in
+   nvx_openrm_alloc_scanout), but with the shadow-bitmap DDI each synchronous CE
+   job is slower than the CPU shadow update (XP x64 drag 3.8 vs 1.0 ms/op).
+   Enable once the VRAM-authoritative surface path (Phase 2) lands. */
+#define NVX_GDI_CE_ACCEL 0
+#endif
+#endif
 #include "nvx_gsp.h"
 #include "nvx_openrm_shim.h"
 #include "openrm_xp/nvport/nvport.h"
@@ -364,14 +380,19 @@ static BOOLEAN NvxLogSerialByte(unsigned char value) {
         return FALSE;
     for (poll = 0; poll < 4096; ++poll) {
         unsigned char status = inb(0x3FD);
-        if (status == 0xff)
-            break;
+        if (status == 0xff) {
+            /* floating bus: no UART at all */
+            g_LogSerialUnavailable = 1;
+            return FALSE;
+        }
         if (status & 0x20) {
             outb(0x3F8, value);
             return TRUE;
         }
     }
-    g_LogSerialUnavailable = 1;
+    /* A busy UART (heavy RM init output) must only cost this byte: latching
+       here silently dropped every later log line, including the video
+       IOCTL trace. */
     return FALSE;
 }
 
@@ -396,6 +417,14 @@ void LogStr(const char *s) {
     ULONG length = (ULONG)__builtin_strlen(s);
     NvxLogSerial(s, length);
     NvxLogAppend(s, length);
+#ifdef __VXDKERNEL__
+    {
+        /* Weak: also linked into the nvxrm.dll PE module, which has no ring. */
+        extern void NvxShimLogRingOnly(const char *) __attribute__((weak));
+        if (NvxShimLogRingOnly)
+            NvxShimLogRingOnly(s);
+    }
+#endif
     /* VideoPortDebugPrint remains available for debugger capture. */
     VideoPortDebugPrint(Info, "%s", s);
     if (length && s[length - 1] == '\n') NvxLogFlush();
@@ -4511,11 +4540,13 @@ BOOLEAN NTAPI HwVidStartIO(
          RequestPacket->IoControlCode!=0x00230810UL)) &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_UPLOAD &&
        RequestPacket->IoControlCode!=IOCTL_NVX_SCANOUT_UPLOAD &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_SCANOUT_UPLOAD_SPANS &&
        RequestPacket->IoControlCode!=IOCTL_NVX_WDDM_FLIP &&
        RequestPacket->IoControlCode!=IOCTL_NVX_WDDM_PRESENT &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_COPY &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_FILL &&
        RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_FILL_RECT &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_ACCEL_FILL_RECTS &&
        RequestPacket->IoControlCode!=IOCTL_NVX_SCANOUT_GPU_VA &&
        RequestPacket->IoControlCode!=IOCTL_NVX_GET_LOG &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_SUBMIT_BATCH &&
@@ -5506,9 +5537,14 @@ BOOLEAN NTAPI HwVidStartIO(
             (params->BytesPerLine&3) || (params->SrcPitch&3) || (params->DstPitch&3) ||
             devExt->CurrentModeIndex>=devExt->NumModes) {
             status = ERROR_NOT_SUPPORTED;
+            { static LONG n; if (n++ < 6) { LogStr("NVX [ACCEL-COPY]: rejected unsupported eng="); LogHex(engine!=NULL);
+              LogStr(" verified="); LogHex(engine?engine->GspCopyVerified:0); LogStr(" faulted="); LogHex(engine?engine->GspChannelFaulted:0);
+              LogStr(" bpl="); LogHex(params->BytesPerLine); LogStr(" lines="); LogHex(params->LineCount);
+              LogStr(" sp="); LogHex(params->SrcPitch); LogStr(" dp="); LogHex(params->DstPitch); LogStr("\n"); } }
             break;
         }
         base=engine->GspVramGpuVa+(devExt->IsSecondaryDisplay?0x2000000ULL:0ULL);
+        if(devExt->IsSecondaryDisplay && !engine->GspSecondaryVaMapped){status=ERROR_NOT_SUPPORTED;break;}
         surfaceBytes=(ULONG64)devExt->Modes[devExt->CurrentModeIndex].ScreenStride*
             devExt->Modes[devExt->CurrentModeIndex].VisScreenHeight;
         srcSpan=(ULONG64)(params->LineCount-1)*params->SrcPitch+params->BytesPerLine;
@@ -5521,6 +5557,9 @@ BOOLEAN NTAPI HwVidStartIO(
             srcSpan>surfaceBytes-srcOffset || dstSpan>surfaceBytes-dstOffset ||
             ((params->SrcGpuVa-base)&3) || ((params->DstGpuVa-base)&3)) {
             status=ERROR_INVALID_PARAMETER;
+            { static LONG n; if (n++ < 6) { LogStr("NVX [ACCEL-COPY]: rejected range src="); LogHex((ULONG)params->SrcGpuVa);
+              LogStr(" dst="); LogHex((ULONG)params->DstGpuVa); LogStr(" base="); LogHex((ULONG)base);
+              LogStr(" srcSpan="); LogHex((ULONG)srcSpan); LogStr(" surf="); LogHex((ULONG)surfaceBytes); LogStr("\n"); } }
             break;
         }
         /* Bounding spans can intersect for disjoint 2D rectangles because
@@ -5568,6 +5607,8 @@ BOOLEAN NTAPI HwVidStartIO(
             }
         } else {
             status = ERROR_DEVICE_NOT_READY;
+            { static LONG n; if (n++ < 6) { LogStr("NVX [ACCEL-COPY]: CE copy failed overlap="); LogHex(overlapMove);
+              LogStr(" lines="); LogHex(params->LineCount); LogStr(" bpl="); LogHex(params->BytesPerLine); LogStr("\n"); } }
         }
         break;
     }
@@ -5589,6 +5630,7 @@ BOOLEAN NTAPI HwVidStartIO(
             break;
         }
         base=engine->GspVramGpuVa+(devExt->IsSecondaryDisplay?0x2000000ULL:0ULL);
+        if(devExt->IsSecondaryDisplay && !engine->GspSecondaryVaMapped){status=ERROR_NOT_SUPPORTED;break;}
         surfaceBytes=(ULONG64)devExt->Modes[devExt->CurrentModeIndex].ScreenStride*
             devExt->Modes[devExt->CurrentModeIndex].VisScreenHeight;
         if(params->DstGpuVa<base || params->DstGpuVa-base>surfaceBytes ||
@@ -5644,6 +5686,7 @@ BOOLEAN NTAPI HwVidStartIO(
         }
         base = engine->GspVramGpuVa +
             (devExt->IsSecondaryDisplay ? 0x2000000ULL : 0ULL);
+        if(devExt->IsSecondaryDisplay && !engine->GspSecondaryVaMapped){status=ERROR_NOT_SUPPORTED;break;}
         surfaceBytes = (ULONG64)mode->ScreenStride * mode->VisScreenHeight;
         if (params->DstGpuVa < base || params->DstGpuVa - base >= surfaceBytes) {
             status = ERROR_INVALID_PARAMETER;
@@ -5655,9 +5698,37 @@ BOOLEAN NTAPI HwVidStartIO(
             status = ERROR_INVALID_PARAMETER;
             break;
         }
-        if (NvxGspSubmitFillRect(engine, params->DstGpuVa, params->Color,
+        {
+            ULONG preHash = 0, postHash = 0, expectHash = 2166136261UL, k;
+            BOOLEAN diag = engine->OpenRmLifecycleState && s_fillRectCount < 4;
+            BOOLEAN preOk = FALSE, postOk = FALSE, fillOk;
+            ULONG slot = devExt->IsSecondaryDisplay ? 1U : 0U;
+            if (diag)
+                preOk = nvx_openrm_hash_scanout(engine, slot, offset, 4U, &preHash);
+            fillOk = NvxGspSubmitFillRect(engine, params->DstGpuVa, params->Color,
                                  params->BytesPerLine, params->Pitch,
-                                 params->LineCount)) {
+                                 params->LineCount);
+            if (diag && fillOk) {
+                postOk = nvx_openrm_hash_scanout(engine, slot, offset, 4U, &postHash);
+                for (k = 0; k < 4; ++k) {
+                    expectHash ^= (params->Color >> (8 * k)) & 0xffU;
+                    expectHash *= 16777619UL;
+                }
+                LogStr("NVX [CE-FILL-DIAG]: offset="); LogHex((ULONG)offset);
+                LogStr(" pre="); LogHex(preOk ? preHash : 0xdeadU);
+                LogStr(" post="); LogHex(postOk ? postHash : 0xdeadU);
+                LogStr(" expect="); LogHex(expectHash);
+                LogStr(" color="); LogHex(params->Color); LogStr("\n");
+            }
+            if (!fillOk) {
+                LogStr("NVX [CE-FILL]: CE fill failed; reporting failure so the DDI falls back to CPU rows="); LogHex(params->LineCount);
+                LogStr(" faulted="); LogHex(engine->GspChannelFaulted);
+                LogStr("\n");
+                status = ERROR_DEVICE_NOT_READY;
+                break;
+            }
+        }
+        {
             status = NO_ERROR;
             statusBlock->Information = sizeof(*params);
             ++s_fillRectCount;
@@ -5667,6 +5738,80 @@ BOOLEAN NTAPI HwVidStartIO(
                 LogStr(" y="); LogHex((ULONG)(offset / params->Pitch));
                 LogStr(" widthbytes="); LogHex(params->BytesPerLine);
                 LogStr(" rows="); LogHex(params->LineCount);
+                LogStr(" color="); LogHex(params->Color); LogStr("\n");
+            }
+        }
+        break;
+    }
+
+    case IOCTL_NVX_ACCEL_FILL_RECTS: {
+        PNVX_ACCEL_FILL_RECTS_PARAMS params =
+            (PNVX_ACCEL_FILL_RECTS_PARAMS)RequestPacket->InputBuffer;
+        PNVX_DEVICE_EXTENSION engine = devExt->IsSecondaryDisplay ?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension : devExt;
+        PVIDEO_MODE_INFORMATION mode;
+        ULONG64 base, surfaceBytes;
+        ULONG headerBytes = FIELD_OFFSET(NVX_ACCEL_FILL_RECTS_PARAMS, Rects);
+        ULONG i;
+        static ULONG s_fillRectsCount;
+
+        if (!params || RequestPacket->InputBufferLength < headerBytes ||
+            !params->Count || params->Count > NVX_ACCEL_FILL_RECTS_MAX ||
+            RequestPacket->InputBufferLength !=
+                headerBytes + params->Count * 4U * sizeof(LONG)) {
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        if (!engine || !engine->GspCopyVerified || engine->GspChannelFaulted ||
+            devExt->CurrentModeIndex >= devExt->NumModes) {
+            status = ERROR_NOT_SUPPORTED;
+            break;
+        }
+        mode = &devExt->Modes[devExt->CurrentModeIndex];
+        if (params->Pitch != mode->ScreenStride || params->Pitch == 0 ||
+            mode->BitsPerPlane * mode->NumberOfPlanes != 32U) {
+            status = ERROR_NOT_SUPPORTED;
+            break;
+        }
+        base = engine->GspVramGpuVa +
+            (devExt->IsSecondaryDisplay ? 0x2000000ULL : 0ULL);
+        if(devExt->IsSecondaryDisplay && !engine->GspSecondaryVaMapped){status=ERROR_NOT_SUPPORTED;break;}
+        surfaceBytes = (ULONG64)mode->ScreenStride * mode->VisScreenHeight;
+        if (params->BaseGpuVa != base) {
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        /* Validate every rectangle before submitting any of them. */
+        for (i = 0; i < params->Count; i++) {
+            LONG l = params->Rects[i][0], t = params->Rects[i][1];
+            LONG r = params->Rects[i][2], bt = params->Rects[i][3];
+            if (l < 0 || t < 0 || r <= l || bt <= t ||
+                (ULONG64)r * 4U > params->Pitch ||
+                (ULONG)(bt - t) > 4096U ||
+                (ULONG64)bt * params->Pitch > surfaceBytes) {
+                status = ERROR_INVALID_PARAMETER;
+                break;
+            }
+        }
+        if (status != NO_ERROR)
+            break;
+        for (i = 0; i < params->Count; i++) {
+            LONG l = params->Rects[i][0], t = params->Rects[i][1];
+            LONG r = params->Rects[i][2], bt = params->Rects[i][3];
+            if (!NvxGspSubmitFillRect(engine,
+                    base + (ULONG64)t * params->Pitch + (ULONG64)l * 4U,
+                    params->Color, (ULONG)(r - l) * 4U, params->Pitch,
+                    (ULONG)(bt - t))) {
+                status = ERROR_DEVICE_NOT_READY;
+                break;
+            }
+        }
+        if (status == NO_ERROR) {
+            statusBlock->Information = RequestPacket->InputBufferLength;
+            ++s_fillRectsCount;
+            if (s_fillRectsCount == 1 || (s_fillRectsCount % 4096U) == 0) {
+                LogStr("NVX [2D]: batched fill rects #"); LogHex(s_fillRectsCount);
+                LogStr(" count="); LogHex(params->Count);
                 LogStr(" color="); LogHex(params->Color); LogStr("\n");
             }
         }
@@ -5685,11 +5830,13 @@ BOOLEAN NTAPI HwVidStartIO(
          * advertising a VA strands the GDI shadow on every repaint. Use
          * the existing SCANOUT_UPLOAD -> RM MapToCpu path until the complete
          * upload contract is available. GR and its presentation are separate. */
+#if !NVX_GDI_CE_ACCEL
         if (engine && engine->OpenRmLifecycleState) {
             LogStr("NVX [GDI]: using RM scanout uploads; CE upload backend unavailable.\n");
             status=ERROR_NOT_SUPPORTED;
             break;
         }
+#endif
         openRmReady = engine && engine->OpenRmLifecycleState &&
             engine->OpenRmGpuStateReady && engine->GspCeChannelHandle &&
             engine->GspCeGpfifoVirtual && engine->GspCeGpfifoGpuVa &&
@@ -5851,6 +5998,68 @@ BOOLEAN NTAPI HwVidStartIO(
         break;
     }
 
+    case IOCTL_NVX_SCANOUT_UPLOAD_SPANS: {
+        NVX_SCANOUT_UPLOAD_SPANS *spans =
+            (NVX_SCANOUT_UPLOAD_SPANS *)RequestPacket->InputBuffer;
+        ULONG headerBytes = FIELD_OFFSET(NVX_SCANOUT_UPLOAD_SPANS, Data);
+        ULONG64 surfaceBytes, total = 0;
+        ULONG i, cursor = 0;
+        PNVX_DEVICE_EXTENSION rmOwner;
+
+        if (!spans || RequestPacket->InputBufferLength < headerBytes ||
+            !devExt->FramebufferVirtual ||
+            devExt->CurrentModeIndex >= devExt->NumModes) {
+            status = ERROR_DEVICE_NOT_READY;
+            break;
+        }
+        if (!spans->Count || spans->Count > NVX_SCANOUT_UPLOAD_SPANS_MAX ||
+            !spans->DataBytes || spans->DataBytes > NVX_SCANOUT_UPLOAD_MAX_BYTES ||
+            RequestPacket->InputBufferLength != headerBytes + spans->DataBytes) {
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        surfaceBytes = (ULONG64)devExt->Modes[devExt->CurrentModeIndex].ScreenStride *
+                       devExt->Modes[devExt->CurrentModeIndex].VisScreenHeight;
+        /* Validate everything before writing anything. */
+        for (i = 0; i < spans->Count; i++) {
+            ULONG off = spans->Span[i].Offset, len = spans->Span[i].Bytes;
+            if (!len || (ULONG64)off + len > surfaceBytes) {
+                status = ERROR_INVALID_PARAMETER;
+                break;
+            }
+            total += len;
+        }
+        if (status != NO_ERROR)
+            break;
+        if (total != spans->DataBytes) {
+            status = ERROR_INVALID_PARAMETER;
+            break;
+        }
+        rmOwner = (devExt->IsSecondaryDisplay && devExt->PrimaryDeviceExtension) ?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension : devExt;
+        for (i = 0; i < spans->Count; i++) {
+            if (!nvx_openrm_copy_scanout(rmOwner, devExt->IsSecondaryDisplay ? 1U : 0U,
+                    spans->Span[i].Offset, spans->Data + cursor,
+                    spans->Span[i].Bytes)) {
+                LogStr("NVX [SCANOUT-UPLOAD-SPANS]: RM CPU map write failed span=");
+                LogHex(i);LogStr("\n");
+                status = ERROR_DEVICE_NOT_READY;
+                break;
+            }
+            cursor += spans->Span[i].Bytes;
+        }
+        if (status == NO_ERROR) {
+            static ULONG s_spansCount;
+            statusBlock->Information = RequestPacket->InputBufferLength;
+            if (s_spansCount++ == 0) {
+                LogStr("NVX [SCANOUT-UPLOAD-SPANS]: first request spans=");
+                LogHex(spans->Count);LogStr(" bytes=");LogHex(spans->DataBytes);
+                LogStr("\n");
+            }
+        }
+        break;
+    }
+
     case IOCTL_NVX_SCANOUT_UPLOAD: {
         NVX_SCANOUT_UPLOAD *upload=
             (NVX_SCANOUT_UPLOAD *)RequestPacket->InputBuffer;
@@ -6006,6 +6215,12 @@ BOOLEAN NTAPI HwVidStartIO(
                 LogStr(" height=");LogHex(in->Height);
                 LogStr(" visible=");LogHex(in->Visible);LogStr("\n");
             }
+            if (engine && !engine->NvkmsDeviceAllocated)
+                /* Win98 native path: no NVKMS, program the EVO cursor. */
+                status = nvx_openrm_evo_cursor_image(engine, head, in->Pixels,
+                    in->Width, in->Height, (BOOLEAN)(in->Visible != 0)) ?
+                    NO_ERROR : ERROR_GEN_FAILURE;
+            else
             status = nvx_nvkms_set_cursor_image(engine, in->Pixels,
                 in->Width, in->Height, (BOOLEAN)(in->Visible != 0),
                 displayIndex, head) ? NO_ERROR : ERROR_GEN_FAILURE;
@@ -6035,6 +6250,10 @@ BOOLEAN NTAPI HwVidStartIO(
                 LogStr(" x=");LogHex(pos[0]);
                 LogStr(" y=");LogHex(pos[1]);LogStr("\n");
             }
+            if (engine && !engine->NvkmsDeviceAllocated)
+                status = nvx_openrm_evo_cursor_move(engine, head, pos[0],
+                    pos[1]) ? NO_ERROR : ERROR_GEN_FAILURE;
+            else
             status = nvx_nvkms_move_cursor(engine, pos[0], pos[1],
                 displayIndex, head) ? NO_ERROR : ERROR_GEN_FAILURE;
         }
@@ -6201,6 +6420,20 @@ BOOLEAN NTAPI HwVidStartIO(
             LogStr(" gartReady=");LogHex(engine?engine->GspGartReady:0);
             LogStr(" userAllocState=");LogHex(engine?engine->GspGraphicsUserAllocReady:0);
             LogStr("\n");
+        }
+        {
+            static LONG capsDump;
+            if(capsDump++<2) {
+                LogStr("NVX [3D-CAPS]: size=");LogHex(caps->Size);
+                LogStr(" version=");LogHex(caps->Version);
+                LogStr(" sizeof=");LogHex(sizeof(*caps));
+                LogStr(" out=");LogHex(RequestPacket->OutputBufferLength);
+                LogStr(" dev=");LogHex(caps->DeviceId);
+                LogStr(" chip=");LogHex(caps->Chipset);
+                LogStr(" vram=");LogHex(caps->VramApertureBytes);
+                LogStr(" gart=");LogHex(caps->GartBytes);
+                LogStr("\n");
+            }
         }
         RequestPacket->StatusBlock->Information=sizeof(*caps);
         status=NO_ERROR;
@@ -7683,7 +7916,8 @@ submit_batch_done:
             break;
         }
         required=headerBytes+params->Bytes;
-        if(RequestPacket->InputBufferLength!=required||!engine||!engine->GspCopyVerified||
+        if(RequestPacket->InputBufferLength!=required||!engine||
+           (!engine->GspCopyVerified&&!engine->OpenRmLifecycleState)||
            devExt->CurrentModeIndex>=devExt->NumModes) {
             status=ERROR_NOT_SUPPORTED;
             break;
@@ -7710,7 +7944,14 @@ submit_batch_done:
                 previous=pixel;
             }
         }
-        if(NvxGspUpload(engine,params->DstGpuVa,params->Data,params->Bytes)) {
+        if(engine->OpenRmLifecycleState ?
+           /* OpenRM: the upload is a CPU copy through the RM scanout mapping
+            * (same backend as SCANOUT_UPLOAD); CE handles fills and copies. */
+           nvx_openrm_copy_scanout(engine,devExt->IsSecondaryDisplay?1U:0U,
+               (ULONG)(params->DstGpuVa-(engine->GspVramGpuVa+
+                   (devExt->IsSecondaryDisplay?0x2000000ULL:0ULL))),
+               params->Data,params->Bytes) :
+           NvxGspUpload(engine,params->DstGpuVa,params->Data,params->Bytes)) {
             status=NO_ERROR;
             statusBlock->Information=required;
             s_uploadKinds[params->Reserved]++;

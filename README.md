@@ -139,55 +139,120 @@ Current NVX XP driver version: **535.113.01.514** based on NVIDIA Open GPU Kerne
     </tr>
     <tr>
       <td><strong>Windows Vista x64</strong></td>
-      <td>WDDM 1.0/XDDM</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
       <td align="center">🟥</td>
       <td>backported drivers exist, no aero with XDDM</td>
     </tr>
     <tr>
       <td><strong>Windows Vista x86</strong></td>
-      <td>WDDM 1.0/XDDM</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
       <td align="center">🟥</td>
       <td>no aero with XDDM</td>
     </tr>
     <tr>
       <td><strong>Windows 7 x64</strong></td>
-      <td>WDDM 1.0/XDDM</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td>official drivers exist, aero with XDDM</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>official drivers exist</td>
     </tr>
     <tr>
       <td><strong>Windows 7 x86</strong></td>
-      <td>WDDM 1.0/XDDM</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟨🟢</td>
-      <td align="center">🟢</td>
+      <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td>no aero with XDDM</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+        <tr>
+      <td><strong>Windows 8(.1) x64</strong></td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>official drivers exist</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 8(.1) x86</strong></td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+        <tr>
+      <td><strong>Windows 10 x64</strong></td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>official drivers exist</td>
+    </tr>
+    <tr>
+      <td><strong>Windows 10 x86</strong></td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td></td>
+    </tr>
+        <tr>
+      <td><strong>Windows 11 x64</strong></td>
+      <td>WDDM 1.0</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟥</td>
+      <td>official drivers exist, might work from upgrades (unofficial)</td>
     </tr>
   </tbody>
 </table>
@@ -203,11 +268,13 @@ Current NVX XP driver version: **535.113.01.514** based on NVIDIA Open GPU Kerne
 <blockquote>
   <p><strong>Note:</strong> Only the following have been tested, other support is assumed:</p>
   <ul>
-    <li>Nvidia RTX 3070 (XP x64, XP x86, 98SE, NT4), RTX 1660 (XP x64)</li>
+    <li>Nvidia RTX 3070 (XP x64, XP x86, 98SE, NT4, 7 x64), RTX 1660 (XP x64)</li>
   </ul>
 </blockquote>
 
-XDDM drivers feature full multi-monitor support with high resolution (HD/QHD/4k) and high refresh rates over display port. 9x drivers support full resolutions at 60Hz, but single monitor only. NT4 and WDDM ports remain early-stage work. 
+XDDM and WDDM drivers feature full multi-monitor support with high resolution (HD/QHD/4k) and high refresh rates over display port. 9x drivers support full resolutions at 60Hz, but single monitor only. NT4 and WDDM ports remain early-stage work. 
+
+Note: you need to disable driver signature enforcement (or enable test signing ) for Vista+
 
 ## Architectural Comparison
 
@@ -350,14 +417,14 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 ## Known issues
 
 * GDI is only *mostly* accelerated, and not accelerated at all in WDDM. 
-* GDI updates might cover 3d accelerated programs briefly
+* GDI updates might cover 3d accelerated programs briefly. (XDDM display DDI: uploads are now limited to the drawn rectangle and to runs of changed pixels, and every GDI drawing call is hooked, so GDI no longer rewrites whole scanlines across OpenGL windows. Not yet validated on hardware.)
 * Some titlebar icons corruption in themed windows in XP 
 * dxdiag will not show info intentionally, since MS directX binaries are replaced with Mesa3d ones
 * Low color modes may not be avaliable
 * Not all DP refresh rates may show due to DP version
 * Some performance loss in 3d apps due to software translation overheads 
 * MS-DOS prompts may not work in Win 9x
-* No Aero, flaky, and slow performance in WDDM
+* Aero perforance slower than official drivers
 
 ---
 ## Credits & Acknowledgments

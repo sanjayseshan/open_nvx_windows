@@ -51,6 +51,10 @@ extern void osUnrefGpuAccessNeeded(OS_GPU_INFO *osGpuInfo);
 #include <class/clc57e.h>
 #include <class/clc570.h>
 #include <class/clc67d.h>
+#include <class/clc37d.h>
+#include <class/clc37a.h>
+#include <class/clc57a.h>
+#include <class/clc67a.h>
 #include <class/clc67e.h>
 #include <class/clc670.h>
 #include <class/clc770.h>
@@ -221,6 +225,15 @@ typedef struct _NVX_OPENRM_LIFECYCLE_STATE {
      * engine can present into it, and shared to NVKMS for flips. */
     NVX_OPENRM_SCANOUT Segment;
     NvU64 SegmentGpuVa;
+    /* Direct-EVO hardware cursor (no NVKMS): one RM cursor surface + ctx-DMA
+     * shared by the heads, and one PIO immediate channel per head. */
+    NvU32 CursorRmClient;
+    NvHandle CursorMemory;
+    NvHandle CursorContext;
+    PVOID CursorCpu;
+    NvU32 CursorBoundsMask;
+    NvHandle CursorPio[4];
+    volatile NvU32 *CursorPioCtl[4];
     volatile LONG EvoSubmitLock[NVX_OPENRM_MAX_EVO_CHANNELS];
     volatile LONG DeferredTopHalfPending;
     volatile LONG DeferredBottomHalfPending;
@@ -1462,6 +1475,30 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
             LogHex(scanoutGpuVa); LogStr("\n");
         }
     }
+    /* The accel IOCTLs address the secondary scanout at primary VA + 32 MB
+       (nvxmp.c).  Without a mapping there, a CE fill faults the channel and
+       every later CE job times out. */
+    if (slot == 1 && owner->GspVramGpuVa && owner->GspVaSpaceHandle &&
+        state->RmApi->Map) {
+        NvHandle vaMem = nvx_openrm_next_display_handle(state);
+        NV_MEMORY_VIRTUAL_ALLOCATION_PARAMS virtParams = {0};
+        NvU64 fixedVa = owner->GspVramGpuVa + 0x2000000ULL;
+        NvU64 gotVa = fixedVa;
+        NV_STATUS st = NV_ERR_GENERIC;
+        virtParams.hVASpace = owner->GspVaSpaceHandle;
+        if (vaMem)
+            st = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
+                &virtParams, sizeof(virtParams));
+        if (st == NV_OK)
+            st = state->RmApi->Map(state->RmApi, state->RmClient,
+                state->RmDevice, vaMem, memory, 0, bytes,
+                (NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE << 15), &gotVa);
+        LogStr("NVX [OPENRM-CE]: secondary scanout map st=");LogHex(st);
+        LogStr(" va=");LogHex(gotVa);LogStr("\n");
+        if (st == NV_OK && gotVa == fixedVa)
+            owner->GspSecondaryVaMapped = TRUE;
+    }
     return TRUE;
 }
 
@@ -2085,6 +2122,181 @@ static NvBool nvx_openrm_append_evo_method(NvU32 *packet, NvU32 capacity,
     packet[(*count)++] = (1U << 18) | method;
     packet[(*count)++] = data;
     return NV_TRUE;
+}
+
+
+/* Hardware cursor without NVKMS (Win98 native modeset path). Mirrors NVKMS
+ * EvoSetCursorImageC3 (core channel: usage bounds, ctx-DMA, offset, control,
+ * composition, UPDATE) and MoveCursorC3 (cursor immediate PIO channel). */
+static NvBool nvx_openrm_evo_cursor_prepare(PNVX_DEVICE_EXTENSION owner,
+    NVX_OPENRM_LIFECYCLE_STATE *state, NvU32 head, NvBool needSurface)
+{
+    if (!owner || !state || head >= 4U || !owner->OpenRmDisplayChannelsReady ||
+        !(state->EvoHeadMask & (1U << head)) || !state->RmApi ||
+        !state->RmApi->AllocWithHandle)
+        return NV_FALSE;
+    if (needSurface && !state->CursorContext) {
+        NV_CONTEXT_DMA_ALLOCATION_PARAMS ctxParams;
+        ULONG client = 0, mem = 0;
+        PVOID cpu = NULL;
+        NvHandle context;
+        if (!state->CursorMemory) {
+            if (!nvx_openrm_alloc_cursor_surface(owner, &client, &mem, &cpu))
+                return NV_FALSE;
+            state->CursorRmClient = client;
+            state->CursorMemory = mem;
+            state->CursorCpu = cpu;
+        }
+        context = nvx_openrm_next_display_handle(state);
+        if (!context)
+            return NV_FALSE;
+        VideoPortZeroMemory(&ctxParams, sizeof(ctxParams));
+        ctxParams.hSubDevice = owner->GspSubdeviceHandle;
+        ctxParams.flags = DRF_DEF(OS03, _FLAGS, _MAPPING, _KERNEL) |
+                          DRF_DEF(OS03, _FLAGS, _HASH_TABLE, _DISABLE) |
+                          DRF_DEF(OS03, _FLAGS, _PTE_KIND, _PITCH);
+        ctxParams.hMemory = state->CursorMemory;
+        ctxParams.offset = 0;
+        ctxParams.limit = 64U * 64U * 4U - 1U;
+        if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                state->RmDevice, context, NV01_CONTEXT_DMA, &ctxParams,
+                sizeof(ctxParams)) != NV_OK) {
+            LogStr("NVX [CURSOR-EVO]: cursor ctx-DMA allocation failed\n");
+            return NV_FALSE;
+        }
+        state->CursorContext = context;
+    }
+    if (!state->CursorPioCtl[head]) {
+        NV50VAIO_CHANNELPIO_ALLOCATION_PARAMETERS pio;
+        NvHandle handle = nvx_openrm_next_display_handle(state);
+        NvU32 klass = owner->OpenRmDisplayCoreClass == NVC67D_CORE_CHANNEL_DMA ?
+            NVC67A_CURSOR_IMM_CHANNEL_PIO :
+            owner->OpenRmDisplayCoreClass == NVC57D_CORE_CHANNEL_DMA ?
+            NVC57A_CURSOR_IMM_CHANNEL_PIO : NVC37A_CURSOR_IMM_CHANNEL_PIO;
+        void *ctl = NULL;
+        if (!handle)
+            return NV_FALSE;
+        VideoPortZeroMemory(&pio, sizeof(pio));
+        pio.channelInstance = (NvV32)head;
+        if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
+                state->RmDispApi, handle, klass, &pio, sizeof(pio)) != NV_OK) {
+            LogStr("NVX [CURSOR-EVO]: cursor PIO channel allocation failed class=");
+            LogHex(klass);LogStr("\n");
+            return NV_FALSE;
+        }
+        if (!nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, handle,
+                0, sizeof(NVC37ADispCursorImmControlPio), &ctl) || !ctl) {
+            LogStr("NVX [CURSOR-EVO]: cursor PIO map failed\n");
+            return NV_FALSE;
+        }
+        state->CursorPio[head] = handle;
+        state->CursorPioCtl[head] = (volatile NvU32 *)ctl;
+        LogStr("NVX [CURSOR-EVO]: cursor channel ready head=");
+        LogHex(head);LogStr(" class=");LogHex(klass);LogStr("\n");
+    }
+    return NV_TRUE;
+}
+
+BOOLEAN nvx_openrm_evo_cursor_image(PNVX_DEVICE_EXTENSION owner, ULONG head,
+    const ULONG *argbPixels, ULONG width, ULONG height, BOOLEAN visible)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    NvU32 packet[32], count = 0, y;
+    NvBool haveImage = argbPixels && width && height;
+
+    if (!owner || !owner->OpenRmLifecycleState)
+        return FALSE;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (!nvx_openrm_evo_cursor_prepare(owner, state, head,
+            (NvBool)(visible || haveImage)))
+        return FALSE;
+    if (haveImage && state->CursorCpu) {
+        NvU32 *dst = (NvU32 *)state->CursorCpu;
+        NvU32 cw = width > 64U ? 64U : (NvU32)width;
+        NvU32 ch = height > 64U ? 64U : (NvU32)height;
+        VideoPortZeroMemory(dst, 64U * 64U * 4U);
+        for (y = 0; y < ch; ++y)
+            VideoPortMoveMemory(dst + y * 64U, (PVOID)(argbPixels + y * width), cw * 4U);
+    }
+#define CUR_ADD(m, d) do { if (!nvx_openrm_append_evo_method(packet, \
+        (NvU32)(sizeof(packet) / sizeof(packet[0])), &count, (m), (d))) \
+        return FALSE; } while (0)
+    if (!(state->CursorBoundsMask & (1U << head))) {
+        CUR_ADD(NVC37D_HEAD_SET_HEAD_USAGE_BOUNDS(head),
+            DRF_DEF(C57D, _HEAD_SET_HEAD_USAGE_BOUNDS, _CURSOR, _USAGE_W256_H256) |
+            DRF_DEF(C57D, _HEAD_SET_HEAD_USAGE_BOUNDS, _OLUT_ALLOWED, _TRUE) |
+            DRF_DEF(C57D, _HEAD_SET_HEAD_USAGE_BOUNDS, _OUTPUT_SCALER_TAPS, _TAPS_2) |
+            DRF_DEF(C57D, _HEAD_SET_HEAD_USAGE_BOUNDS, _UPSCALING_ALLOWED, _FALSE));
+    }
+    CUR_ADD(NVC37D_HEAD_SET_PRESENT_CONTROL_CURSOR(head),
+        DRF_DEF(C37D, _HEAD_SET_PRESENT_CONTROL_CURSOR, _MODE, _MONO));
+    CUR_ADD(NVC37D_HEAD_SET_CONTEXT_DMA_CURSOR(head, 0),
+        visible ? state->CursorContext : 0U);
+    CUR_ADD(NVC37D_HEAD_SET_CONTEXT_DMA_CURSOR(head, 1),
+        visible ? state->CursorContext : 0U);
+    CUR_ADD(NVC37D_HEAD_SET_OFFSET_CURSOR(head, 0), 0);
+    CUR_ADD(NVC37D_HEAD_SET_OFFSET_CURSOR(head, 1), 0);
+    CUR_ADD(NVC37D_HEAD_SET_CONTROL_CURSOR(head),
+        visible ?
+            (DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR, _ENABLE, _ENABLE) |
+             DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR, _FORMAT, _A8R8G8B8) |
+             DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR, _SIZE, _W64_H64)) :
+            (DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR, _ENABLE, _DISABLE) |
+             DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR, _FORMAT, _A8R8G8B8)));
+    CUR_ADD(NVC37D_HEAD_SET_CONTROL_CURSOR_COMPOSITION(head),
+        DRF_NUM(C37D, _HEAD_SET_CONTROL_CURSOR_COMPOSITION, _K1, 255) |
+        DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR_COMPOSITION,
+                _CURSOR_COLOR_FACTOR_SELECT, _K1) |
+        DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR_COMPOSITION,
+                _VIEWPORT_COLOR_FACTOR_SELECT, _NEG_K1_TIMES_SRC) |
+        DRF_DEF(C37D, _HEAD_SET_CONTROL_CURSOR_COMPOSITION, _MODE, _BLEND));
+    CUR_ADD(NVC37D_SET_INTERLOCK_FLAGS, 0);
+    CUR_ADD(NVC37D_SET_WINDOW_INTERLOCK_FLAGS, 0);
+    CUR_ADD(NVC37D_UPDATE, NVC37D_UPDATE_RELEASE_ELV_TRUE |
+        NVC37D_UPDATE_FLIP_LOCK_PIN_LOCK_PIN_NONE);
+#undef CUR_ADD
+    if (!nvx_openrm_submit_evo(owner, 0, packet, count)) {
+        LogStr("NVX [CURSOR-EVO]: core cursor update failed\n");
+        NvxGspLogDisplayChannelState(owner);
+        return FALSE;
+    }
+    state->CursorBoundsMask |= 1U << head;
+    {
+        static volatile LONG cursorEvoLog;
+        if (__sync_fetch_and_add(&cursorEvoLog, 1) < 6) {
+            LogStr("NVX [CURSOR-EVO]: image head=");LogHex(head);
+            LogStr(" visible=");LogHex(visible);
+            LogStr(" size=");LogHex(width);LogStr("x");LogHex(height);LogStr("\n");
+        }
+    }
+    return TRUE;
+}
+
+BOOLEAN nvx_openrm_evo_cursor_move(PNVX_DEVICE_EXTENSION owner, ULONG head,
+                                   LONG x, LONG y)
+{
+    NVX_OPENRM_LIFECYCLE_STATE *state;
+    volatile NVC37ADispCursorImmControlPio *pio;
+    NvU32 wait;
+
+    if (!owner || !owner->OpenRmLifecycleState || head >= 4U)
+        return FALSE;
+    state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
+    if (!state->CursorPioCtl[head] || !(state->CursorBoundsMask & (1U << head)))
+        return FALSE;
+    pio = (volatile NVC37ADispCursorImmControlPio *)state->CursorPioCtl[head];
+    for (wait = 0; wait < 10000U && !pio->Free; ++wait)
+        VideoPortStallExecution(10U);
+    if (!pio->Free)
+        return FALSE;
+    pio->SetCursorHotSpotPointOut[0] =
+        ((NvU32)x & 0xffffU) | (((NvU32)y & 0xffffU) << 16);
+    for (wait = 0; wait < 10000U && !pio->Free; ++wait)
+        VideoPortStallExecution(10U);
+    if (!pio->Free)
+        return FALSE;
+    pio->Update = DRF_DEF(C37A, _UPDATE, _FLIP_LOCK_PIN, _LOCK_PIN_NONE);
+    return TRUE;
 }
 
 /* Program a single EDID detailed timing through RM-owned EVO channels. The

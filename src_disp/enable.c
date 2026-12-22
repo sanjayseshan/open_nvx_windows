@@ -21,6 +21,20 @@ static DRVFN DrvFunctionTable[] =
     {INDEX_DrvBitBlt,           (PFN)DrvBitBlt},
     {INDEX_DrvCopyBits,         (PFN)DrvCopyBits},
     {INDEX_DrvTextOut,          (PFN)DrvTextOut},
+    {INDEX_DrvStrokePath,       (PFN)DrvStrokePath},
+    {INDEX_DrvFillPath,         (PFN)DrvFillPath},
+    {INDEX_DrvStrokeAndFillPath,(PFN)DrvStrokeAndFillPath},
+    {INDEX_DrvPaint,            (PFN)DrvPaint},
+    {INDEX_DrvLineTo,           (PFN)DrvLineTo},
+    {INDEX_DrvStretchBlt,       (PFN)DrvStretchBlt},
+#ifndef NVX_DDI_NT4
+    {INDEX_DrvPlgBlt,           (PFN)DrvPlgBlt},
+    /* NT 5.x only: absent from NT 4 WIN32K.SYS, which the NT4 build targets. */
+    {INDEX_DrvStretchBltROP,    (PFN)DrvStretchBltROP},
+    {INDEX_DrvTransparentBlt,   (PFN)DrvTransparentBlt},
+    {INDEX_DrvAlphaBlend,       (PFN)DrvAlphaBlend},
+    {INDEX_DrvGradientFill,     (PFN)DrvGradientFill},
+#endif
     {INDEX_DrvDitherColor,      (PFN)DrvDitherColor},
     {INDEX_DrvSynchronize,      (PFN)DrvSynchronize},
     {INDEX_DrvEscape,           (PFN)DrvEscape},

@@ -28,6 +28,7 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define IOCTL_NVX_DIAGNOSTIC_TRACE       CTL_CODE(FILE_DEVICE_VIDEO, 0x204, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_SCANOUT_READBACK       CTL_CODE(FILE_DEVICE_VIDEO, 0x21C, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_SCANOUT_UPLOAD         CTL_CODE(FILE_DEVICE_VIDEO, 0x21D, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_SCANOUT_UPLOAD_SPANS   CTL_CODE(FILE_DEVICE_VIDEO, 0x240, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_DIAGNOSTIC_STATE       CTL_CODE(FILE_DEVICE_VIDEO, 0x205, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_GET_LOG                CTL_CODE(FILE_DEVICE_VIDEO, 0x206, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_QUERY_CAPS          CTL_CODE(FILE_DEVICE_VIDEO, 0x207, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -47,6 +48,9 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define IOCTL_NVX_3D_CHANNEL_LEASE       CTL_CODE(FILE_DEVICE_VIDEO, 0x214, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_PRESENT_COPY        CTL_CODE(FILE_DEVICE_VIDEO, 0x216, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_UPLOAD_SPANS         CTL_CODE(FILE_DEVICE_VIDEO, 0x217, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_ACCEL_FILL_RECT        CTL_CODE(FILE_DEVICE_VIDEO, 0x21A, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_ACCEL_FILL_RECTS       CTL_CODE(FILE_DEVICE_VIDEO, 0x21F, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define NVX_ACCEL_FILL_RECTS_MAX         64UL
 #define IOCTL_NVX_3D_PRESENT_BATCH        CTL_CODE(FILE_DEVICE_VIDEO, 0x218, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_MAP_BUFFER           CTL_CODE(FILE_DEVICE_VIDEO, 0x219, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_OPENRM_RMAPI            CTL_CODE(FILE_DEVICE_VIDEO, NVX_OPENRM_RMAPI_IOCTL_FUNCTION, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -90,6 +94,24 @@ typedef struct _NVX_ACCEL_FILL_PARAMS {
     ULONG   Bytes;
 } NVX_ACCEL_FILL_PARAMS, *PNVX_ACCEL_FILL_PARAMS;
 
+/* Pitched solid fill of a screen rectangle (one IOCTL for all rows). */
+typedef struct _NVX_ACCEL_FILL_RECT_PARAMS {
+    ULONG64 DstGpuVa;
+    ULONG   Color;
+    ULONG   Pitch;
+    ULONG   BytesPerLine;
+    ULONG   LineCount;
+} NVX_ACCEL_FILL_RECT_PARAMS, *PNVX_ACCEL_FILL_RECT_PARAMS;
+
+typedef struct _NVX_ACCEL_FILL_RECTS_PARAMS {
+    ULONG64 BaseGpuVa;
+    ULONG   Color;
+    ULONG   Pitch;
+    ULONG   Count;
+    ULONG   Reserved;
+    LONG    Rects[1][4]; /* left, top, right, bottom */
+} NVX_ACCEL_FILL_RECTS_PARAMS, *PNVX_ACCEL_FILL_RECTS_PARAMS;
+
 typedef struct _NVX_ACCEL_UPLOAD_PARAMS {
     ULONG64 DstGpuVa;
     ULONG   Bytes;
@@ -132,6 +154,15 @@ typedef struct _PDEV
     ULONG    CursorHotY;
     BOOL     HwCursorActive;
     BOOL     HwCursorVisible;
+    /* Screen areas that GPU-rendered (OpenGL) pixels may still occupy. The
+       shadow never saw those pixels, so the next upload must rewrite them. */
+    RECTL    GlDirty[8];
+    ULONG    GlDirtyCount;
+    /* Last OpenGL swap area and when it happened (QPC ticks). */
+    RECTL    GlSwapRect;
+    LONGLONG GlSwapTime;
+    BOOL     GlSwapValid;
+    BOOL     GlTouched;
 } PDEV, *PPDEV;
 
 /* DDI Prototypes */
@@ -148,6 +179,23 @@ ULONG APIENTRY DrvGetModes(HANDLE hDriver, ULONG cjSize, DEVMODEW *pdm);
 BOOL APIENTRY DrvBitBlt(SURFOBJ *psoTrg, SURFOBJ *psoSrc, SURFOBJ *psoMask, CLIPOBJ *pco, XLATEOBJ *pxlo, RECTL *prclTrg, POINTL *pptlSrc, POINTL *pptlMask, BRUSHOBJ *pbo, POINTL *pptlBrush, ROP4 rop4);
 BOOL APIENTRY DrvCopyBits(SURFOBJ *psoDest, SURFOBJ *psoSrc, CLIPOBJ *pco, XLATEOBJ *pxlo, RECTL *prclDest, POINTL *pptlSrc);
 BOOL NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind);
+LONGLONG NvxNow100ns(VOID);
+#define NVX_GL_IDLE_100NS 2500000LL /* 250 ms */
+VOID NvxMarkRegionDirty(PPDEV ppdev, const RECTL *rc);
+BOOL NvxUploadDrawnRect(SURFOBJ *pso, CLIPOBJ *pco, const RECTL *bounds, ULONG kind);
+BOOL APIENTRY DrvStrokePath(SURFOBJ *pso, PATHOBJ *ppo, CLIPOBJ *pco, XFORMOBJ *pxo, BRUSHOBJ *pbo, POINTL *pptlBrushOrg, LINEATTRS *plineattrs, MIX mix);
+BOOL APIENTRY DrvFillPath(SURFOBJ *pso, PATHOBJ *ppo, CLIPOBJ *pco, BRUSHOBJ *pbo, POINTL *pptlBrushOrg, MIX mix, FLONG flOptions);
+BOOL APIENTRY DrvStrokeAndFillPath(SURFOBJ *pso, PATHOBJ *ppo, CLIPOBJ *pco, XFORMOBJ *pxo, BRUSHOBJ *pboStroke, LINEATTRS *plineattrs, BRUSHOBJ *pboFill, POINTL *pptlBrushOrg, MIX mixFill, FLONG flOptions);
+BOOL APIENTRY DrvPaint(SURFOBJ *pso, CLIPOBJ *pco, BRUSHOBJ *pbo, POINTL *pptlBrushOrg, MIX mix);
+BOOL APIENTRY DrvLineTo(SURFOBJ *pso, CLIPOBJ *pco, BRUSHOBJ *pbo, LONG x1, LONG y1, LONG x2, LONG y2, RECTL *prclBounds, MIX mix);
+BOOL APIENTRY DrvStretchBlt(SURFOBJ *psoDest, SURFOBJ *psoSrc, SURFOBJ *psoMask, CLIPOBJ *pco, XLATEOBJ *pxlo, COLORADJUSTMENT *pca, POINTL *pptlHTOrg, RECTL *prclDest, RECTL *prclSrc, POINTL *pptlMask, ULONG iMode);
+BOOL APIENTRY DrvPlgBlt(SURFOBJ *psoTrg, SURFOBJ *psoSrc, SURFOBJ *psoMsk, CLIPOBJ *pco, XLATEOBJ *pxlo, COLORADJUSTMENT *pca, POINTL *pptlBrushOrg, POINTFIX *pptfx, RECTL *prcl, POINTL *pptl, ULONG iMode);
+#ifndef NVX_DDI_NT4
+BOOL APIENTRY DrvStretchBltROP(SURFOBJ *psoDest, SURFOBJ *psoSrc, SURFOBJ *psoMask, CLIPOBJ *pco, XLATEOBJ *pxlo, COLORADJUSTMENT *pca, POINTL *pptlHTOrg, RECTL *prclDest, RECTL *prclSrc, POINTL *pptlMask, ULONG iMode, BRUSHOBJ *pbo, DWORD rop4);
+BOOL APIENTRY DrvTransparentBlt(SURFOBJ *psoDst, SURFOBJ *psoSrc, CLIPOBJ *pco, XLATEOBJ *pxlo, RECTL *prclDst, RECTL *prclSrc, ULONG iTransColor, ULONG ulReserved);
+BOOL APIENTRY DrvAlphaBlend(SURFOBJ *psoDest, SURFOBJ *psoSrc, CLIPOBJ *pco, XLATEOBJ *pxlo, RECTL *prclDest, RECTL *prclSrc, BLENDOBJ *pBlendObj);
+BOOL APIENTRY DrvGradientFill(SURFOBJ *psoDest, CLIPOBJ *pco, XLATEOBJ *pxlo, TRIVERTEX *pVertex, ULONG nVertex, PVOID pMesh, ULONG nMesh, RECTL *prclExtents, POINTL *pptlDitherOrg, ULONG ulMode);
+#endif
 BOOL APIENTRY DrvTextOut(SURFOBJ *pso, STROBJ *pstro, FONTOBJ *pfo, CLIPOBJ *pco, RECTL *prclExtra, RECTL *prclOpaque, BRUSHOBJ *pboFore, BRUSHOBJ *pboOpaque, POINTL *pptlOrg, MIX mix);
 ULONG APIENTRY DrvDitherColor(DHPDEV dhpdev, ULONG iMode, ULONG rgb, ULONG *pul);
 BOOL APIENTRY DrvSetPalette(DHPDEV dhpdev, PALOBJ *ppalo, ULONG fl, ULONG iStart, ULONG cColors);

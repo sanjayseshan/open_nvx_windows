@@ -664,7 +664,13 @@ DrvEnableSurface(
     }
 
     /* Keep the GDI hooks: on v109 the unhooked primary surface stayed black. */
-    flHooks = HOOK_BITBLT | HOOK_COPYBITS | HOOK_TEXTOUT | HOOK_SYNCHRONIZE;
+    flHooks = HOOK_BITBLT | HOOK_COPYBITS | HOOK_TEXTOUT | HOOK_SYNCHRONIZE |
+              HOOK_STRETCHBLT | HOOK_PAINT | HOOK_STROKEPATH |
+              HOOK_FILLPATH | HOOK_STROKEANDFILLPATH | HOOK_LINETO;
+#ifndef NVX_DDI_NT4
+    flHooks |= HOOK_PLGBLT | HOOK_STRETCHBLTROP | HOOK_TRANSPARENTBLT | HOOK_ALPHABLEND |
+               HOOK_GRADIENTFILL;
+#endif
 
     if (!EngAssociateSurface(hSurface, ppdev->hDevEng, flHooks))
     {
@@ -807,7 +813,11 @@ DrvSynchronize(
     SURFOBJ *pso;
     RECTL fullScreen;
     (void)prcl;
-    if(!ppdev||!ppdev->hSurfEng) return;
+    /* GDI calls this before it touches the surface itself. Every drawing DDI
+       entry point is hooked and uploads its own bounds, so nothing is
+       pending here; scanning the whole screen would also overwrite
+       GPU-rendered pixels. Only repair an invalidated presentation. */
+    if(!ppdev||!ppdev->hSurfEng||ppdev->PresentationValid) return;
     pso=EngLockSurface(ppdev->hSurfEng);
     if(!pso) return;
     fullScreen.left=0;fullScreen.top=0;

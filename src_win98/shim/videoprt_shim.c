@@ -228,7 +228,7 @@ static inline uint8_t inb(uint16_t port) {
 /* Logging: every message goes to a resident ring (flushed to C:\NVXLOG.TXT at
  * safe points, for machines without a serial port) and to COM1. COM1 is
  * dropped for good when no UART answers, so a bare-metal boot is not slowed. */
-#define NVX_LOG_RING_SIZE 0x20000U
+#define NVX_LOG_RING_SIZE 0x80000U
 static char g_NvxLogRing[NVX_LOG_RING_SIZE];
 static volatile uint32_t g_NvxLogWrite;      /* bytes ever appended */
 static volatile uint32_t g_NvxLogFlushed;    /* bytes already in the file */
@@ -239,6 +239,8 @@ static volatile uint32_t g_NvxLogBusy;
 static volatile uint32_t g_NvxLogAuto;       /* allow flush from inside NvxShimLog */
 static uint32_t g_NvxLogSerialDead;
 static uint32_t g_NvxLogFileFailures;
+static uint32_t g_NvxLogRetry, g_NvxLogSkipIF, g_NvxLogSkipCrit, g_NvxLogSkipBusy;
+static uint32_t g_NvxLogFlushOk, g_NvxLogLastErr, g_NvxLogErrReports;
 static void NvxShimLogFlush(void);
 
 extern int __attribute__((stdcall)) _R0_OpenLogFile(const char *path, uint32_t truncate, uint32_t *phFile);
@@ -259,6 +261,19 @@ static int NvxShimLogSerialByte(uint8_t c) {
     }
     g_NvxLogSerialDead = 1;
     return 0;
+}
+
+/* Serial-only status text (never enters the ring), so file-log problems are
+ * visible even when the file itself is what is broken. */
+static void NvxShimSerialStr(const char *t) {
+    while (*t) {
+        if (*t == '\n') (void)NvxShimLogSerialByte('\r');
+        (void)NvxShimLogSerialByte((uint8_t)*t++);
+    }
+}
+static void NvxShimSerialHex(uint32_t v) {
+    static const char hx[] = "0123456789ABCDEF";
+    for (int i = 7; i >= 0; i--) (void)NvxShimLogSerialByte((uint8_t)hx[(v >> (i * 4)) & 0xF]);
 }
 
 static void NvxShimLogRing(char c) {
@@ -286,28 +301,70 @@ static void NvxShimLog(const char *str) {
         NvxShimLogFlush();
 }
 
+/* Ring-only append for text the miniport already sent to COM1 itself. */
+void NvxShimLogRingOnlyImpl(const char *str) {
+    while (*str) {
+        if (*str == '\n')
+            NvxShimLogRing('\r');
+        NvxShimLogRing(*str++);
+    }
+    if (g_NvxLogAuto && g_NvxLogWrite - g_NvxLogFlushed >= 4096U)
+        NvxShimLogFlush();
+}
+
 /* Append pending ring bytes to C:\NVXLOG.TXT. Only from thread context with
  * interrupts enabled and outside RM critical sections; elsewhere it is a no-op
  * and the bytes wait for the next safe point. */
 static void NvxShimLogFlush(void) {
     static const char path[] = "C:\\NVXLOG.TXT";
     uint32_t flags, pending, hFile = 0;
-    if (g_NvxLogFileFailures > 8)
-        return;
+    if (g_NvxLogFileFailures > 8) {
+        /* Never give up for good: retry now and then so a transient IFSMgr
+         * failure (file busy, Win16 lock) does not end the disk log. */
+        if (++g_NvxLogRetry & 0x1FU)
+            return;
+        g_NvxLogFileFailures = 6;
+    }
     __asm__ __volatile__("pushfl; popl %0" : "=r"(flags));
-    if (!(flags & 0x200U) || g_NvxCritDepth != 0)
+    if (!(flags & 0x200U)) {
+        if ((g_NvxLogSkipIF++ & 0x3FFU) == 0)
+            { NvxShimSerialStr("NVX [LOGFILE]: skip IF=0 n="); NvxShimSerialHex(g_NvxLogSkipIF); NvxShimSerialStr("\n"); }
         return;
-    if (!__sync_bool_compare_and_swap(&g_NvxLogBusy, 0, 1))
+    }
+    if (g_NvxCritDepth != 0) {
+        if ((g_NvxLogSkipCrit++ & 0x3FFU) == 0)
+            { NvxShimSerialStr("NVX [LOGFILE]: skip critDepth="); NvxShimSerialHex((uint32_t)g_NvxCritDepth); NvxShimSerialStr(" n="); NvxShimSerialHex(g_NvxLogSkipCrit); NvxShimSerialStr("\n"); }
         return;
+    }
+    if (!__sync_bool_compare_and_swap(&g_NvxLogBusy, 0, 1)) {
+        if ((g_NvxLogSkipBusy++ & 0x3FFU) == 0)
+            { NvxShimSerialStr("NVX [LOGFILE]: skip busy n="); NvxShimSerialHex(g_NvxLogSkipBusy); NvxShimSerialStr("\n"); }
+        return;
+    }
     pending = g_NvxLogWrite - g_NvxLogFlushed;
     if (!pending && g_NvxLogFileOpened && !g_NvxLogDropped) {
         g_NvxLogBusy = 0;
         return;
     }
-    if (_R0_OpenLogFile(path, g_NvxLogFileOpened ? 0 : 1, &hFile) != 0 || !hFile) {
-        g_NvxLogFileFailures++;
-        g_NvxLogBusy = 0;
-        return;
+    {
+        int orc = _R0_OpenLogFile(path, g_NvxLogFileOpened ? 0 : 1, &hFile);
+        if (orc != 0 || !hFile) {
+            g_NvxLogFileFailures++;
+            g_NvxLogLastErr = (uint32_t)orc;
+            if (g_NvxLogErrReports++ < 12) {
+                NvxShimSerialStr("NVX [LOGFILE]: open failed err=");
+                NvxShimSerialHex((uint32_t)orc);
+                NvxShimSerialStr(" pending=");
+                NvxShimSerialHex(pending);
+                NvxShimSerialStr(" skipIF=");
+                NvxShimSerialHex(g_NvxLogSkipIF);
+                NvxShimSerialStr(" skipCrit=");
+                NvxShimSerialHex(g_NvxLogSkipCrit);
+                NvxShimSerialStr("\n");
+            }
+            g_NvxLogBusy = 0;
+            return;
+        }
     }
     g_NvxLogFileOpened = 1;
     while (pending) {
@@ -318,9 +375,19 @@ static void NvxShimLogFlush(void) {
             chunk = NVX_LOG_RING_SIZE - start;
         if (chunk > 16384U)
             chunk = 16384U;
-        if (_R0_WriteFileAt(hFile, chunk, g_NvxLogRing + start, g_NvxLogFileOff, &wrote) != 0 || !wrote) {
-            g_NvxLogFileFailures++;
-            break;
+        {
+            int wrc = _R0_WriteFileAt(hFile, chunk, g_NvxLogRing + start, g_NvxLogFileOff, &wrote);
+            if (wrc != 0 || !wrote) {
+                g_NvxLogFileFailures++;
+                if (g_NvxLogErrReports++ < 12) {
+                    NvxShimSerialStr("NVX [LOGFILE]: write failed err=");
+                    NvxShimSerialHex((uint32_t)wrc);
+                    NvxShimSerialStr(" off=");
+                    NvxShimSerialHex(g_NvxLogFileOff);
+                    NvxShimSerialStr("\n");
+                }
+                break;
+            }
         }
         g_NvxLogFileOff += wrote;
         g_NvxLogFlushed += wrote;
@@ -335,6 +402,19 @@ static void NvxShimLogFlush(void) {
     }
     _R0_CloseFile(hFile);
     g_NvxLogBusy = 0;
+    if (++g_NvxLogFlushOk <= 40U || (g_NvxLogFlushOk & 0xFFU) == 1U) {
+        NvxShimSerialStr("NVX [LOGFILE]: flushed total=");
+        NvxShimSerialHex(g_NvxLogFileOff);
+        NvxShimSerialStr(" pending=");
+        NvxShimSerialHex(g_NvxLogWrite - g_NvxLogFlushed);
+        NvxShimSerialStr(" skipIF=");
+        NvxShimSerialHex(g_NvxLogSkipIF);
+        NvxShimSerialStr(" skipCrit=");
+        NvxShimSerialHex(g_NvxLogSkipCrit);
+        NvxShimSerialStr(" skipBusy=");
+        NvxShimSerialHex(g_NvxLogSkipBusy);
+        NvxShimSerialStr("\n");
+    }
 }
 
 static void NvxShimLogHex(uint32_t val) {
@@ -1984,6 +2064,7 @@ static BOOLEAN NvxLoadRmDll(VOID) {
     imp.Size = sizeof(imp);
     imp.LogStr = (void (*)(const char *))NvxShimLog;
     imp.LogHex = (void (*)(uint32_t))NvxShimLogHex;
+    imp.LogRingOnly = NvxShimLogRingOnlyImpl;
     imp.DbgBreakPoint = (void (__stdcall *)(void))DbgBreakPoint;
     imp.IoGetCurrentProcess = (void *(__stdcall *)(void))IoGetCurrentProcess;
     imp.KeBugCheckEx = (void (__stdcall *)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))KeBugCheckEx;
@@ -2597,7 +2678,10 @@ static int NvxVxDSubmitCopyRect(uint32_t sx, uint32_t sy,
     uint32_t bytesReturned = 0;
     if (!g_pPrimaryDevExt ||
         g_PrimaryDevExt.CurrentModeIndex >= g_PrimaryDevExt.NumModes ||
-        !g_PrimaryDevExt.GspInitialized || !g_PrimaryDevExt.GspCopyVerified ||
+        /* OpenRM never sets the legacy GspInitialized flag; the CE channel is
+           tracked by GspCopyVerified there. */
+        !(g_PrimaryDevExt.GspInitialized || g_PrimaryDevExt.OpenRmLifecycleState) ||
+        !g_PrimaryDevExt.GspCopyVerified ||
         g_PrimaryDevExt.GspChannelFaulted || !width || !height ||
         width > 4096U || height > 4096U)
         return -1;
@@ -2809,6 +2893,44 @@ static int NvxVxDSetPrimaryNativeMode(uint32_t width, uint32_t height,
     return 0;
 }
 
+/* Hardware pointer for the 16-bit display driver: PM API operations 10-12.
+   The image is kept here so a visibility-only call can resend it. The
+   miniport takes the same cursor IOCTLs as the XP display driver. */
+static struct {
+    uint32_t Width, Height, Visible, Reserved;
+    uint32_t Pixels[64 * 64];
+} g_NvxHwCursor;
+static uint32_t g_NvxHwCursorValid;
+
+static uint32_t NvxVxDCursorImage(uint32_t linear, uint32_t whPacked, uint32_t visible) {
+    uint32_t w = whPacked & 0xffffU, h = whPacked >> 16, i;
+    uint32_t bytes;
+    if (!g_pPrimaryDevExt || !g_NvxOpenRmAttached) return 1U;
+    if (linear) {
+        if (!w || !h || w > 64U || h > 64U) return 1U;
+        for (i = 0; i < w * h; i++)
+            g_NvxHwCursor.Pixels[i] = ((const uint32_t *)(uintptr_t)linear)[i];
+        g_NvxHwCursor.Width = w;
+        g_NvxHwCursor.Height = h;
+        g_NvxHwCursorValid = 1U;
+    } else if (!g_NvxHwCursorValid) {
+        return 1U;
+    }
+    g_NvxHwCursor.Visible = visible ? 1U : 0U;
+    bytes = 16U + g_NvxHwCursor.Width * g_NvxHwCursor.Height * 4U;
+    return NvxShimDispatchMiniportIoctlForProcess(0x00230880UL,
+        &g_NvxHwCursor, bytes, NULL, 0, NULL, 1U) == 0 ? 0U : 1U;
+}
+
+static uint32_t NvxVxDCursorMove(int32_t x, int32_t y) {
+    int32_t pos[2];
+    if (!g_pPrimaryDevExt || !g_NvxOpenRmAttached) return 1U;
+    pos[0] = x;
+    pos[1] = y;
+    return NvxShimDispatchMiniportIoctlForProcess(0x00230884UL,
+        pos, sizeof(pos), NULL, 0, NULL, 1U) == 0 ? 0U : 1U;
+}
+
 static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientRegsArg) {
     NVX_CLIENT_REGS32 *clientRegs = (NVX_CLIENT_REGS32 *)(uintptr_t)clientRegsArg;
     uint32_t result = 1U;
@@ -2883,6 +3005,30 @@ static uint32_t __cdecl NvxVxDPMDispatchBody(uint32_t vmHandle, uint32_t clientR
         PNVX_DEVICE_EXTENSION dev = &g_PrimaryDevExt;
         clientRegs->eax = g_pPrimaryDevExt && dev->FramebufferVirtual ?
             (uint32_t)(uintptr_t)dev->FramebufferVirtual : 0;
+    } else if (clientRegs && clientRegs->ebx == 10U) {
+        /* DefineCursor: ecx = linear address of w*h XRGB/ARGB pixels (0 =
+           keep the stored image), edx = (h<<16)|w, esi = visible. */
+        clientRegs->eax = NvxVxDCursorImage(clientRegs->ecx, clientRegs->edx,
+                                            clientRegs->esi);
+    } else if (clientRegs && clientRegs->ebx == 11U) {
+        /* MoveCursor: ecx = x, edx = y (signed top-left of the image). */
+        clientRegs->eax = NvxVxDCursorMove((int32_t)clientRegs->ecx,
+                                           (int32_t)clientRegs->edx);
+    } else if (clientRegs && clientRegs->ebx == 12U) {
+        /* QueryHwCursor: 0 when the native adapter can take cursor IOCTLs. */
+        clientRegs->eax = (g_pPrimaryDevExt && g_NvxOpenRmAttached &&
+                           g_NvxMiniportStartIo) ? 0U : 1U;
+    } else if (clientRegs && clientRegs->ebx == 13U) {
+        /* DriverLog: ecx = linear address of text, edx = length. The 16-bit
+           driver already wrote it to COM1; append it to the disk-log ring. */
+        const char *t = (const char *)(uintptr_t)clientRegs->ecx;
+        uint32_t n = clientRegs->edx, i;
+        if (t && n && n <= 512U)
+            for (i = 0; i < n && t[i]; i++) {
+                if (t[i] == '\n') NvxShimLogRing('\r');
+                NvxShimLogRing(t[i]);
+            }
+        clientRegs->eax = 0;
     } else if (clientRegs) {
         clientRegs->eax = result;
     }
@@ -3078,6 +3224,18 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
                     params->lpvInBuffer, params->cbInBuffer,
                     params->lpvOutBuffer, params->cbOutBuffer,
                     params->lpcbBytesReturned, processId);
+            }
+            {
+                static uint32_t rejects;
+                if (rejects++ < 12) {
+                    NvxShimLog("NVX [DIOC]: rejected code=");
+                    NvxShimLogHex(params->dwIoControlCode);
+                    NvxShimLog(" in=");
+                    NvxShimLogHex(params->cbInBuffer);
+                    NvxShimLog(" out=");
+                    NvxShimLogHex(params->cbOutBuffer);
+                    NvxShimLog("\n");
+                }
             }
             return -1;
     }

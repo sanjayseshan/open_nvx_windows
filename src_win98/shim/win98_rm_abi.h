@@ -77,6 +77,7 @@ typedef struct _NVX_WIN98_IMPORT_TABLE {
     void (*NvxMdlUnmapUser)(void *, void *);
     void *(*NvxMdlAllocateGartBacking)(uint32_t, uint32_t, uint64_t *);
     void (*NvxMdlFreeGartBacking)(void *);
+    void (*LogRingOnly)(const char *s);
 } NVX_WIN98_IMPORT_TABLE;
 
 typedef struct _NVX_WIN98_RM_EXPORTS {

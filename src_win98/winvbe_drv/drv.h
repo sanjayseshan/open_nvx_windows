@@ -288,6 +288,7 @@ void cursor_options(WORD color, WORD size);
 #pragma aux scr_pdev "*"
 #ifdef OLDWIN
 #define dibeng_on 0
+#define dibeng_hwc 0
 #define dibeng_check() 0
 #define win30_icon_fix() ((void)0)
 #define pdev_sync() ((void)0)
@@ -296,6 +297,10 @@ void cursor_options(WORD color, WORD size);
 #else
 extern BYTE dibeng_on;
 #pragma aux dibeng_on "*"
+extern BYTE dibeng_hwc;             /* the DIB engine's pointer is the hardware pointer */
+#pragma aux dibeng_hwc "*"
+int dib_hwc_setcursor(LPCURSORSHAPE cs);
+void EXPORT NvxHwMoveCursor(SHORT x, SHORT y);
 extern DWORD dibe_tab[];
 #pragma aux dibe_tab "*"
 int   dibeng_check(void);
@@ -682,6 +687,9 @@ BOOL nvx_get_native_display_mode(WORD *width, WORD *height);
 BOOL nvx_enum_native_display_mode(WORD index, WORD *width, WORD *height);
 BOOL nvx_set_native_display_mode(WORD width, WORD height, WORD bpp);
 DWORD nvx_query_native_framebuffer(void);
+BOOL  nvx_cursor_supported(void);
+BOOL  nvx_cursor_image(WORD sel, WORD w, WORD h, BOOL visible);
+BOOL  nvx_cursor_move(SHORT x, SHORT y);
 DWORD nvx_query_native_framebuffer_mapping(void);
 void vram_clear(void);                                       /* the whole mode, black */           /* shadow -> video memory */
 /* colour correction (surf.c) */

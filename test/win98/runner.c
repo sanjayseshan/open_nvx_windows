@@ -711,6 +711,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
     repaint_desktop("after Nine");
     result &= run_test("antigravity.exe", "--2d-only", "GDI-2D-POST-NINE", 30000);
     repaint_desktop("after post-Nine GDI");
+    /* Optional GDI timing run (window drag, fills, blits) when requested by
+       C:\test_accel\win98\bench-once.txt; results go to gdi_bench.log. */
+    if (GetFileAttributesA("C:\\test_accel\\win98\\bench-once.txt") != 0xFFFFFFFFUL)
+        (void)run_test("bench98.exe", "", "GDI-BENCH", 240000);
     Sleep(3000);
     marker = CreateFileA("C:\\test_accel\\win98\\complete.txt",
         GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,

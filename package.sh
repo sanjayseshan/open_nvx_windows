@@ -192,7 +192,7 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
     DRV_TARGETS=()
     DISP_TARGETS=()
     [[ $WANT_XP_X64 -eq 1 ]] && DRV_TARGETS+=(full) && DISP_TARGETS+=(nvxdisp.dll)
-    [[ $WANT_XP_X86 -eq 1 || $WANT_NT4 -eq 1 ]] && DRV_TARGETS+=(full32) && DISP_TARGETS+=(nvxdisp32.dll)
+    [[ $WANT_XP_X86 -eq 1 || $WANT_NT4 -eq 1 ]] && DRV_TARGETS+=(full32) && DISP_TARGETS+=(nvxdisp32.dll nvxdisp_nt4.dll)
 
     if [[ ${#DRV_TARGETS[@]} -gt 0 ]]; then
         echo "==> Building miniport (${DRV_TARGETS[*]}) and display DDI (${DISP_TARGETS[*]})"

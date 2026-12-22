@@ -418,6 +418,11 @@ static void dibeng_cursor_send(LPCURSORSHAPE cs)
 
 void dibeng_setcursor(LPCURSORSHAPE cs)
 {
+    /* hardware pointer (NVKMS or the VMware host): the engine draws none */
+    if (dib_hwc_setcursor(cs)) {
+        ((PF_SETCURSOR)dibe_tab[27])((LPVOID)NULL, (LPVOID)scr_pdev);
+        return;
+    }
     if (cs && cs->csColor == 0x0101 && cs->csWidth <= 32 && cs->csHeight <= 32) {
         if (!cs_user) {
             DWORD db = GlobalDosAlloc(sizeof(CURSORSHAPE) + 2 * 4 * 32);

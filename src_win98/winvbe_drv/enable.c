@@ -85,6 +85,10 @@ extern DWORD __far __cdecl nvx_pm_attach_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_call(void);
 extern DWORD __far __cdecl nvx_pm_query_framebuffer_mapping_call(void);
 extern DWORD __far __cdecl nvx_pm_readback_call(WORD, WORD, DWORD);
+extern DWORD __far __cdecl nvx_pm_cursor_image_call(DWORD, DWORD, WORD);
+extern DWORD __far __cdecl nvx_pm_cursor_move_call(SHORT, SHORT);
+extern DWORD __far __cdecl nvx_pm_log_call(DWORD, WORD);
+extern DWORD __far __cdecl nvx_pm_cursor_query_call(void);
 
 static BOOL nvx_ensure_vxd_api(void)
 {
@@ -158,6 +162,49 @@ BOOL nvx_accel_copy_rect(SHORT sx, SHORT sy, SHORT dx, SHORT dy, SHORT w, SHORT 
     if (!nvx_ensure_vxd_api()) return FALSE;
     return nvx_pm_copy_call((WORD)sx, (WORD)sy, (WORD)dx, (WORD)dy,
                             (WORD)w, (WORD)h) == 0;
+}
+
+/* NVKMS hardware pointer (miniport cursor IOCTLs through the VxD). The pixel
+   buffer is DOS memory so the VxD can read it by linear address. */
+BOOL nvx_cursor_supported(void)
+{
+    if (!nvx_ensure_vxd_api()) return FALSE;
+    return nvx_pm_cursor_query_call() == 0;
+}
+
+/* pix: w*h ARGB pixels (w, h <= 64) in DOS memory at selector sel; or sel 0
+   to keep the VxD's stored image and only change its visibility. */
+BOOL nvx_cursor_image(WORD sel, WORD w, WORD h, BOOL visible)
+{
+    DWORD lin = 0;
+    if (!nvx_ensure_vxd_api()) return FALSE;
+    if (sel) lin = sel_getbase(sel);
+    return nvx_pm_cursor_image_call(lin, ((DWORD)h << 16) | w, (WORD)(visible ? 1 : 0)) == 0;
+}
+
+BOOL nvx_cursor_move(SHORT x, SHORT y)
+{
+    if (!nvx_ensure_vxd_api()) return FALSE;
+    return nvx_pm_cursor_move_call(x, y) == 0;
+}
+
+/* Copy a driver debug line to the VxD's disk-log ring (C:\\NVXLOG.TXT). Only
+   once the VxD API is known, so this never recurses into the lookup. */
+void nvx_log_vxd(const char *s)
+{
+    static char buf[200];
+    static BYTE busy;
+    WORD n = 0;
+    char __far *fp;
+    if (!nvx_vxd_api_entry_asm || busy) return;
+    busy = 1;
+    buf[n++] = 'N'; buf[n++] = 'V'; buf[n++] = 'X'; buf[n++] = '.'; buf[n++] = 'D';
+    buf[n++] = 'R'; buf[n++] = 'V'; buf[n++] = ':'; buf[n++] = ' ';
+    while (*s && n < sizeof(buf) - 1) buf[n++] = *s++;
+    buf[n] = 0;
+    fp = (char __far *)buf;
+    nvx_pm_log_call(sel_getbase(FP_SEG(fp)) + FP_OFF(fp), n);
+    busy = 0;
 }
 
 BOOL nvx_readback_scanout_pixel(SHORT x, SHORT y, DWORD color)
@@ -459,13 +506,13 @@ static void driver_init(void)
     /* Accelerate medium/large solid fills. The BitBlt path preserves the CPU
        XRGB shadow while submitting opaque A8R8G8B8 scanout colors. Set
        GpuFill=0 to force the software path during diagnosis. */
-    /* Keep GPU fills disabled by default: the Win98 CE fill path can corrupt
-       scanout on this hardware. Enable explicitly for targeted diagnostics. */
-    g.ini_gpufill = (BYTE)get_ini_int("GpuFill", 0);
+    /* The CE fill path is hardware-validated on OpenRM (all rows written,
+       readback matches). Large fills only; see the size cutoff in blt.c. */
+    g.ini_gpufill = (BYTE)get_ini_int("GpuFill", 1);
     /* The CE screen-copy escape uses reserved scratch for overlap and has
        passed the Win98 rectangle-copy smoke test. Leave it enabled unless
        explicitly disabled for diagnosis. */
-    g.ini_gpucopy = (BYTE)get_ini_int("GpuCopy", 1);
+    g.ini_gpucopy = (BYTE)get_ini_int("GpuCopy", 1); /* window drag 164 -> 4.4 ms on hardware */
     /* DIBENG writes directly into the framebuffer and bypasses BitBlt. Keep
        the driver's BitBlt path active so validated GDI fills can reach NVX. */
     g.ini_dibeng = (BYTE)get_ini_int("DibEngine", 0);
