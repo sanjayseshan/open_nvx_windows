@@ -138,9 +138,9 @@ void NvxWddmPresentGpuEscape(NVX_ESCAPE *e, uint32_t privBytes)
         return;
     }
     if (!r->DstUserVa) {
-        /* Destination = head 0 primary (the runtime's Present carries no destination for windowed blts). */
+        /* Destination = the primary of head r->Pad (the UMD passes the swap chain's VidPnSourceId; the runtime's Present carries no destination for windowed blts). */
         unsigned pitch, pw, ph;
-        if (!NvxGetPrimary(0, &off, &pitch, &pw, &ph) || !pitch || r->Copy.Width > pw || r->Copy.Height > ph) {
+        if (!NvxGetPrimary(r->Pad < 2 ? r->Pad : 0, &off, &pitch, &pw, &ph) || !pitch || r->Copy.Width > pw || r->Copy.Height > ph) {
             nvx_wddm_serial_puts("NVX-WDDM: gpu present no primary pitch="); nvx_wddm_serial_hex(pitch);
             nvx_wddm_serial_puts(" pw="); nvx_wddm_serial_hex(pw); nvx_wddm_serial_puts(" w="); nvx_wddm_serial_hex(r->Copy.Width);
             nvx_wddm_serial_puts(" h="); nvx_wddm_serial_hex(r->Copy.Height); nvx_wddm_serial_puts("\n");
@@ -215,8 +215,13 @@ int32_t NvxWddmSetPointerShape(const void *a)
     const uint8_t *b = (const uint8_t *)a;
     uint32_t flags = *(const uint32_t *)(b + 0), pitch = *(const uint32_t *)(b + 4);
     const uint8_t *src = *(const uint8_t *const *)(b + 8);
+#ifdef __i386__ /* x86: Flags@0 Pitch@4 pPixels@8 XHot@12 YHot@16 Width@20 Height@24 VidPnSourceId@28 */
+    uint32_t hx = *(const uint32_t *)(b + 12), hy = *(const uint32_t *)(b + 16);
+    uint32_t w = *(const uint32_t *)(b + 20), h = *(const uint32_t *)(b + 24), src_id = *(const uint32_t *)(b + 28);
+#else
     uint32_t hx = *(const uint32_t *)(b + 16), hy = *(const uint32_t *)(b + 20);
     uint32_t w = *(const uint32_t *)(b + 24), h = *(const uint32_t *)(b + 28), src_id = *(const uint32_t *)(b + 32);
+#endif
     NVX_PTR_IMG *img;
     uint64_t info = 0;
     uint32_t x, y, st;

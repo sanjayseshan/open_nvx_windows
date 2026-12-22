@@ -460,8 +460,9 @@ extern void NvxWddmPresentGpuEscape(NVX_ESCAPE *e, uint32_t privBytes);
 static NTSTATUS NVX_API NvxDxgkEscape(void *MiniportDeviceContext, void *Escape)
 {
     /* DXGKARG_ESCAPE (x64): hDevice@0 Flags@8 pPrivateDriverData@16 PrivateDriverDataSize@24 */
-    NVX_ESCAPE *e = Escape ? *(NVX_ESCAPE **)((uint8_t *)Escape + 16) : NULL;
-    uint32_t sz = Escape ? *(uint32_t *)((uint8_t *)Escape + 24) : 0;
+    /* x86: hDevice@0 Flags@4 pPrivateDriverData@8 PrivateDriverDataSize@12 (pointer-size multiples on both) */
+    NVX_ESCAPE *e = Escape ? *(NVX_ESCAPE **)((uint8_t *)Escape + 2 * sizeof(void *)) : NULL;
+    uint32_t sz = Escape ? *(uint32_t *)((uint8_t *)Escape + 3 * sizeof(void *)) : 0;
     (void)MiniportDeviceContext;
     if (e && sz >= sizeof(*e) && e->magic == NVX_ESC_MAGIC && e->op == NVX_ESC_PRESENT_GPU) {
         NvxWddmPresentGpuEscape(e, sz);
@@ -820,7 +821,11 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
 
     nvx_wddm_serial_init();
     nvx_wddm_serial_puts("NVX-WDDM: DriverEntry image base=");
+    #ifdef __i386__
+    nvx_wddm_serial_hex((uint64_t)*(uint32_t *)((uint8_t *)DriverObject + 0x0C)); /* DRIVER_OBJECT.DriverStart */
+#else
     nvx_wddm_serial_hex(*(uint64_t *)((uint8_t *)DriverObject + 0x18)); /* DRIVER_OBJECT.DriverStart */
+#endif
     nvx_wddm_serial_puts("\n");
     if (nvx_openrm_prereserve_gsp_image)
         nvx_openrm_prereserve_gsp_image();

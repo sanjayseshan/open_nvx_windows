@@ -105,7 +105,7 @@ $(OUT_DIR)/nvx_umd_trace64.o: umd/nvx_umd_trace.c | $(OUT_DIR)
 
 $(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) $(NINE64_STAMP) | $(OUT_DIR)
 	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) \
-		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
+		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
 
 # 32-bit (WoW64) UMD: the same Nine + nouveau (nvc0) UMD as nvx_umd64.dll, built against the x86 Mesa libraries
 # produced by NVX_NINE_ARCH=x86 ../build/build_wddm_nine64.sh. 32-bit Direct3D9/DirectDraw (dxdiag, games) loads it.
@@ -131,7 +131,7 @@ $(OUT_DIR)/nine_bridge32.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(NINE32
 
 $(OUT_DIR)/nvx_umd32.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) $(NINE32_STAMP) | $(OUT_DIR)
 	i686-w64-mingw32-gcc-posix -shared -O2 -Wall -Wno-unknown-pragmas -D_X86_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) \
-		-Wl,--start-group $(NINE32_LIBS) -Wl,--end-group -Wl,--kill-at -static-libgcc -static -lstdc++ -lws2_32 -ldbghelp -luuid -lshlwapi -lpthread
+		-Wl,--start-group $(NINE32_LIBS) -Wl,--end-group -Wl,--kill-at -static-libgcc -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
 
 clean:
 	rm -rf $(OUT_DIR)
@@ -155,6 +155,24 @@ hosted64: $(OUT_DIR)/kmd64.o $(OUT_DIR)/vpshim64.o $(OUT_DIR)/vidpn64.o $(OUT_DI
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INIT_SUPPORT=1 \
 	NVX_OPENRM_BUILD_FULL_DRIVER=1 NVX_OPENRM_RELINK=0 NVX_OPENRM_KEEP_OUTPUT=1 \
 	NVX_OPENRM_OUTPUT_DIR=$(HOST_OUT) ./tools/compile_openrm_manifest.sh
+
+# ---- OpenRM-hosted KMD (x86 Vista/7): same sources, 32-bit OpenRM miniport ----
+HOST_OUT32 ?= $(abspath ../build/cache/openrm-wddm-hosted32)
+$(OUT_DIR)/kmd32.o: kmd/nvx_wddm_kmd.c include/wddm_shim_abi.h | $(OUT_DIR)
+	$(CC32) -c $(CFLAGS_KMD) -m32 -D_X86_ -Ikmd -o $@ kmd/nvx_wddm_kmd.c
+$(OUT_DIR)/vpshim32.o: kmd/dxgk_videoprt_shim.c | $(OUT_DIR)
+	$(CC32) -c $(CFLAGS_KMD) -m32 -D_X86_ -Ikmd -o $@ kmd/dxgk_videoprt_shim.c
+$(OUT_DIR)/xddm3d32.o: kmd/nvx_wddm_3d.c include/nvx_escape.h ../src_driver/nvx_3d_abi.h | $(OUT_DIR)
+	$(CC32) -c $(CFLAGS_KMD) -m32 -D_X86_ -Ikmd -o $@ kmd/nvx_wddm_3d.c
+
+.PHONY: hosted32
+hosted32: $(OUT_DIR)/kmd32.o $(OUT_DIR)/vpshim32.o $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o $(OUT_DIR)/xddm3d32.o
+	$(MAKE) -C ../src_driver libvideoprt.a
+	cd ../src_driver && NVX_WDDM_HOST=1 NVX_OPENRM_ARCHES=x86 \
+	NVX_EXTRA_LINK_OBJECTS="$(abspath $(OUT_DIR)/kmd32.o) $(abspath $(OUT_DIR)/vpshim32.o) $(abspath $(OUT_DIR)/vidpn32.o) $(abspath $(OUT_DIR)/caps32.o) $(abspath $(OUT_DIR)/xddm3d32.o)" \
+	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INIT_SUPPORT=1 \
+	NVX_OPENRM_BUILD_FULL_DRIVER=1 NVX_OPENRM_RELINK=0 NVX_OPENRM_KEEP_OUTPUT=1 \
+	NVX_OPENRM_OUTPUT_DIR=$(HOST_OUT32) ./tools/compile_openrm_manifest.sh
 
 # Host-side check of the x64 UMD's GetCaps output against the Win7 d3d9.dll
 # HAL-enable rules (format table and caps), run under Wine. No VM or GPU needed.

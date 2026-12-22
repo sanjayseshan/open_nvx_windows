@@ -1138,4 +1138,8 @@ void __stdcall NvxVpQueueWorkItem(void *WorkItem, uint32_t QueueType)
 }
 
 /* Objects compiled against the WDK's dllimport ExQueueWorkItem call through the IAT slot. */
+#ifdef __i386__
+void *__imp_NvxVpQueueWorkItem __asm__("__imp__NvxVpQueueWorkItem@8") = (void *)NvxVpQueueWorkItem;
+#else
 void *__imp_NvxVpQueueWorkItem = (void *)NvxVpQueueWorkItem;
+#endif

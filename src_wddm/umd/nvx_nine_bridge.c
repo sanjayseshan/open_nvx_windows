@@ -57,6 +57,28 @@ static struct nvx_kmt g_NvxKmt;
 static NVX_WINSYS_DEVICE g_NvxWinsys;
 static int g_NvxDrmFd;
 
+/* GetDC(NULL) is the virtual-screen DC: with two attached displays D3DKMTOpenAdapterFromHdc then yields a handle the driver escape cannot use.
+ * Use the DC of the primary display device instead. */
+static HDC nvx_open_primary_dc(void)
+{
+    DISPLAY_DEVICEA dd;
+    DWORD i;
+    char name[sizeof(dd.DeviceName)] = "";
+    for (i = 0; ; i++) {
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesA(NULL, i, &dd, 0))
+            break;
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && !(dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER)) {
+            if (!name[0] || (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE))
+                lstrcpyA(name, dd.DeviceName);
+            if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+                break;
+        }
+    }
+    return name[0] ? CreateDCA("DISPLAY", name, NULL, NULL) : NULL;
+}
+
 static int nvx_kmt_open(struct nvx_kmt *k)
 {
     HMODULE g = GetModuleHandleA("gdi32.dll");
@@ -70,11 +92,18 @@ static int nvx_kmt_open(struct nvx_kmt *k)
     if (!k->escape)
         return 0;
     memset(&oa, 0, sizeof(oa));
-    dc = GetDC(NULL);
+    dc = nvx_open_primary_dc();
     oa.hDc = dc;
-    st = dc ? open(&oa) : -1;
-    if (dc)
-        ReleaseDC(NULL, dc);
+    if (!dc) {
+        dc = GetDC(NULL);
+        oa.hDc = dc;
+        st = dc ? open(&oa) : -1;
+        if (dc)
+            ReleaseDC(NULL, dc);
+    } else {
+        st = open(&oa);
+        DeleteDC(dc);
+    }
     if (st != 0)
         return 0;
     k->adapter = oa.hAdapter;
@@ -608,7 +637,7 @@ static int nvx_pg_send(struct nvx_pg_req *rq)
 }
 
 int g_NvxPgWhy;
-int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch)
+int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch, unsigned head)
 {
     struct NineDevice9 *dev = (struct NineDevice9 *)dev9;
     struct NineSurface9 *surf = (struct NineSurface9 *)surf9;
@@ -686,6 +715,7 @@ int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *
         rq.DstPitch = dstPitch;
         rq.VisW = w;
         rq.VisH = h;
+        rq.Pad = head;   /* head (VidPn source) whose primary the KMD resolves when DstUserVa is 0 */
         if (!nvx_pg_send(&rq)) {
             if (errs++ < 3) fprintf(stderr, "present: escape failed band y=%u\n", y0);
             g_NvxPgWhy = 6; return 0;

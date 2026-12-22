@@ -24,6 +24,28 @@ static UINT g_KmtAdapter;
 static PFN_KMTESCAPE g_KmtEscape;
 static LONG g_KmtState; /* 0 untried, 1 ok, 2 failed */
 
+/* GetDC(NULL) is the virtual-screen DC: with two attached displays D3DKMTOpenAdapterFromHdc then yields a handle the driver escape cannot use.
+ * Use the DC of the primary display device instead. */
+static HDC NvxOpenPrimaryDisplayDc(void)
+{
+    DISPLAY_DEVICEA dd;
+    DWORD i;
+    char name[sizeof(dd.DeviceName)] = "";
+    for (i = 0; ; i++) {
+        ZeroMemory(&dd, sizeof(dd));
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesA(NULL, i, &dd, 0))
+            break;
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && !(dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER)) {
+            if (!name[0] || (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE))
+                lstrcpyA(name, dd.DeviceName);
+            if (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)
+                break;
+        }
+    }
+    return name[0] ? CreateDCA("DISPLAY", name, NULL, NULL) : NULL;
+}
+
 static void NvxUmdKlog(const char *text, int n)
 {
     struct { NVX_ESCAPE h; char t[NVX_ESC_LOG_MAX]; } m;
@@ -38,7 +60,8 @@ static void NvxUmdKlog(const char *text, int n)
         g_KmtState = 2;
         if (!open) return;
         ZeroMemory(&oa, sizeof(oa));
-        dc = GetDC(NULL);
+        dc = NvxOpenPrimaryDisplayDc();
+        if (!dc) dc = GetDC(NULL);
         oa.hDc = dc;
         if (!dc || open(&oa) != 0) return;
         g_KmtAdapter = oa.hAdapter;
@@ -2092,13 +2115,18 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
         static LONG gpuOk, gpuFail;
         UINT ssub = a->SrcSubResourceIndex < s->count ? a->SrcSubResourceIndex : 0;
         UINT dsub = d && a->DstSubResourceIndex < d->count ? a->DstSubResourceIndex : 0;
+        /* Head (VidPn source) this swap chain scans out on: DWM creates one back buffer chain per monitor, each resource
+         * carries its VidPnSourceId. The KMD resolves that head's primary. */
+        UINT head = s->source < 2 ? s->source : 0;
         NvxGpuPresentDone = FALSE;
         LONGLONG gpT0 = NvxQpcUs();
         {
             static LONG dn;
-            if (dn++ < 6)
+            if (dn++ < 6 || (head && dn < 40))
                 NvxUmdLog("Present diag dst/nAlloc srcKind/surf", ((unsigned long long)(d != NULL) << 32) | (d ? d->nAlloc : 0),
                           ((unsigned long long)s->kind << 32) | (s->surf[ssub] != NULL) | ((unsigned long long)s->w[ssub] << 8));
+            if (dn < 12)
+                NvxUmdLog("Present head/flags", head, s->flags.Value);
         }
         if (s->surf[ssub] && (s->w[ssub] >= 32)) {
             UINT w = s->w[ssub], h = s->h[ssub];
@@ -2108,14 +2136,14 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
                 if (d->w[dsub] < w) w = d->w[dsub];
                 if (d->h[dsub] < h) h = d->h[dsub];
                 if (SUCCEEDED(NvxKmLock(dev, d, dsub, FALSE, &p)) && p) {
-                    if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, p, d->info[dsub].Pitch)) {
+                    if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, p, d->info[dsub].Pitch, head)) {
                         NvxGpuPresentDone = TRUE;
                         s->nineNewer = FALSE;
                         d->nineNewer = FALSE;
                     }
                     NvxKmUnlock(dev, d, dsub);
                 }
-            } else if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, NULL, 0)) {
+            } else if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, NULL, 0, head)) {
                 NvxGpuPresentDone = TRUE;   /* destination chosen by the KMD: the head 0 primary */
                 s->nineNewer = FALSE;
             }

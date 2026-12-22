@@ -89,12 +89,16 @@ static void NvxStreamCopy(void *dst, const void *src, SIZE_T n) { RtlCopyMemory(
 
 /* The UMD GPU-copied a frame into the allocation at segment offset 'off'; the next Blt present to that destination
  * must not overwrite it with the (stale) CPU-side source. */
-static volatile LONG g_GpuPresentPending;
-static volatile LONGLONG g_GpuPresentDst = -1;
+static volatile LONG g_GpuPresentPending[2];   /* per head: GPU frames written to that head's primary, not yet matched by a Blt present */
+static ULONGLONG g_PrimOff[2];
 void NvxNoteGpuPresent(unsigned long long off)
 {
-    InterlockedExchange64(&g_GpuPresentDst, (LONGLONG)off);
-    InterlockedIncrement(&g_GpuPresentPending);
+    unsigned head;
+    for (head = 0; head < 2; head++)
+        if (off == g_PrimOff[head]) {
+            InterlockedIncrement(&g_GpuPresentPending[head]);
+            return;
+        }
 }
 
 /* Offset inside the VRAM segment of the page that user-mode VA 'va' (current process) maps, or ~0. */
@@ -389,7 +393,6 @@ typedef struct NVX_ALLOCINFO {
     UINT Width, Height, Format, Bpp, Pitch, SizeBytes;
     UINT RefreshNum, RefreshDen, SourceId;
 } NVX_ALLOCINFO;
-static ULONGLONG g_PrimOff[2];
 static NVX_ALLOCINFO *g_PrimInfo[2];
 static UINT g_PrimPitch[2], g_PrimW[2], g_PrimH[2];   /* by value: g_PrimInfo[] dangles once dxgkrnl frees the allocation */
 
@@ -726,7 +729,7 @@ long NvxPatchFill(void *arg)
 
 typedef BOOLEAN (APIENTRY *DXGKCB_QUEUE_DPC)(HANDLE);
 typedef LONG (APIENTRY *DXGKCB_SYNCHRONIZE_EXECUTION)(HANDLE, BOOLEAN (*)(PVOID), PVOID, ULONG, PBOOLEAN);
-#define NVX_CB(iface, idx) (((void **)((UCHAR *)(iface) + 0x10))[(idx)])
+#define NVX_CB(iface, idx) (((void **)((UCHAR *)(iface) + 8 + sizeof(void *)))[(idx)]) /* Size,Version,DeviceHandle, then the callbacks */
 
 typedef struct { void *iface; UINT fence; } NVX_FENCE_CTX;
 
@@ -769,6 +772,16 @@ extern unsigned NvxVpFlip(unsigned head, unsigned client, unsigned mem, unsigned
                           unsigned pitch, unsigned w, unsigned h);
 static volatile LONG g_FlipReady;        /* modesets done: flips may be issued */
 static volatile LONG g_FlipQueued[2];
+#ifdef __i386__
+/* ntoskrnl on x86 exports no InterlockedExchange64; use a cmpxchg8b loop. */
+static __inline__ LONGLONG NvxInterlockedExchange64(volatile LONGLONG *p, LONGLONG v)
+{
+    LONGLONG o;
+    do { o = *p; } while (!__sync_bool_compare_and_swap(p, o, v));
+    return o;
+}
+#define InterlockedExchange64 NvxInterlockedExchange64
+#endif
 static volatile LONGLONG g_ScanOff[2];   /* segment address each head is scanning out (reported with CRTC_VSYNC) */
 
 /* Worker: scan head `head` out from its current primary's offset in the VRAM segment. */
@@ -920,8 +933,8 @@ static void NvxPresentJob(void *ctx)
             pitch = pi->Pitch; W = pi->Width; H = pi->Height;
             if (fl.Blt && dstOff == g_PrimOff[head]) {
                 BOOLEAN gpuDone = FALSE;
-                if (g_GpuPresentPending > 0 && (ULONGLONG)g_GpuPresentDst == dstOff) {
-                    InterlockedDecrement(&g_GpuPresentPending);
+                if (g_GpuPresentPending[head] > 0) {
+                    InterlockedDecrement(&g_GpuPresentPending[head]);
                     gpuDone = TRUE;
                 }
                 if (!gpuDone && w > 0 && h > 0 && p->sl >= 0 && p->st >= 0 && p->dl >= 0 && p->dt >= 0 &&
@@ -1076,6 +1089,16 @@ static void NvxRealVblank(unsigned head)
     static unsigned long long last; static unsigned n, nOn;
     unsigned long long now = KeQueryInterruptTime(); /* 100 ns */
     n++;
+    if (head < 2) {
+        static unsigned cnt[2]; static unsigned long long t0[2];
+        cnt[head]++;
+        if (cnt[head] == 1 || (now - t0[head]) > 50000000ULL) { /* first callback, then every 5 s */
+            t0[head] = now;
+            nvx_wddm_serial_puts("NVX-WDDM: real vblank head="); nvx_wddm_serial_hex(head);
+            nvx_wddm_serial_puts(" count="); nvx_wddm_serial_hex(cnt[head]);
+            nvx_wddm_serial_puts(" vsyncOn="); nvx_wddm_serial_hex(g_VsyncOn); nvx_wddm_serial_puts("\n");
+        }
+    }
     if (last && (now - last) > 400000ULL) { /* >40 ms gap between real vblank callbacks */
         static unsigned gaps;
         if (++gaps <= 40) { nvx_wddm_serial_puts("NVX-WDDM: vblank gap ms="); nvx_wddm_serial_hex((now - last) / 10000); nvx_wddm_serial_puts(" n="); nvx_wddm_serial_hex(n); nvx_wddm_serial_puts("\n"); }
