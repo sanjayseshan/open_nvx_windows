@@ -87,6 +87,8 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
 {
     PPDEV ppdev;
     ULONG returned=0,code=0,status;
+    BOOLEAN registerBrokerWorker=FALSE;
+    BOOLEAN unregisterBrokerWorker=FALSE;
 #if NVX_DISP_PROFILE_ESCAPE
     BOOLEAN profileSample=FALSE,profileWait=FALSE;
     BOOLEAN profileQpcSample=FALSE;
@@ -133,6 +135,12 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
             requested==NVX_ESCAPE_3D_CLIENT_OPEN ||
             requested==NVX_ESCAPE_3D_CLIENT_CLOSE ||
             requested==NVX_ESCAPE_3D_CHANNEL_LEASE ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_OPEN ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_CLOSE ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_REGISTER ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_SUBMIT ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_SIGNAL ||
+            requested==NVX_ESCAPE_XPDM_D3D9_BROKER_ACK ||
             requested==NVX_ESCAPE_OPENRM_RMAPI;
         return returned;
     }
@@ -149,6 +157,49 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
     ppdev=(PPDEV)pso->dhpdev;
     if(!ppdev->hDriver) return 0;
     switch(iEsc) {
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_OPEN:
+        if(cjIn!=sizeof(NVX_XPDM_D3D9_BROKER_OPEN)||!pvIn||
+           cjOut<sizeof(NVX_XPDM_D3D9_BROKER_OPEN)||!pvOut) return 0;
+        code=IOCTL_NVX_XPDM_D3D9_BROKER_OPEN;break;
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_CLOSE:
+        if(cjIn!=sizeof(NVX_XPDM_D3D9_BROKER_CLOSE)||!pvIn||cjOut||pvOut)
+            return 0;
+        unregisterBrokerWorker=TRUE;
+        code=IOCTL_NVX_XPDM_D3D9_BROKER_CLOSE;break;
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_REGISTER:
+        if(cjIn!=sizeof(NVX_XPDM_D3D9_BROKER_REGISTER)||!pvIn||cjOut||pvOut)
+            return 0;
+        registerBrokerWorker=TRUE;
+        code=IOCTL_NVX_XPDM_D3D9_BROKER_REGISTER;break;
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_SIGNAL: {
+        NVX_XPDM_D3D9_BROKER_SIGNAL signal;
+        if(cjIn!=sizeof(signal)||!pvIn||cjOut||pvOut) return 0;
+        memcpy(&signal,pvIn,sizeof(signal));
+        if(signal.Size!=sizeof(signal)||
+           signal.Version!=NVX_XPDM_D3D9_BROKER_IOCTL_VERSION||
+           !signal.Sequence||signal.Reserved) return 0;
+        return NvxXpD3d9SignalWorker(
+            (DWORD)(ULONG_PTR)EngGetCurrentProcessId(),pso->dhpdev)?1:0;
+    }
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_SUBMIT: {
+        NVX_XPDM_D3D9_BROKER_SUBMIT request;
+        if(!pvIn||cjIn<sizeof(request)||
+           cjIn>NVX_XPDM_D3D9_BROKER_IOCTL_SUBMIT_MAX_BYTES||
+           cjOut<sizeof(NVX_XPDM_D3D9_BROKER_SUBMIT_RESULT)||!pvOut)
+            return 0;
+        memcpy(&request,pvIn,sizeof(request));
+        if(!NvxXpdmD3d9BrokerSubmitValid(&request,cjIn)) return 0;
+        code=IOCTL_NVX_XPDM_D3D9_BROKER_SUBMIT;break;
+    }
+    case NVX_ESCAPE_XPDM_D3D9_BROKER_ACK: {
+        NVX_XPDM_D3D9_BROKER_ACK request;
+        if(cjIn!=sizeof(request)||!pvIn||
+           cjOut<sizeof(NVX_XPDM_D3D9_BROKER_ACK_RESULT)||!pvOut)
+            return 0;
+        memcpy(&request,pvIn,sizeof(request));
+        if(!NvxXpdmD3d9BrokerAckValid(&request)) return 0;
+        code=IOCTL_NVX_XPDM_D3D9_BROKER_ACK;break;
+    }
     case NVX_ESCAPE_3D_CLIENT_OPEN:
         if(cjIn!=sizeof(NVX_3D_CLIENT_SESSION)||!pvIn||
            cjOut<sizeof(NVX_3D_CLIENT_SESSION)||!pvOut) return 0;
@@ -294,6 +345,13 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
 #endif
     status=EngDeviceIoControl(ppdev->hDriver,code,pvIn,cjIn,pvOut,cjOut,
                               &returned);
+    if(!status&&registerBrokerWorker&&
+       !NvxXpD3d9RegisterWorker((DWORD)(ULONG_PTR)EngGetCurrentProcessId(),
+                                pso->dhpdev))
+        return 0;
+    if(!status&&unregisterBrokerWorker)
+        NvxXpD3d9UnregisterWorker(
+            (DWORD)(ULONG_PTR)EngGetCurrentProcessId(),pso->dhpdev);
 #if NVX_DISP_PROFILE_ESCAPE
     if(profileSample||profileWait) {
         ULONG engCycles=NvxDispReadTscLow()-profileEngStartTsc;

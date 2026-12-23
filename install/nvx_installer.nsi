@@ -8,10 +8,10 @@
 ; Add/Remove Programs uninstallation, and reboot prompting / silent /REBOOT.
 
 !ifndef VERSION
-  !define VERSION "535.113.01.514"
+  !define VERSION "535.113.01.515"
 !endif
 !ifndef VI_VERSION
-  !define VI_VERSION "535.113.1.514"
+  !define VI_VERSION "535.113.1.515"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"

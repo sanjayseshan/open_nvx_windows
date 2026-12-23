@@ -150,6 +150,8 @@ flowchart TB
 
 Every application and user-mode DLL is 32-bit, and the kernel miniport is 32-bit. The build outputs `nvxmp32.sys` and `nvxdisp32.dll` are staged under the standard names `nvxmp.sys` and `nvxdisp.dll`; all user-mode graphics DLLs install in `Windows\System32`.
 
+The Microsoft-runtime XP D3D9 HAL prototype is separate from the application-facing Nine path shown above. Only the XP XDDM target can use Microsoft's supported D3D9 runtime: Microsoft's [DirectX 9.0b platform list](https://learn.microsoft.com/en-us/security-updates/SecurityBulletins/2003/ms03-030) excludes Windows NT 4.0, so NT4 stays on its existing older DirectX/OpenGL path rather than a D3D9 HAL. NT4's packaged `d3d9.dll` is the project's Wine/Nine application path, not Microsoft's D3D9 runtime. Both XP and NT4 display builds compile `src_disp/xddm_d3d9/xp_ddi.c`; the default path remains inert. An explicit `NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI` build enables only XP context create/destroy callbacks, which use the separate, unbundled Nine worker. The worker and callback define are outside normal packaging. XP target transfer, draw callbacks, full D3D global capability data, and guest validation remain incomplete, so this slice is not yet a usable Microsoft D3D9 HAL.
+
 ---
 
 ### Windows 98 SE (9x OpenRM path, single monitor)

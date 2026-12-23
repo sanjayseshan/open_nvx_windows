@@ -38,6 +38,11 @@ static DRVFN DrvFunctionTable[] =
     {INDEX_DrvDitherColor,      (PFN)DrvDitherColor},
     {INDEX_DrvSynchronize,      (PFN)DrvSynchronize},
     {INDEX_DrvEscape,           (PFN)DrvEscape},
+#ifndef NVX_DDI_NT4
+    {INDEX_DrvGetDirectDrawInfo,(PFN)DrvGetDirectDrawInfo},
+    {INDEX_DrvEnableDirectDraw,(PFN)DrvEnableDirectDraw},
+    {INDEX_DrvDisableDirectDraw,(PFN)DrvDisableDirectDraw},
+#endif
 #if defined(NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI) && NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI
     /* Advertise native pixel formats for the registered OpenGL ICD. The
        feature remains opt-in while XP system WGL dispatch is being validated. */
@@ -59,6 +64,10 @@ DrvEnableDriver(
     PDRVENABLEDATA pded)
 {
     g_NvxEngineVersion = iEngineVersion;
+#ifndef NVX_DDI_NT4
+    if (!NvxXpD3d9Initialize())
+        return FALSE;
+#endif
     NvxDispLogEvent(0,iEngineVersion,cj,0);
     if (cj < sizeof(DRVENABLEDATA) || !pded)
     {
@@ -89,6 +98,9 @@ DrvEnableDriver(
 VOID APIENTRY
 DrvDisableDriver(VOID)
 {
+#ifndef NVX_DDI_NT4
+    NvxXpD3d9Shutdown();
+#endif
     NvxDispLogEvent(17,0,0,0);
     NvxDispCloseLog();
 }

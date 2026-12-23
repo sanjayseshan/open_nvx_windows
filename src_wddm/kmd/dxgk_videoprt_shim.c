@@ -767,8 +767,15 @@ uint32_t __stdcall VideoPortGetBusData(void *HwDeviceExtension, uint32_t BusData
     fn = (PFN_DXGKCB_READDEVSPACE)DXGKRNL_CB(g_Vp.DxgkInterface, NVX_CB_READ_DEVICE_SPACE);
     if (!fn)
         return 0;
-    if (fn(g_Vp.DeviceHandle, 0 /* DXGK_WHICHSPACE_CONFIG */, Buffer, Offset, Length, &got) < 0)
-        return 0;
+    {
+        int32_t st = fn(g_Vp.DeviceHandle, 0 /* DXGK_WHICHSPACE_CONFIG */, Buffer, Offset, Length, &got);
+        if (st < 0) {
+            nvx_wddm_serial_puts("NVX-WDDM: ReadDeviceSpace failed status=");
+            nvx_wddm_serial_hex((uint32_t)st);
+            nvx_wddm_serial_puts("\n");
+            return 0;
+        }
+    }
     return got;
 }
 

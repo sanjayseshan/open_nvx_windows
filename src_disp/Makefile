@@ -24,11 +24,11 @@ CFLAGS += -DNVX_DISP_PROFILE_ESCAPE=1
 CFLAGS32 += -DNVX_DISP_PROFILE_ESCAPE=1
 endif
 
-OBJS = version.o enable.o screen.o blt.o text.o draw.o diagnostic.o opengl.o
-OBJS32 = version32.o runtime32.o enable32.o screen32.o blt32.o text32.o draw32.o diagnostic32.o opengl32.o
+OBJS = version.o enable.o screen.o blt.o text.o draw.o diagnostic.o opengl.o xddm_d3d9/xp_ddi.o
+OBJS32 = version32.o runtime32.o enable32.o screen32.o blt32.o text32.o draw32.o diagnostic32.o opengl32.o xddm_d3d9/xp_ddi32.o
 # NT 4.0 has no EngAlphaBlend/EngTransparentBlt/EngGradientFill/EngStretchBltROP
 # in WIN32K.SYS, so its DLL is built without the NT 5.x-only hooks.
-OBJS_NT4 = version32.o runtime32.o enable_nt4.o screen_nt4.o blt32.o text32.o draw_nt4.o diagnostic32.o opengl32.o
+OBJS_NT4 = version32.o runtime32.o enable_nt4.o screen_nt4.o blt32.o text32.o draw_nt4.o diagnostic32.o opengl32.o xddm_d3d9/xp_ddi32.o
 
 all: nvxdisp.dll nvxdisp32.dll nvxdisp_nt4.dll
 

@@ -175,6 +175,10 @@ typedef struct {
 #define WD_SCB_UPDATEOVERLAY    0x0400
 #define WD_SCB_SETOVERLAYPOS    0x0800
 
+#ifdef NVX_D3D9_HAL
+#define WD_DLLNAME              "nvxdd9.dll"
+#else
 #define WD_DLLNAME              "wvbdd32.dll"
+#endif
 
 #endif

@@ -713,7 +713,26 @@ static void NVX_API NvxDxgkUnload(void)
 }
 
 static NTSTATUS NVX_API NvxLog_DispatchIoRequest(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI DispatchIoRequest\n"); return (NTSTATUS)0xC00000BBL; }
-static NTSTATUS NVX_API NvxLog_SetPowerState(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI SetPowerState\n"); return 0; }
+/* HwVidResetHw (src_driver/nvxmp.c) masks GPU interrupts and clears bus master,
+ * like the upstream PCI shutdown handler. */
+extern uint8_t NVX_API HwVidResetHw(void *ext, uint32_t cols, uint32_t rows) __attribute__((weak));
+
+/* DxgkDdiSetPowerState(MiniportDeviceContext, DeviceUid, DevicePowerState,
+ * ActionType): D3 with a shutdown/restart action is the last call before the
+ * platform powers off or resets. */
+static NTSTATUS NVX_API NvxDxgkSetPowerState(void *MiniportDeviceContext, uint32_t DeviceUid,
+                                             uint32_t DevicePowerState, uint32_t ActionType)
+{
+    NVX_WDDM_DEVICE *dev = (NVX_WDDM_DEVICE *)MiniportDeviceContext;
+    (void)DeviceUid;
+    nvx_wddm_serial_puts("NVX-WDDM: DDI SetPowerState\n");
+    /* PowerDeviceD3 == 4; PowerActionShutdown/ShutdownReset/ShutdownOff == 6/7/8 */
+    if (dev && DevicePowerState == 4 && ActionType >= 6 && ActionType <= 8 && HwVidResetHw) {
+        nvx_wddm_serial_puts("NVX-WDDM: shutdown power state; quiescing GPU\n");
+        (void)HwVidResetHw(dev->XddmExt, 0, 0);
+    }
+    return 0;
+}
 static NTSTATUS NVX_API NvxLog_NotifyAcpiEvent(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI NotifyAcpiEvent\n"); return (NTSTATUS)0xC00000BBL; }
 static NTSTATUS NVX_API NvxLog_ResetDevice(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI ResetDevice\n"); return 0; }
 static NTSTATUS NVX_API NvxLog_QueryInterface(void *ctx, void *qi)
@@ -762,7 +781,7 @@ NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
     initData.DxgkDdiStopDevice = (void *)NvxDxgkStopDevice;
     initData.DxgkDdiRemoveDevice = (void *)NvxDxgkRemoveDevice;
     initData.DxgkDdiDispatchIoRequest = (void *)NvxLog_DispatchIoRequest;
-    initData.DxgkDdiSetPowerState = (void *)NvxLog_SetPowerState;
+    initData.DxgkDdiSetPowerState = (void *)NvxDxgkSetPowerState;
     initData.DxgkDdiNotifyAcpiEvent = (void *)NvxLog_NotifyAcpiEvent;
     initData.DxgkDdiResetDevice = (void *)NvxLog_ResetDevice;
     initData.DxgkDdiUnload = (void *)NvxDxgkUnload;

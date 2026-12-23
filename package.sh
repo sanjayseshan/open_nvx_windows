@@ -86,7 +86,7 @@ WANT_VISTA_X86=0
 for t in "${RAW_TARGETS[@]}"; do
     case "$t" in
         all)
-            WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1; WANT_NT31=1
+            WANT_XP_X64=1; WANT_XP_X86=1; WANT_9X=1; WANT_NT4=1; WANT_NT31=${NVX_INCLUDE_NT31:-0}  # NT 3.1 skipped unless NVX_INCLUDE_NT31=1
             WANT_VISTA_X64=1; WANT_VISTA_X86=1
             ;;
         xp|2k|2k/xp|xddm)
@@ -264,7 +264,16 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
     if [[ $WANT_VISTA_X64 -eq 1 || $WANT_VISTA_X86 -eq 1 ]]; then
         echo '==> Building Windows Vista+ WDDM drivers (x64 and x86)'
         make -C "$ROOT/src_wddm" clean
-        make -C "$ROOT/src_wddm" -j"${JOBS:-4}" dist dist32
+        # Builds never overlap: hosted64/hosted32 re-enter the OpenRM manifest
+        # compiler, which corrupts its objects when run concurrently.
+        make -C "$ROOT/src_wddm" -j"${JOBS:-4}" build/nvx_umd64.dll build/nvx_umd32.dll
+        make -C "$ROOT/src_wddm" hosted64
+        make -C "$ROOT/src_wddm" dist32-hosted
+        mkdir -p "$ROOT/dist_wddm"
+        cp -f "$ROOT/src_wddm/nvx_wddm.inf" "$ROOT/dist_wddm/"
+        cp -f "$ROOT/build/cache/openrm-wddm-hosted/nvx-wddm-hosted64.sys" "$ROOT/dist_wddm/nvx_wddm64.sys"
+        cp -f "$ROOT/src_wddm/build/nvx_umd64.dll" "$ROOT/src_wddm/build/nvx_umd32.dll" "$ROOT/dist_wddm/"
+        if [[ -f "$ROOT/src_wddm/nvx_test.cer" ]]; then cp -f "$ROOT/src_wddm/nvx_test.cer" "$ROOT/dist_wddm/"; fi
     fi
 fi
 

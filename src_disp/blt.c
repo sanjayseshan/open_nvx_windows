@@ -518,7 +518,8 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
 {
     RECTL r;
     LONG y;
-    ULONG lineBytes, batchRows, rows;
+    ULONG lineBytes, batchRows, rows, bpp;
+    LONG elL, elR;
     BOOL full, success=TRUE;
     BOOL haveFirst=FALSE;
     ULONG firstOffset=0, firstBytes=0;
@@ -586,8 +587,11 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
         return TRUE;
     }
 
-    if(pso->iBitmapFormat!=BMF_32BPP||ppdev->BitsPerPixel!=32)
+    /* The span copy is byte based, so 16 bpp (R5G6B5) uploads like 32 bpp. */
+    if(!((pso->iBitmapFormat==BMF_32BPP&&ppdev->BitsPerPixel==32)||
+         (pso->iBitmapFormat==BMF_16BPP&&ppdev->BitsPerPixel==16)))
         return FALSE;
+    bpp=ppdev->BitsPerPixel>>3;
     lineBytes=ppdev->ScreenDelta;
     if(!lineBytes||lineBytes>NVX_ACCEL_UPLOAD_MAX_BYTES||
        !ppdev->PresentedPixels||!ppdev->hDriver)
@@ -644,10 +648,12 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
         for(i=0;i<ppdev->GlDirtyCount;i++) {
             const RECTL *d=&ppdev->GlDirty[i];
             LONG gy, gx;
+            LONG gl=(LONG)(((ULONG)d->left*bpp)>>2);
+            LONG gr=(LONG)((((ULONG)d->right*bpp)+3U)>>2);
             for(gy=d->top;gy<d->bottom;gy++) {
                 const ULONG *s=(const ULONG *)((PUCHAR)pso->pvBits+(ULONG)gy*lineBytes);
                 ULONG *o=(ULONG *)((PUCHAR)ppdev->PresentedPixels+(ULONG)gy*lineBytes);
-                for(gx=d->left;gx<d->right;gx++) o[gx]=~s[gx];
+                for(gx=gl;gx<gr;gx++) o[gx]=~s[gx];
             }
             if(d->left<r.left) r.left=d->left;
             if(d->top<r.top) r.top=d->top;
@@ -660,9 +666,13 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
     /* Rows can only be coalesced when they are adjacent in memory, and only
        a whole-screen refresh may send unchanged pixels along with them. */
     batchRows=(full && r.left==0 && r.right==(LONG)ppdev->ScreenWidth &&
-               lineBytes==ppdev->ScreenWidth*4UL)
+               lineBytes==ppdev->ScreenWidth*bpp)
         ?NVX_ACCEL_UPLOAD_MAX_BYTES/lineBytes:1;
     if(!batchRows) batchRows=1;
+    /* Dirty tracking and spans work in 32-bit units (one pixel at 32 bpp,
+       two at 16 bpp). */
+    elL=(LONG)(((ULONG)r.left*bpp)>>2);
+    elR=(LONG)((((ULONG)r.right*bpp)+3U)>>2);
 
     {
         NVX_SCANOUT_UPLOAD_SPANS *req=
@@ -689,15 +699,15 @@ NvxUploadSurfaceRect(PPDEV ppdev, SURFOBJ *pso, RECTL *prcl, ULONG kind)
         if(full) {
             if(!haveFirst) {
                 haveFirst=TRUE;
-                firstOffset=offset+(ULONG)r.left*4U;
-                firstBytes=(ULONG)(r.right-r.left)*4U;
+                firstOffset=offset+(ULONG)elL*4U;
+                firstBytes=(ULONG)(elR-elL)*4U;
             }
-            success=NvxQueueSpan(ppdev,kind,offset+(ULONG)r.left*4U,
-                                 (ULONG)(r.right-r.left)*4U);
+            success=NvxQueueSpan(ppdev,kind,offset+(ULONG)elL*4U,
+                                 (ULONG)(elR-elL)*4U);
         } else {
-            LONG x=r.left, runStart, runEnd;
-            while(success && x<r.right &&
-                  (runStart=x, NvxNextDirtyRun(src,old,r.right,&runStart,&runEnd))) {
+            LONG x=elL, runStart, runEnd;
+            while(success && x<elR &&
+                  (runStart=x, NvxNextDirtyRun(src,old,elR,&runStart,&runEnd))) {
                 ULONG spanOffset=offset+(ULONG)runStart*4U;
                 if(!haveFirst) {
                     haveFirst=TRUE; firstOffset=spanOffset;

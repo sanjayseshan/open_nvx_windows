@@ -60,6 +60,10 @@ NV_STATUS nvx_openrm_context_init_entry(NvU32,NvU64,NvU64,NvBool,
     NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ENTRY *,NvBool *);
 NvBool nvx_openrm_context_is_global(NvU32);
 NV_STATUS nvx_openrm_kick(void *,NvU32,NvU32,NvU32,NvU32);
+/* DIRQL-safe: true if the GPU's top-level interrupt summary has a bit set. */
+NvBool nvx_openrm_gpu_intr_pending(void *bar0,NvU32 barBytes);
+/* Mask every top-level GPU interrupt (shutdown/restart quiesce). */
+void nvx_openrm_gpu_intr_mask_all(void *bar0,NvU32 barBytes);
 NvBool nvx_openrm_channel_memory(NV_CHANNEL_ALLOC_PARAMS *,NvU64,NvU64,NvU64,NvU64);
 
 /* Delays and timing */

@@ -19,6 +19,8 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #include <ntddvdeo.h>
 #include "../src_driver/nvx_3d_abi.h"
 #include "../src_driver/include/nvx_openrm_rmapi_abi.h"
+#include "xddm_d3d9/nvx_xpdm_d3d9_broker.h"
+
 
 /* Custom Miniport Hardware Acceleration IOCTLs */
 #define IOCTL_NVX_ACCEL_COPY             CTL_CODE(FILE_DEVICE_VIDEO, 0x200, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -53,6 +55,11 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define NVX_ACCEL_FILL_RECTS_MAX         64UL
 #define IOCTL_NVX_3D_PRESENT_BATCH        CTL_CODE(FILE_DEVICE_VIDEO, 0x218, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_3D_MAP_BUFFER           CTL_CODE(FILE_DEVICE_VIDEO, 0x219, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_XPDM_D3D9_BROKER_OPEN  CTL_CODE(FILE_DEVICE_VIDEO, 0x250, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_XPDM_D3D9_BROKER_CLOSE CTL_CODE(FILE_DEVICE_VIDEO, 0x251, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_XPDM_D3D9_BROKER_REGISTER CTL_CODE(FILE_DEVICE_VIDEO, 0x252, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_XPDM_D3D9_BROKER_SUBMIT CTL_CODE(FILE_DEVICE_VIDEO, 0x253, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_XPDM_D3D9_BROKER_ACK CTL_CODE(FILE_DEVICE_VIDEO, 0x254, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_OPENRM_RMAPI            CTL_CODE(FILE_DEVICE_VIDEO, NVX_OPENRM_RMAPI_IOCTL_FUNCTION, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define NVX_ACCEL_UPLOAD_MAX_BYTES       0x0000F000UL
 #define NVX_UPLOAD_KIND_COPYBITS         1UL
@@ -76,6 +83,32 @@ typedef struct _NVX_DIAGNOSTIC_STATE {
 VOID NvxDispLogEvent(ULONG stage, ULONG value0, ULONG value1, ULONG value2);
 VOID NvxDispFlushMiniportLog(HANDLE hDriver);
 VOID NvxDispCloseLog(VOID);
+BOOL NvxXpD3d9Initialize(VOID);
+VOID NvxXpD3d9Shutdown(VOID);
+BOOL NvxXpD3d9BindProcess(DWORD processId, DHPDEV dhpdev);
+BOOL NvxXpD3d9RegisterWorker(DWORD processId, DHPDEV dhpdev);
+BOOL NvxXpD3d9SignalWorker(DWORD processId, DHPDEV dhpdev);
+VOID NvxXpD3d9UnregisterWorker(DWORD processId, DHPDEV dhpdev);
+BOOL NvxXpD3d9BeginBrokerWait(VOID);
+BOOL NvxXpD3d9WaitBrokerEvent(ULONG timeoutMs);
+VOID NvxXpD3d9EndBrokerWait(VOID);
+BOOL NvxXpD3d9BrokerRoundTrip(
+    DHPDEV dhpdev,
+    DWORD operation,
+    DWORD contextId,
+    DWORD targetToken,
+    DWORD width,
+    DWORD height,
+    DWORD pitchBytes,
+    DWORD format,
+    DWORD flags,
+    const VOID *payload,
+    DWORD payloadBytes,
+    NVX_XPDM_D3D9_BROKER_ACK_RESULT *completion,
+    VOID *resultPayload,
+    DWORD resultCapacity);
+DHPDEV NvxXpD3d9LookupProcess(DWORD processId);
+VOID NvxXpD3d9UnbindPdev(DHPDEV dhpdev);
 /* Diagnostic mode is available for isolating direct BAR1 surface writes. */
 #define NVX_SOFTWARE_SCANOUT_DIAGNOSTIC  0
 

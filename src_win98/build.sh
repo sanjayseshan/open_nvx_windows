@@ -7,6 +7,7 @@ ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 WIN98_SINGLE_MONITOR=${WIN98_SINGLE_MONITOR:-1}
 WIN98_OPENRM=${WIN98_OPENRM:-1}
 NVX_WIN98_MESA_ICD=${NVX_WIN98_MESA_ICD:-}
+WIN98_D3D9_HAL=${WIN98_D3D9_HAL:-0}
 
 if [ ! -f "$ROOT_DIR/dist_full/gsp_ga10x.bin" ]; then
     echo "Missing dist_full/gsp_ga10x.bin; required GSP firmware input." >&2
@@ -17,7 +18,8 @@ if [ ! -s "$ROOT_DIR/dist_full/gsp_tu10x.bin" ]; then
     exit 1
 fi
 
-WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" "$SCRIPT_DIR/winvbe_drv/build.sh"
+WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" \
+WIN98_D3D9_HAL="$WIN98_D3D9_HAL" "$SCRIPT_DIR/winvbe_drv/build.sh"
 WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" \
 WIN98_OPENRM="$WIN98_OPENRM" \
 NVX_WIN98_DIAG_SERIAL_RM_DEBUG="${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" \
@@ -25,6 +27,37 @@ NVX_WIN98_DIAG_SERIAL_RM_DEBUG="${NVX_WIN98_DIAG_SERIAL_RM_DEBUG:-0}" \
 cp "$SCRIPT_DIR/nvx_win98.inf" "$ROOT_DIR/dist_win98/nvx.inf"
 cp "$SCRIPT_DIR/install.bat" "$ROOT_DIR/dist_win98/install.bat"
 cp "$SCRIPT_DIR/RELEASE_README.txt" "$ROOT_DIR/dist_win98/README.txt"
+if [ "$WIN98_D3D9_HAL" = "1" ]; then
+    MESA99="$ROOT_DIR/dist_win98/nine/mesa99.dll"
+    if [ ! -s "$MESA99" ]; then
+        echo "Missing $MESA99; build/stage the Win98 Gallium Nine bundle first." >&2
+        exit 1
+    fi
+    "$SCRIPT_DIR/nvx_d3d9/build.sh"
+    install -m 0644 "$ROOT_DIR/build/cache/nvx-win98-d3d9/nvxdd9.dll" "$ROOT_DIR/dist_win98/nvxdd9.dll"
+    install -m 0644 "$MESA99" "$ROOT_DIR/dist_win98/mesa99.dll"
+    python3 - "$ROOT_DIR/dist_win98/nvx.inf" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+def replace_once(old, new):
+    global text
+    if text.count(old) != 1:
+        raise SystemExit(f"expected one INF anchor, found {text.count(old)}: {old!r}")
+    text = text.replace(old, new, 1)
+
+replace_once('nvx.drv = 1\n', 'nvx.drv = 1\nnvxdd9.dll = 1\nmesa99.dll = 1\n')
+replace_once('CopyFiles = Driver.Copy, Firmware.Copy',
+             'CopyFiles = Driver.Copy, Firmware.Copy, D3D9HAL.Copy')
+replace_once('[Driver.Copy]\n',
+             '[D3D9HAL.Copy]\nnvxdd9.dll\nmesa99.dll\n\n[Driver.Copy]\n')
+path.write_text(text)
+PY
+else
+    rm -f "$ROOT_DIR/dist_win98/nvxdd9.dll"
+fi
 if [ -f "$ROOT_DIR/dist_win98/attach_sec.exe" ]; then
     echo "NOTE: existing attach_sec.exe is legacy and untested; the package remains single-monitor."
 fi

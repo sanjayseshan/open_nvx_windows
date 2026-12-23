@@ -927,6 +927,15 @@ static BOOLEAN nvx_nvkms_resolve_mode(nvkms_per_open_handle_t *open,
     return found;
 }
 
+/* The scanout mode list advertises each mode at 32 bpp (stride >= 4*width)
+ * and at 16 bpp (stride < 4*width). Pick the NVKMS surface format from that
+ * so the format reaches NVKMS without widening the set_mode trampoline. */
+static enum NvKmsSurfaceMemoryFormat nvx_nvkms_scanout_format(NvU32 width, NvU32 pitch)
+{
+    return (width && pitch < width * 4U) ? NvKmsSurfaceMemoryFormatR5G6B5
+                                         : NvKmsSurfaceMemoryFormatX8R8G8B8;
+}
+
 /* Enumerate NVKMS's validated modepool for the primary display: one entry
  * per resolution (refresh closest to 60 Hz), so callers can advertise more
  * than the EDID-native resolution. Returns the number of entries written. */
@@ -968,19 +977,14 @@ ULONG nvx_nvkms_enum_modes(PNVX_DEVICE_EXTENSION owner,
             h > 0x7fffU || !rr)
             continue;
         for (i = 0; i < count; ++i)
-            if (out[i].hActive == w && out[i].vActive == h)
+            if (out[i].hActive == w && out[i].vActive == h &&
+                out[i].refreshMilliHz == rr)
                 break;
-        if (i == count) {
-            if (count >= maxOut)
-                continue;
-            ++count;
-        } else {
-            NvU32 oldD = out[i].refreshMilliHz > 60000U ?
-                out[i].refreshMilliHz - 60000U : 60000U - out[i].refreshMilliHz;
-            NvU32 newD = rr > 60000U ? rr - 60000U : 60000U - rr;
-            if (newD >= oldD)
-                continue;
-        }
+        if (i != count)
+            continue;
+        if (count >= maxOut)
+            continue;
+        ++count;
         RtlZeroMemory(&out[i], sizeof(out[i]));
         out[i].hActive = w;
         out[i].vActive = h;
@@ -1061,7 +1065,7 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
     if (!owner || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated ||
         !timing || !width || !height || !pitch || displayIndex >= 2 ||
         head >= NVKMS_MAX_HEADS_PER_DISP || !owner->NvkmsDpyIds[displayIndex] ||
-        !owner->NvkmsNumDisps || pitch < width * 4U)
+        !owner->NvkmsNumDisps || pitch < width * 2U)
         return FALSE;
 
     open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
@@ -1145,7 +1149,7 @@ BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
     surface.request.widthInPixels = width;
     surface.request.heightInPixels = height;
     surface.request.layout = NvKmsSurfaceMemoryLayoutPitch;
-    surface.request.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
+    surface.request.format = nvx_nvkms_scanout_format(width, pitch);
     surface.request.noDisplayCaching = NV_TRUE;
     /* Display flips require an ISO scanout surface; NVKMS rejects NISO here. */
     surface.request.isoType = NVKMS_MEMORY_ISO;
@@ -1272,7 +1276,7 @@ BOOLEAN nvx_nvkms_flip_offset(PNVX_DEVICE_EXTENSION owner, const NVX_WDDM_FLIP *
     NvBool ok;
 
     if (!owner || !f || !owner->NvkmsModuleLoaded || !owner->NvkmsDeviceAllocated || !owner->NvkmsNumDisps ||
-        f->Display >= 2 || !f->RmMemory || !f->Pitch || !f->Width || !f->Height || f->Pitch < f->Width * 4U ||
+        f->Display >= 2 || !f->RmMemory || !f->Pitch || !f->Width || !f->Height || f->Pitch < f->Width * 2U ||
         f->Offset > f->MemoryBytes || (NvU64)f->Pitch * f->Height > f->MemoryBytes - f->Offset)
         return FALSE;
     open = (nvkms_per_open_handle_t *)owner->NvkmsPerOpen;
@@ -1324,7 +1328,7 @@ BOOLEAN nvx_nvkms_flip_offset(PNVX_DEVICE_EXTENSION owner, const NVX_WDDM_FLIP *
         reg.request.widthInPixels = f->Width;
         reg.request.heightInPixels = f->Height;
         reg.request.layout = NvKmsSurfaceMemoryLayoutPitch;
-        reg.request.format = NvKmsSurfaceMemoryFormatX8R8G8B8;
+        reg.request.format = nvx_nvkms_scanout_format(f->Width, f->Pitch);
         reg.request.noDisplayCaching = NV_TRUE;
         reg.request.isoType = NVKMS_MEMORY_ISO;
         InterlockedExchange(&g_NvxNvkmsSurfaceRegistration, 1);

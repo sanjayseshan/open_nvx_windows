@@ -18,7 +18,7 @@ REGEDIT4
 "MatchingDeviceId"="PCI\\VEN_10DE&DEV_2488"
 "ProviderName"="NVIDIA Corporation (Win98SE Port)"
 "DriverDate"="11-05-2026"
-"DriverVersion"="535.113.01.512"
+"DriverVersion"="535.113.01.515"
 "InfPath"="nvx.inf"
 "InfSection"="NVX_Inst"
 "DevLoader"="*vdd"

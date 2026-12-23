@@ -2331,7 +2331,7 @@ BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
         !owner->OpenRmDisplayChannelsReady || slot >= NVX_OPENRM_SCANOUT_SLOTS ||
         head >= 8 || head != slot || width < 640 || height < 480 ||
         width > 0x7fffU || height > 0x7fffU || (pitch & 63U) ||
-        pitch < width * 4U)
+        pitch < width * 2U)
         return FALSE;
     state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
     scanout = &state->Scanout[slot];
@@ -2431,8 +2431,11 @@ BOOLEAN nvx_openrm_program_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 head,
     NVX_WIN_ADD(NVX_WIN_METHOD(NVC57E_SET_STORAGE, NVC67E_SET_STORAGE),
                 windowC57 ? (1U << 4) : 0U);
     NVX_WIN_ADD(NVX_WIN_METHOD(NVC57E_SET_PARAMS, NVC67E_SET_PARAMS),
-                windowC57 ? NVC57E_SET_PARAMS_FORMAT_A8R8G8B8 :
-                            NVC67E_SET_PARAMS_FORMAT_A8R8G8B8);
+                (width && pitch < width * 4U) ?
+                    (windowC57 ? NVC57E_SET_PARAMS_FORMAT_R5G6B5 :
+                                 NVC67E_SET_PARAMS_FORMAT_R5G6B5) :
+                    (windowC57 ? NVC57E_SET_PARAMS_FORMAT_A8R8G8B8 :
+                                 NVC67E_SET_PARAMS_FORMAT_A8R8G8B8));
     NVX_WIN_ADD(NVX_WIN_METHOD(NVC57E_SET_PLANAR_STORAGE(0),
                                NVC67E_SET_PLANAR_STORAGE(0)), pitch >> 6);
     NVX_WIN_ADD(NVX_WIN_METHOD(NVC57E_SET_PLANAR_STORAGE(1),
@@ -3943,6 +3946,9 @@ NV_STATUS nvx_openrm_detach_gpu(PNVX_DEVICE_EXTENSION owner)
     return NV_OK;
 }
 
+/* nvx_openrm_policy.c */
+NvBool nvx_openrm_gpu_intr_pending(void *bar0,NvU32 barBytes);
+
 BOOLEAN nvx_openrm_isr(PNVX_DEVICE_EXTENSION owner, PBOOLEAN queueDpc)
 {
     NVX_OPENRM_LIFECYCLE_STATE *state;
@@ -3967,6 +3973,13 @@ BOOLEAN nvx_openrm_isr(PNVX_DEVICE_EXTENSION owner, PBOOLEAN queueDpc)
      * ISR callback. Dispatch the HAL-only test handler directly in that case. */
     if (NV_GET_NV_PRIV_PGPU(state->Nv)->testIntr)
         return osSanityTestIsr(NV_GET_NV_PRIV_PGPU(state->Nv)) == NV_OK;
+
+    /* Shared IRQ: only claim the line when this GPU really has an interrupt
+     * pending (upstream rm_isr behaviour). Claiming it unconditionally starves
+     * other devices on the line (e.g. a LAN adapter) and storms the IRQ. */
+    if (owner->Bar0MmioVirtual && owner->Bar0Length &&
+        !nvx_openrm_gpu_intr_pending(owner->Bar0MmioVirtual, owner->Bar0Length))
+        return FALSE;
 
     /* Do not call RM's normal ISR at DIRQL. OpenRM can interrupt a thread
      * while it owns RM locks, and osIsr reacquires the GPU lock. Mask the GPU

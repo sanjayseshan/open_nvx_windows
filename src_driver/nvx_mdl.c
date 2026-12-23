@@ -627,6 +627,37 @@ void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual)
     IoFreeMdl(mdl);
 }
 
+/* Release only the MDL descriptor after a mapped process has exited. XP tears
+ * down that process's user VA automatically; attempting MmUnmapLockedPages
+ * from the miniport's later reaper would use the wrong address space. NT4's
+ * exit notifier has already removed its tracking record before this path. */
+void NvxMdlAbandonKernelRangeUser(void *mdlHandle, void *userVirtual)
+{
+    PMDL mdl = (PMDL)mdlHandle;
+    if (!mdl)
+        return;
+#if !defined(NVX_NT31)
+    if (g_NvxTrackUserMaps && userVirtual) {
+        KIRQL irql;
+        ULONG i;
+        KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
+        for (i = 0; i < NVX_USER_MAP_SLOTS; ++i) {
+            if (g_NvxUserMaps[i].Mdl == mdl &&
+                g_NvxUserMaps[i].User == userVirtual) {
+                g_NvxUserMaps[i].Mdl = NULL;
+                g_NvxUserMaps[i].User = NULL;
+                g_NvxUserMaps[i].Process = NULL;
+                break;
+            }
+        }
+        KeReleaseSpinLock(&g_NvxUserMapLock, irql);
+    }
+#else
+    (void)userVirtual;
+#endif
+    IoFreeMdl(mdl);
+}
+
 #if defined(_M_ARM) || defined(_M_ARM64) || defined(_ARM_) || defined(_ARM64_)
 void NvxMdlFlushGartBacking(void *mdlHandle, int deviceWrites)
 {

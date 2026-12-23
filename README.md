@@ -4,7 +4,7 @@ This project develops modern NVIDIA display drivers for Windows XP and Windows 9
 
 ### Driver version and XP packages
 
-Current NVX XP driver version: **535.113.01.514** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
+Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
 
 
 

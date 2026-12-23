@@ -499,7 +499,7 @@ DrvEnablePDEV(
                 if (so)
                 {
                     BYTE *bits = (BYTE *)so->pvScan0;
-                    for (r = 0; r < 8; r++) bits[r * so->lDelta] = hatch[i][r];
+                    for (r = 0; r < 8; r++) bits[(LONG_PTR)r * so->lDelta] = hatch[i][r];
                     EngUnlockSurface(so);
                 }
             }
@@ -534,6 +534,9 @@ DrvDisablePDEV(
     DHPDEV dhpdev)
 {
     PPDEV ppdev = (PPDEV)dhpdev;
+#ifndef NVX_DDI_NT4
+    NvxXpD3d9UnbindPdev(dhpdev);
+#endif
     if (ppdev && ppdev->hDriver) {
         NvxDispFlushMiniportLog(ppdev->hDriver);
     }
@@ -905,7 +908,7 @@ DrvSetPointerShape(
                 h = (ULONG)psoColor->sizlBitmap.cy;
                 if ((fl & SPS_ALPHA) && psoColor->iBitmapFormat == BMF_32BPP && psoColor->pvScan0) {
                     for (iy = 0; iy < h; ++iy) {
-                        const ULONG *src = (const ULONG *)((const BYTE *)psoColor->pvScan0 + iy * psoColor->lDelta);
+                        const ULONG *src = (const ULONG *)((const BYTE *)psoColor->pvScan0 + (LONG_PTR)iy * psoColor->lDelta);
                         for (ix = 0; ix < w; ++ix)
                             ioctlBuf->Pixels[iy * w + ix] = src[ix];
                     }
@@ -917,9 +920,9 @@ DrvSetPointerShape(
                            psoColor->iBitmapFormat == BMF_8BPP ||
                            psoColor->iBitmapFormat == BMF_4BPP)) {
                     for (iy = 0; iy < h; ++iy) {
-                        const BYTE *src = (const BYTE *)psoColor->pvScan0 + iy * psoColor->lDelta;
+                        const BYTE *src = (const BYTE *)psoColor->pvScan0 + (LONG_PTR)iy * psoColor->lDelta;
                         const BYTE *andRow = (psoMask && psoMask->pvScan0 && psoMask->iBitmapFormat == BMF_1BPP)
-                            ? ((const BYTE *)psoMask->pvScan0 + iy * psoMask->lDelta) : NULL;
+                            ? ((const BYTE *)psoMask->pvScan0 + (LONG_PTR)iy * psoMask->lDelta) : NULL;
                         for (ix = 0; ix < w; ++ix) {
                             ULONG raw = 0, rgb = 0;
                             BYTE maskBit = andRow ? ((andRow[ix >> 3] >> (7U - (ix & 7U))) & 1U) : 0U;
@@ -953,8 +956,8 @@ DrvSetPointerShape(
                 w = (ULONG)psoMask->sizlBitmap.cx;
                 h = (ULONG)(psoMask->sizlBitmap.cy / 2);
                 for (iy = 0; iy < h; ++iy) {
-                    const BYTE *andRow = (const BYTE *)psoMask->pvScan0 + iy * psoMask->lDelta;
-                    const BYTE *xorRow = (const BYTE *)psoMask->pvScan0 + (iy + h) * psoMask->lDelta;
+                    const BYTE *andRow = (const BYTE *)psoMask->pvScan0 + (LONG_PTR)iy * psoMask->lDelta;
+                    const BYTE *xorRow = (const BYTE *)psoMask->pvScan0 + (LONG_PTR)(iy + h) * psoMask->lDelta;
                     for (ix = 0; ix < w; ++ix) {
                         BYTE maskBit = (andRow[ix >> 3] >> (7U - (ix & 7U))) & 1U;
                         BYTE xorBit  = (xorRow[ix >> 3] >> (7U - (ix & 7U))) & 1U;

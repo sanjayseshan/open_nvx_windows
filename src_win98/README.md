@@ -1,4 +1,4 @@
-# NVX experimental display driver for Windows 98 SE — 535.113.01.514
+# NVX experimental display driver for Windows 98 SE — 535.113.01.515
 
 ## OpenRM port status
 
@@ -102,15 +102,21 @@ Win98 Direct3D Nine -> D3D9 triangle/Present test passes 60 frames
 5. Reconcile `ddhal.c` capability advertisement with callbacks; do not claim DirectDraw hardware 3D merely because surfaces are marked `DDSCAPS_3DDEVICE`.
 6. Complete general application 3D support: validate BO lifetime/mapping, D3D resource allocation under churn, and frame presentation; keep kernel user mappings fail-closed until per-process mapping or a validated shared-ring protocol exists.
 
-### 3D: reuse Mesa/Nouveau, adapt the Win98 client boundary
+### 3D: Microsoft Direct3D runtime through a Win9x HAL
 
-For the Direct3D 9 application boundary, Mesa 25.1.6 supplies Gallium Nine and the pinned `submodules/wine9x` project supplies a per-application D3D9 switcher that routes calls to `mesa99.dll`. The x86 bundle is built and staged in `dist_win98/nine/`. A bounded triangle test has submitted through NVC0 and completed; 3DMark03 currently produces a corrupted/black scene. Keep project-specific changes in root-owned patches, not in the Wine9x submodule.
+VMHAL9x is the strongest existing reference for the Win98 Microsoft-runtime path. It registers Direct3D HAL callbacks and implements DDI 8, which its README describes as forward compatible with the DirectX 9 runtime. Its D3D HAL translates runtime DP2 commands into an OpenGL-style API, normally using `mesa3d.dll` (OSMesa) or `vmwsgl32.dll`. This means Microsoft can keep providing the Direct3D runtime while our driver stack provides the HAL and Mesa remains the rendering implementation.
 
-1. Reuse `submodules/mesa9x/win9x/` for Win9x loader, WGL, and presentation conventions. The root-owned DIOC adapter connects Nouveau's existing winsys ABI to NVX.VXD; it does not replace Mesa9x's OS-level WGL boundary.
-2. Build a genuine Win98-compatible OpenGL ICD (and later a D3D9 frontend if desired) whose calls reach Gallium Nouveau/NVC0. Keep Mesa's API/state tracking and Nouveau command generation; finish the OS-facing boundary for BO allocation, staged upload/readback, client lifetime, batch submission, fences, and present. The adapter intentionally leaves user mapping disabled.
-3. Complete safe resource management before allowing general apps to submit: per-process client identity, BO handles and access validation, user mappings or shared-ring transfer, reset/close cleanup, and synchronization. The current VxD adapter's fail-closed user map means the existing XP-style mapped-buffer winsys cannot simply be enabled yet.
-4. Bring up progressively: ICD load and renderer identification; clear/readback; one triangle; depth-tested indexed geometry; textures and buffer updates; swap/present; multiple contexts/processes. Use a software fallback only as an explicit diagnostic. Never report hardware rendering unless the renderer string and a GPU submission/fence/readback prove it.
-5. Keep the first implementation narrow and upstream-shaped: reuse Mesa/Nouveau's NVC0 screen, resource and batch logic; keep Win98-specific code in the frontend/winsys and VxD shims. Avoid duplicating Gallium or inventing a second command encoder.
+VMHAL9x is not a drop-in backend for NVX yet. It is built around VMDisp9x/FBHDA surface, mode, and synchronization services, and its OSMesa-style backend expects a different interface from Gallium Nine's D3D9 COM API. WINVBE's `WVBDD` block and VMHAL9x's `VMDAHAL_t` are also separate ABIs. The current `nvxdd9.dll` prototype exposes a narrow Microsoft D3DHAL callback path from WINVBE. It answers DDI8 `GetDriverInfo2` DX-version and conservative D3DCAPS8 queries, advertises DDI2/3 callbacks, and implements DDI3 `Clear2` for target-color clears plus texture-stage validation. Its rendering backend still calls Mesa Nine directly and implements only a small DP2 subset. Treat this as ABI bring-up, not proof of broad DX9 support; the broader Win98 route should use VMHAL9x's DDI8 callback coverage and replace/adapt its backend and display-service boundary for NVX.
+
+The x86 Gallium Nine bundle remains useful for the separate WineD3D/D9Switcher path, but it does not itself provide the Microsoft D3DHAL callbacks. A VMHAL9x integration should not route HAL callbacks into Nine by pretending Nine is an OSMesa library; those are different APIs and state models.
+
+1. Preserve the current `nvxdd9.dll` path as the minimal Microsoft-runtime ABI probe. Expand callback coverage only when each callback has a correct Mesa backend operation and surface result path.
+2. Port VMHAL9x's HAL callback registration and DDI8 handling onto the WINVBE `WVBDD`/DirectDraw service boundary, or add a narrow adapter that maps VMHAL9x's expected `VMDAHAL_t` operations onto WINVBE. Do not pass either structure across the boundary as if their layouts matched.
+3. Choose and implement the renderer seam. The closest fit to VMHAL9x is a Win98 Mesa OSMesa-compatible backend that uses NVX's Gallium/Nouveau screen; alternatively, translate VMHAL9x's D3D state/DP2 operations into an explicit NVX Gallium interface. Gallium Nine is not an OSMesa substitute.
+4. Complete the NVX OS-facing resource path for BO allocation, staged upload/readback, client lifetime, batch submission, fences, and present. The adapter currently leaves user mapping disabled, so use an explicit validated transfer/shared-ring design until safe mappings exist.
+5. Bring up with Microsoft's runtime in stages: DDI/version discovery and caps; context/surface lifetime; clear plus readback; one triangle; indexed/depth-tested geometry; textures and buffer updates; presentation; then multiple contexts/processes. Claim GPU execution only with renderer identification and submission/fence/readback evidence.
+
+For NT 4 / XP XDDM, retain a separate prototype: their Microsoft runtime reaches a kernel D3DHAL path. Continue the kernel-to-user worker transport there rather than sharing VMHAL9x or WINVBE code. WDDM remains its own UMD/KMD path.
 
 ### What SoftGPU contributes
 

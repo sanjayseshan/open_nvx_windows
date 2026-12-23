@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 . ../owenv.sh
 RES=${RES:-../res}
 WIN98_SINGLE_MONITOR=${WIN98_SINGLE_MONITOR:-1}
+WIN98_D3D9_HAL=${WIN98_D3D9_HAL:-0}
 python3 ../tools/mkres.py ../res >/dev/null
 
 # ----------------- 1. Build Primary Driver (Head 0, GSP native timing, LFB 0xE0000000) -----------------
@@ -16,6 +17,9 @@ if [ "${WINVBE_MARK:-0}" = "1" ]; then
   CFLAGS="$CFLAGS -dMARK"
   ASMFLAGS="-D MARK=1"
   echo "==> WINVBE entry markers enabled on QEMU COM1"
+fi
+if [ "$WIN98_D3D9_HAL" = "1" ]; then
+  CFLAGS="$CFLAGS -dNVX_D3D9_HAL"
 fi
 for f in util vbe color rop surf blt cursor enable robj output text dib dibeng ddhal; do
   wcc $CFLAGS -fo=obj/$f.obj $f.c

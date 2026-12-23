@@ -23,6 +23,7 @@
 #endif
 #endif
 #include "nvx_gsp.h"
+#include "../src_disp/xddm_d3d9/nvx_xpdm_d3d9_broker.h"
 #include "nvx_openrm_shim.h"
 #include "openrm_xp/nvport/nvport.h"
 #include "nvx_mdl.h"
@@ -553,13 +554,48 @@ BOOLEAN NTAPI HwVidInterrupt(PVOID HwDeviceExtension) {
     return TRUE;
 }
 
+/* Quiesce like the upstream PCI shutdown handler (nv-pci.c): stop the GPU
+ * from raising interrupts and from mastering the bus, so the firmware's
+ * next POST (restart) does not race a still-running GSP-RM. Only plain
+ * register accesses are used, so it is safe at high IRQL. */
+static VOID NvxQuiesceGpuForShutdown(PNVX_DEVICE_EXTENSION devExt) {
+    PNVX_DEVICE_EXTENSION owner = nvx_rm_port_get_owner();
+    if (devExt && owner && devExt == owner && owner->Bar0MmioVirtual &&
+        owner->Bar0Length) {
+        nvx_openrm_gpu_intr_mask_all(owner->Bar0MmioVirtual, owner->Bar0Length);
+#if defined(NVX_NT31)
+        /* NT 3.1 videoprt has no PCI bus-data helpers: interrupt mask only. */
+        LogStr("NVX [RESET]: GPU interrupts masked (NT 3.1, PCI cmd untouched).\n");
+#else
+        if (KeGetCurrentIrql() <= 2 /* DISPATCH_LEVEL */) {
+            USHORT pciCmd = 0;
+            if (VideoPortGetBusData(devExt, PCIConfiguration,
+                                    devExt->PciSlot, &pciCmd, 0x04,
+                                    sizeof(pciCmd)) == sizeof(pciCmd)) {
+                pciCmd &= (USHORT)~0x0004; /* clear Bus Master Enable */
+                VideoPortSetBusData(devExt, PCIConfiguration,
+                                    devExt->PciSlot, &pciCmd, 0x04,
+                                    sizeof(pciCmd));
+                LogStr("NVX [RESET]: GPU interrupts masked, bus master cleared.\n");
+            } else {
+                LogStr("NVX [RESET]: GPU interrupts masked (PCI command unreadable).\n");
+            }
+        } else {
+            LogStr("NVX [RESET]: GPU interrupts masked (high IRQL, PCI cmd untouched).\n");
+        }
+#endif
+    }
+}
+
 BOOLEAN NTAPI HwVidResetHw(PVOID HwDeviceExtension, ULONG Columns, ULONG Rows) {
-    (void)HwDeviceExtension;
+    PNVX_DEVICE_EXTENSION devExt = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     (void)Columns;
     (void)Rows;
     /* VideoPort can call this at bugcheck/high IRQL.  Do not stall, reset a
        Falcon, release common buffers, or destroy a DMA adapter here. */
     LogStr("NVX [RESET]: HwVidResetHw invoked; allocations left intact.\n");
+
+    NvxQuiesceGpuForShutdown(devExt);
     return TRUE;
 }
 
@@ -1013,19 +1049,69 @@ static BOOLEAN NvxCreateSecondaryDisplay(PNVX_DEVICE_EXTENSION prim) {
     return TRUE;
 }
 
+/* Old DirectDraw/Direct3D titles need 16 bpp. NVKMS scans out R5G6B5
+ * natively, so advertise a 16 bpp copy of every 32 bpp mode (same timing)
+ * after the 32 bpp list; the 32 bpp entries keep their indices. */
+static VOID NvxAppendHighColorModes(PNVX_DEVICE_EXTENSION devExt) {
+#if !defined(NVX_NT31) && !defined(NVX_OPENRM_OS_WIN98)
+    ULONG n = devExt->NumModes, i;
+    for (i = 0; i < n && devExt->NumModes < MAX_NVX_MODES; ++i) {
+        ULONG idx = devExt->NumModes;
+        VIDEO_MODE_INFORMATION *m;
+        if (devExt->Modes[i].BitsPerPlane != 32)
+            continue;
+        devExt->Modes[idx] = devExt->Modes[i];
+        devExt->ModeTimings[idx] = devExt->ModeTimings[i];
+        devExt->ModeFramebuffer[idx] = devExt->ModeFramebuffer[i];
+        m = &devExt->Modes[idx];
+        m->ModeIndex = idx;
+        m->BitsPerPlane = 16;
+        m->ScreenStride = (m->VisScreenWidth * 2U + 63U) & ~63U;
+        m->NumberRedBits = 5; m->NumberGreenBits = 6; m->NumberBlueBits = 5;
+        m->RedMask = 0xF800; m->GreenMask = 0x07E0; m->BlueMask = 0x001F;
+        ++devExt->NumModes;
+    }
+#else
+    (void)devExt;
+#endif
+}
+
 /* EDID DTDs alone usually give only the native resolution (often several
  * refresh rates). Add NVKMS-validated lower resolutions so applications can
  * pick 1024x768, 640x480 etc.: 3DMark05's CPU tests require 640x480
  * fullscreen, and a failed mode change made their device creation fail. */
 static VOID NvxAppendNvkmsModepoolModes(PNVX_DEVICE_EXTENSION devExt) {
-    static NVX_DISPLAY_TIMING extra[MAX_NVX_MODES];
-    ULONG n = nvx_nvkms_enum_modes(devExt, extra, MAX_NVX_MODES), k, j;
+    static NVX_DISPLAY_TIMING extra[256];
+    ULONG n = nvx_nvkms_enum_modes(devExt, extra, 256), k, j, pass, o;
+    /* Pass 0 adds one mode per new resolution (so the 32-entry table keeps
+     * 640x480 etc.); pass 1 fills what is left with extra refresh rates. */
+    for (pass = 0; pass < 2; ++pass)
     for (k = 0; k < n && devExt->NumModes < MAX_NVX_MODES; ++k) {
         VIDEO_MODE_INFORMATION *m;
         ULONG idx = devExt->NumModes;
+        if (pass == 0) {
+            /* One mode per resolution first: the refresh closest to 60 Hz. */
+            ULONG dk = extra[k].refreshMilliHz > 60000U ?
+                extra[k].refreshMilliHz - 60000U : 60000U - extra[k].refreshMilliHz;
+            for (o = 0; o < n; ++o) {
+                ULONG d;
+                if (extra[o].hActive != extra[k].hActive ||
+                    extra[o].vActive != extra[k].vActive)
+                    continue;
+                d = extra[o].refreshMilliHz > 60000U ?
+                    extra[o].refreshMilliHz - 60000U : 60000U - extra[o].refreshMilliHz;
+                if (d < dk || (d == dk && o < k))
+                    break;
+            }
+            if (o != n)
+                continue;
+        }
         for (j = 0; j < devExt->NumModes; ++j)
             if (devExt->Modes[j].VisScreenWidth == extra[k].hActive &&
-                devExt->Modes[j].VisScreenHeight == extra[k].vActive)
+                devExt->Modes[j].VisScreenHeight == extra[k].vActive &&
+                (pass == 0 ||
+                 devExt->Modes[j].Frequency ==
+                     (extra[k].refreshMilliHz + 500U) / 1000U))
                 break;
         if (j != devExt->NumModes)
             continue;
@@ -1071,6 +1157,7 @@ BOOLEAN NvxOpenRmPostAttach(PVOID HwDeviceExtension) {
     devExt->CurrentModeIndex = 0;
     NvxInitPrimaryDisplayModes(devExt);
     NvxAppendNvkmsModepoolModes(devExt);
+    NvxAppendHighColorModes(devExt);
     LogStr("NVX [OPENRM]: post-attach primary mode count=");
     LogHex(devExt->NumModes);
     if (devExt->NumModes)
@@ -1442,8 +1529,11 @@ BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
 
 #if defined(NVX_NT31)
     /* NT 3.1's BIOS low-memory mapping is available in CSRSS. Defer VBE
-     * discovery to the first mode-query IOCTL, as the WINVBE miniport does. */
+     * discovery to the first mode-query IOCTL, as the WINVBE miniport does.
+     * This target deliberately does not enter the OpenRM attach path below:
+     * NT 3.1's VBE-only contract has no validated RM service/OS environment. */
     LogStr("NVX [NT31]: deferring VBE discovery until the display DDI queries modes.\n");
+    LogStr("NVX [OPENRM]: startup intentionally skipped on NT 3.1; VBE framebuffer-only path active.\n");
     NvxLogFlush();
     return TRUE;
 #elif defined(__VXDKERNEL__) || !defined(_WIN64)
@@ -1570,6 +1660,7 @@ BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
                 LogHex(devExt->NumModes);
                 LogStr(" (modes are filtered by the current DP/SOR rate ceiling).\n");
                 NvxAppendNvkmsModepoolModes(devExt);
+                NvxAppendHighColorModes(devExt);
             }
         }
 #endif
@@ -2970,10 +3061,6 @@ static BOOLEAN Nvx3dFillBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 gpuVa,
 }
 
 #if !defined(NVX_OPENRM_OS_WIN98)
-extern void *NvxMdlMapKernelRangeUser(void *kernelVa, unsigned long bytes, void **mdlOut);
-extern void NvxMdlReleaseKernelRangeUser(void *mdlHandle, void *userVirtual);
-#endif
-#if !defined(NVX_OPENRM_OS_WIN98)
 static VOID Nvx3dReleaseUserMapMdl(PVOID mdl,PVOID userVa)
 {
     NvxMdlReleaseKernelRangeUser(mdl,userVa);
@@ -3336,7 +3423,11 @@ static BOOLEAN Nvx3dFindRmRangeInIntervalLocked(
                 candidate=(otherEnd+(alignment-1ULL))&
                     ~((ULONG64)alignment-1ULL);
                 moved=TRUE;
-                break;
+                /* Keep sweeping instead of rescanning from slot 0: restarting
+                 * made every allocation O(live buffers * slots) under the
+                 * buffer lock, which stalled Nine/WineD3D device setup. The
+                 * candidate only ever moves up, so repeated passes reach the
+                 * same first-fit address. */
             }
         }
         if(!moved) break;
@@ -3804,7 +3895,8 @@ static BOOLEAN Nvx3dAllocateBuffer(PNVX_DEVICE_EXTENSION engine,
             if(candidate<entryEnd&&entryStart<candidate+request->Bytes) {
                 candidate=(entryEnd+(alignment-1ULL))&
                     ~((ULONG64)alignment-1ULL);
-                moved=TRUE;break;
+                moved=TRUE;
+                /* Keep sweeping; restarting at slot 0 was O(live*slots). */
             }
         }
         if(!moved) break;
@@ -4352,6 +4444,18 @@ static BOOLEAN Nvx3dCloseGraphicsClient(PNVX_DEVICE_EXTENSION engine,ULONG64 tok
 }
 
 #if !defined(NVX_OPENRM_OS_WIN98) && !defined(NVX_NT31)
+static VOID Nvx3dReleaseBrokerBacking(PVOID kernelVa,PVOID userVa,
+                                      PVOID mdl,BOOLEAN processGone)
+{
+    if(mdl) {
+        if(processGone)
+            NvxMdlAbandonKernelRangeUser(mdl,userVa);
+        else
+            NvxMdlReleaseKernelRangeUser(mdl,userVa);
+    }
+    if(kernelVa) VideoPortFreePool(nvx_rm_port_get_owner(),kernelVa);
+}
+
 extern LONG NTAPI PsLookupProcessByProcessId(HANDLE ProcessId,PVOID *Process);
 extern LONG NTAPI PsGetProcessExitStatus(PVOID Process);
 extern LONG_PTR __fastcall ObfDereferenceObject(PVOID object);
@@ -4382,6 +4486,7 @@ static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine)
         ULONG64 token=0;
         ULONG pid=0;
         BOOLEAN busy=FALSE;
+        PVOID brokerKernel=NULL,brokerUser=NULL,brokerMdl=NULL;
         if(!Nvx3dLockBuffers()) return;
         if(engine->Nvx3dClientSessions[i].ClientToken&&
            !engine->Nvx3dClientSessions[i].Closing) {
@@ -4405,12 +4510,21 @@ static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine)
                 c->Virtual=NULL;
                 c->UserdMapping=NULL;
             }
+            brokerKernel=engine->Nvx3dClientSessions[i].D3d9BrokerKernel;
+            brokerUser=engine->Nvx3dClientSessions[i].D3d9BrokerUser;
+            brokerMdl=engine->Nvx3dClientSessions[i].D3d9BrokerMdl;
+            engine->Nvx3dClientSessions[i].D3d9BrokerKernel=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerUser=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerMdl=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerBytes=0;
+            engine->Nvx3dClientSessions[i].D3d9BrokerWorker=FALSE;
         }
         for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
             if(engine->Nvx3dBuffers[j].Id&&
                engine->Nvx3dBuffers[j].ClientToken==token)
                 engine->Nvx3dBuffers[j].UserVirtual=NULL;
         Nvx3dUnlockBuffers();
+        Nvx3dReleaseBrokerBacking(brokerKernel,brokerUser,brokerMdl,TRUE);
         (void)Nvx3dCloseGraphicsClient(engine,token);
         if(!Nvx3dLockBuffers()) return;
         for(j=0;j<NVX_3D_USER_BUFFER_SLOTS;j++)
@@ -4515,6 +4629,7 @@ BOOLEAN NTAPI HwVidStartIO(
     return result;
 }
 #endif
+
 
 #if defined(NVX_NT31) || defined(__i386__)
 static BOOLEAN NvxHwVidStartIOImpl(
@@ -4658,12 +4773,335 @@ BOOLEAN NTAPI HwVidStartIO(
         break;
     }
 
+#if !defined(NVX_OPENRM_OS_WIN98)
+    case IOCTL_NVX_XPDM_D3D9_BROKER_OPEN: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_XPDM_D3D9_BROKER_OPEN request;
+        PVOID kernelVa=NULL,userVa=NULL,mdl=NULL;
+        ULONG bytes=(ULONG)sizeof(NVX_XPDM_D3D9_BROKER_SHARED);
+        ULONG poolBytes=(bytes+4095U)&~4095U;
+        ULONG i,pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        BOOLEAN eligible=FALSE,installed=FALSE;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(request)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!NvxXpdmD3d9BrokerOpenValid(&request)||!engine) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        if(KeGetCurrentIrql()!=NVX_LOG_PASSIVE_LEVEL) {
+            status=ERROR_NOT_SUPPORTED;break;
+        }
+        Nvx3dReapDeadClients(engine);
+        if(!Nvx3dLockBuffers()) {status=ERROR_DEVICE_NOT_READY;break;}
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->D3d9BrokerKernel) {
+                eligible=FALSE;
+                break;
+            }
+            if(entry->ClientToken==request.ClientToken&&
+               entry->ProcessId==pid&&!entry->Closing) {
+                eligible=TRUE;
+                if(entry->D3d9BrokerKernel) eligible=FALSE;
+                break;
+            }
+        }
+        Nvx3dUnlockBuffers();
+        if(!eligible) {status=ERROR_INVALID_PARAMETER;break;}
+
+        kernelVa=VideoPortAllocatePool(engine,VpNonPagedPool,poolBytes,0x3944584eUL);
+        if(!kernelVa) {status=ERROR_NOT_ENOUGH_MEMORY;break;}
+        VideoPortZeroMemory(kernelVa,poolBytes);
+        {
+            NVX_XPDM_D3D9_BROKER_SHARED *shared=
+                (NVX_XPDM_D3D9_BROKER_SHARED *)kernelVa;
+            shared->Magic=NVX_XPDM_D3D9_BROKER_MAGIC;
+            shared->Version=NVX_XPDM_D3D9_BROKER_VERSION;
+            shared->HeaderBytes=(ULONG)offsetof(NVX_XPDM_D3D9_BROKER_SHARED,Slots);
+            shared->SlotBytes=sizeof(NVX_XPDM_D3D9_BROKER_SLOT);
+            shared->SlotCount=NVX_XPDM_D3D9_BROKER_SLOT_COUNT;
+            shared->OwnerProcessId=pid;
+        }
+        userVa=NvxMdlMapKernelRangeUser(kernelVa,poolBytes,&mdl);
+        if(!userVa) {
+            VideoPortFreePool(engine,kernelVa);status=ERROR_NOT_ENOUGH_MEMORY;break;
+        }
+        if(!Nvx3dLockBuffers()) {
+            NvxMdlReleaseKernelRangeUser(mdl,userVa);
+            VideoPortFreePool(engine,kernelVa);status=ERROR_DEVICE_NOT_READY;break;
+        }
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->ClientToken==request.ClientToken&&
+               entry->ProcessId==pid&&!entry->Closing&&!entry->D3d9BrokerKernel) {
+                entry->D3d9BrokerKernel=kernelVa;
+                entry->D3d9BrokerUser=userVa;
+                entry->D3d9BrokerMdl=mdl;
+                entry->D3d9BrokerBytes=poolBytes;
+                entry->D3d9BrokerNextSequence=0;
+                entry->D3d9BrokerWorker=FALSE;
+                installed=TRUE;
+                break;
+            }
+        }
+        Nvx3dUnlockBuffers();
+        if(!installed) {
+            NvxMdlReleaseKernelRangeUser(mdl,userVa);
+            VideoPortFreePool(engine,kernelVa);status=ERROR_BUSY;break;
+        }
+        request.UserAddress=(ULONG64)(ULONG_PTR)userVa;
+        request.SharedBytes=bytes;
+        VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
+        statusBlock->Information=sizeof(request);status=NO_ERROR;
+        break;
+    }
+
+    case IOCTL_NVX_XPDM_D3D9_BROKER_CLOSE: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_XPDM_D3D9_BROKER_CLOSE request;
+        PVOID kernelVa=NULL,userVa=NULL,mdl=NULL;
+        ULONG i,pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        BOOLEAN found=FALSE;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||
+           RequestPacket->OutputBufferLength) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!NvxXpdmD3d9BrokerCloseValid(&request)||!engine||
+           !Nvx3dLockBuffers()) {status=ERROR_INVALID_PARAMETER;break;}
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->ClientToken==request.ClientToken&&entry->ProcessId==pid&&
+               !entry->Closing&&entry->D3d9BrokerKernel) {
+                kernelVa=entry->D3d9BrokerKernel;
+                userVa=entry->D3d9BrokerUser;
+                mdl=entry->D3d9BrokerMdl;
+                entry->D3d9BrokerKernel=NULL;
+                entry->D3d9BrokerUser=NULL;
+                entry->D3d9BrokerMdl=NULL;
+                entry->D3d9BrokerBytes=0;
+                entry->D3d9BrokerWorker=FALSE;
+                found=TRUE;
+                break;
+            }
+        }
+        Nvx3dUnlockBuffers();
+        if(!found) {status=ERROR_INVALID_PARAMETER;break;}
+        Nvx3dReleaseBrokerBacking(kernelVa,userVa,mdl,FALSE);
+        status=NO_ERROR;
+        break;
+    }
+
+    case IOCTL_NVX_XPDM_D3D9_BROKER_REGISTER: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_XPDM_D3D9_BROKER_REGISTER request;
+        ULONG i,pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        BOOLEAN found=FALSE,busy=FALSE;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||
+           RequestPacket->OutputBufferLength) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!NvxXpdmD3d9BrokerRegisterValid(&request)||!engine||
+           !Nvx3dLockBuffers()) {status=ERROR_INVALID_PARAMETER;break;}
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->D3d9BrokerWorker&&entry->ClientToken!=request.ClientToken)
+                busy=TRUE;
+            if(entry->ClientToken==request.ClientToken&&entry->ProcessId==pid&&
+               !entry->Closing&&entry->D3d9BrokerKernel)
+                found=TRUE;
+        }
+        if(found&&!busy) {
+            for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+                NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+                if(entry->ClientToken==request.ClientToken&&
+                   entry->ProcessId==pid&&!entry->Closing) {
+                    entry->D3d9BrokerWorker=TRUE;
+                    found=TRUE;
+                    break;
+                }
+            }
+        } else {
+            found=FALSE;
+        }
+        Nvx3dUnlockBuffers();
+        status=found?NO_ERROR:ERROR_BUSY;
+        break;
+    }
+
+    case IOCTL_NVX_XPDM_D3D9_BROKER_SUBMIT: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_XPDM_D3D9_BROKER_SUBMIT request;
+        NVX_XPDM_D3D9_BROKER_SUBMIT_RESULT result;
+        NVX_XPDM_D3D9_BROKER_SHARED *shared=NULL;
+        NVX_XPDM_D3D9_BROKER_SLOT *slot;
+        ULONG i,pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        ULONG producer,consumer,sequence,inputBytes;
+        BOOLEAN found=FALSE,published=FALSE;
+        if(!RequestPacket->InputBuffer||!engine||
+           RequestPacket->InputBufferLength<sizeof(request)||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(result)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        inputBytes=RequestPacket->InputBufferLength;
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!NvxXpdmD3d9BrokerSubmitValid(&request,inputBytes)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        if(!Nvx3dLockBuffers()) {status=ERROR_DEVICE_NOT_READY;break;}
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->D3d9BrokerWorker&&!entry->Closing&&
+               entry->D3d9BrokerKernel&&entry->D3d9BrokerBytes>=
+                   sizeof(NVX_XPDM_D3D9_BROKER_SHARED)) {
+                shared=(NVX_XPDM_D3D9_BROKER_SHARED *)entry->D3d9BrokerKernel;
+                found=TRUE;
+                break;
+            }
+        }
+        if(!found||!NvxXpdmD3d9BrokerSharedValid(shared,
+                found?engine->Nvx3dClientSessions[i].D3d9BrokerBytes:0)) {
+            Nvx3dUnlockBuffers();status=ERROR_DEVICE_NOT_READY;break;
+        }
+        producer=(ULONG)InterlockedCompareExchange((volatile LONG *)&shared->Producer,0,0);
+        consumer=(ULONG)InterlockedCompareExchange((volatile LONG *)&shared->Consumer,0,0);
+        if(!NvxXpdmD3d9BrokerHasSpace(producer,consumer)) {
+            Nvx3dUnlockBuffers();status=ERROR_BUSY;break;
+        }
+        slot=&shared->Slots[NvxXpdmD3d9BrokerSlotIndex(producer)];
+        VideoPortZeroMemory(slot,sizeof(*slot));
+        sequence=engine->Nvx3dClientSessions[i].D3d9BrokerNextSequence+1U;
+        if(!sequence) sequence=1U;
+        engine->Nvx3dClientSessions[i].D3d9BrokerNextSequence=sequence;
+        slot->ProcessId=pid;
+        slot->ContextId=request.ContextId;
+        slot->Operation=request.Operation;
+        slot->PayloadBytes=request.PayloadBytes;
+        slot->TargetToken=request.TargetToken;
+        slot->Width=request.Width;
+        slot->Height=request.Height;
+        slot->PitchBytes=request.PitchBytes;
+        slot->Format=request.Format;
+        slot->Flags=request.Flags;
+        if(request.PayloadBytes)
+            VideoPortMoveMemory(slot->Payload,
+                (PUCHAR)RequestPacket->InputBuffer+sizeof(request),
+                request.PayloadBytes);
+        (void)NvxXpdmD3d9BrokerBeginRequest(slot,sequence);
+        if(!NvxXpdmD3d9BrokerRequestValid(slot)) {
+            Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
+        }
+        InterlockedExchange((volatile LONG *)&shared->Producer,(LONG)(producer+1U));
+        published=TRUE;
+        Nvx3dUnlockBuffers();
+        if(published) {
+            result.Size=sizeof(result);
+            result.Version=NVX_XPDM_D3D9_BROKER_IOCTL_VERSION;
+            result.Sequence=sequence;
+            result.Reserved=0;
+            VideoPortMoveMemory(RequestPacket->OutputBuffer,&result,sizeof(result));
+            statusBlock->Information=sizeof(result);
+            status=NO_ERROR;
+        } else {
+            status=ERROR_DEVICE_NOT_READY;
+        }
+        break;
+    }
+
+    case IOCTL_NVX_XPDM_D3D9_BROKER_ACK: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_XPDM_D3D9_BROKER_ACK request;
+        NVX_XPDM_D3D9_BROKER_ACK_RESULT result;
+        NVX_XPDM_D3D9_BROKER_SHARED *shared=NULL;
+        NVX_XPDM_D3D9_BROKER_SLOT *slot;
+        ULONG i,pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+        ULONG consumer,producer,completion,requiredBytes;
+        BOOLEAN found=FALSE;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||!engine||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(result)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!NvxXpdmD3d9BrokerAckValid(&request)||!Nvx3dLockBuffers()) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++) {
+            NVX_3D_CLIENT_SESSION_ENTRY *entry=&engine->Nvx3dClientSessions[i];
+            if(entry->D3d9BrokerWorker&&!entry->Closing&&
+               entry->D3d9BrokerKernel&&entry->D3d9BrokerBytes>=
+                   sizeof(NVX_XPDM_D3D9_BROKER_SHARED)) {
+                shared=(NVX_XPDM_D3D9_BROKER_SHARED *)entry->D3d9BrokerKernel;
+                found=TRUE;
+                break;
+            }
+        }
+        if(!found||!NvxXpdmD3d9BrokerSharedValid(shared,
+                found?engine->Nvx3dClientSessions[i].D3d9BrokerBytes:0)) {
+            Nvx3dUnlockBuffers();status=ERROR_DEVICE_NOT_READY;break;
+        }
+        consumer=(ULONG)InterlockedCompareExchange(
+            (volatile LONG *)&shared->Consumer,0,0);
+        producer=(ULONG)InterlockedCompareExchange(
+            (volatile LONG *)&shared->Producer,0,0);
+        if(consumer==producer) {
+            Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
+        }
+        slot=&shared->Slots[NvxXpdmD3d9BrokerSlotIndex(consumer)];
+        completion=(ULONG)InterlockedCompareExchange(
+            (volatile LONG *)&slot->CompletionSequence,0,0);
+        if(slot->ProcessId!=pid||slot->Sequence!=request.Sequence||
+           completion!=request.Sequence||
+           !NvxXpdmD3d9BrokerCompleted(slot,request.Sequence)) {
+            Nvx3dUnlockBuffers();status=ERROR_BUSY;break;
+        }
+        requiredBytes=(ULONG)sizeof(result)+slot->ResultBytes;
+        if(RequestPacket->OutputBufferLength<requiredBytes) {
+            Nvx3dUnlockBuffers();status=ERROR_INSUFFICIENT_BUFFER;break;
+        }
+        result.Size=sizeof(result);
+        result.Version=NVX_XPDM_D3D9_BROKER_IOCTL_VERSION;
+        result.Sequence=request.Sequence;
+        result.Status=slot->Status;
+        result.ResultBytes=slot->ResultBytes;
+        result.ErrorOffset=slot->ErrorOffset;
+        VideoPortMoveMemory(RequestPacket->OutputBuffer,&result,sizeof(result));
+        if(result.ResultBytes)
+            VideoPortMoveMemory((PUCHAR)RequestPacket->OutputBuffer+
+                sizeof(result),slot->Payload,result.ResultBytes);
+        InterlockedExchange((volatile LONG *)&shared->Consumer,
+                            (LONG)(consumer+1U));
+        Nvx3dUnlockBuffers();
+        statusBlock->Information=requiredBytes;
+        status=NO_ERROR;
+        break;
+    }
+#endif
+
     case IOCTL_NVX_3D_CLIENT_CLOSE: {
         PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
             (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
         NVX_3D_CLIENT_SESSION request;
         ULONG i,j;
         BOOLEAN found=FALSE,busy=FALSE,closeFailed=FALSE;
+#if !defined(NVX_OPENRM_OS_WIN98)
+        PVOID brokerKernel=NULL,brokerUser=NULL,brokerMdl=NULL;
+        ULONG pid=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+#endif
         if(!RequestPacket->InputBuffer||
            RequestPacket->InputBufferLength!=sizeof(request)||
            RequestPacket->OutputBufferLength) {
@@ -4675,12 +5113,28 @@ BOOLEAN NTAPI HwVidStartIO(
             status=ERROR_INVALID_PARAMETER;break;
         }
         for(i=0;i<NVX_3D_CLIENT_SESSION_SLOTS;i++)
-            if(engine->Nvx3dClientSessions[i].ClientToken==request.ClientToken) {
+            if(engine->Nvx3dClientSessions[i].ClientToken==request.ClientToken
+#if !defined(NVX_OPENRM_OS_WIN98)
+               &&engine->Nvx3dClientSessions[i].ProcessId==pid
+#endif
+              ) {
                 found=TRUE;break;
             }
         if(found) {
             engine->Nvx3dClientSessions[i].Closing=TRUE;
+#if !defined(NVX_OPENRM_OS_WIN98)
+            brokerKernel=engine->Nvx3dClientSessions[i].D3d9BrokerKernel;
+            brokerUser=engine->Nvx3dClientSessions[i].D3d9BrokerUser;
+            brokerMdl=engine->Nvx3dClientSessions[i].D3d9BrokerMdl;
+            engine->Nvx3dClientSessions[i].D3d9BrokerKernel=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerUser=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerMdl=NULL;
+            engine->Nvx3dClientSessions[i].D3d9BrokerBytes=0;
+#endif
             Nvx3dUnlockBuffers();
+#if !defined(NVX_OPENRM_OS_WIN98)
+            Nvx3dReleaseBrokerBacking(brokerKernel,brokerUser,brokerMdl,FALSE);
+#endif
             if(!Nvx3dCloseGraphicsClient(engine,request.ClientToken)) {
                 /* A stuck channel teardown must not pin every buffer the
                    client owns: the channel backing stays retained, but the
@@ -4917,7 +5371,7 @@ BOOLEAN NTAPI HwVidStartIO(
             devExt->CurrentModeIndex = requested;
             devExt->ActiveWidth = devExt->Modes[requested].VisScreenWidth;
             devExt->ActiveHeight = devExt->Modes[requested].VisScreenHeight;
-            devExt->ActiveBpp = 32;
+            devExt->ActiveBpp = devExt->Modes[requested].BitsPerPlane;
             devExt->ActiveFreq = devExt->Modes[requested].Frequency;
             if (!nvx_nvkms_set_mode(prim, 1, head,
                     &devExt->ModeTimings[requested],
@@ -4965,7 +5419,7 @@ BOOLEAN NTAPI HwVidStartIO(
         devExt->CurrentModeIndex = requested;
         devExt->ActiveWidth = devExt->Modes[requested].VisScreenWidth;
         devExt->ActiveHeight = devExt->Modes[requested].VisScreenHeight;
-        devExt->ActiveBpp = 32;
+        devExt->ActiveBpp = devExt->Modes[requested].BitsPerPlane;
         devExt->ActiveFreq = devExt->Modes[requested].Frequency;
         if (!nvx_nvkms_set_mode(devExt, 0, 0,
                 &devExt->ModeTimings[requested],
@@ -8073,6 +8527,30 @@ static NTSTATUS HookedPowerDispatch(PVOID DeviceObject, PVOID Irp) {
 static NTSTATUS __stdcall HookedPowerDispatch(PVOID DeviceObject, PVOID Irp) {
 #endif
     LogStr("NVX: HookedPowerDispatch!\n");
+    {
+        /* ACPI power-off / restart reach us as a system SET_POWER(Shutdown)
+         * IRP, not through HwResetHw. Quiesce the GPU first (PASSIVE_LEVEL). */
+#ifdef _WIN64
+        unsigned char *stk = *(unsigned char **)((unsigned char *)Irp + 0xb8);
+        const ULONG tOff = 0x10, sOff = 0x18; /* x64: State is 8-aligned */
+#else
+        unsigned char *stk = *(unsigned char **)((unsigned char *)Irp + 0x60);
+        const ULONG tOff = 0x08, sOff = 0x0C;
+#endif
+        /* IRP_MJ_POWER=0x16, IRP_MN_SET_POWER=2, Type==SystemPowerState(0),
+         * State==PowerSystemShutdown(6). Sleep states are left alone. */
+        if (stk) {
+            LogStr("NVX [POWER]: major=");LogHex(stk[0]);LogStr(" minor=");LogHex(stk[1]);
+            LogStr(" type=");LogHex(*(ULONG *)(stk + tOff));
+            LogStr(" state=");LogHex(*(ULONG *)(stk + sOff));
+            LogStr("\n");
+        }
+        if (stk && stk[0] == 0x16 && stk[1] == 2 &&
+            *(ULONG *)(stk + tOff) == 0 && *(ULONG *)(stk + sOff) == 6) {
+            NvxQuiesceGpuForShutdown(nvx_rm_port_get_owner());
+            NvxLogFlush();
+        }
+    }
     NTSTATUS status = RealPowerDispatch(DeviceObject, Irp);
     NvxLogFlush();
     return status;

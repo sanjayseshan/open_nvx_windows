@@ -15,7 +15,7 @@ ULONG NvxNt31WritePciConfig(ULONG bus, ULONG slot, PVOID buffer,
 #include "nvx_openrm_os_services.h"
 #include "include/nvx_nvidia_open_shim.h"
 
-#define MAX_NVX_MODES 32
+#define MAX_NVX_MODES 64
 
 /* Shared scratch buffer ownership across the GR and CE submission helpers. */
 extern volatile ULONG NvxGrUserSubmitBusy;
@@ -439,6 +439,12 @@ typedef struct NVX_3D_CLIENT_SESSION_ENTRY {
     ULONG OpenRmSubdeviceHandle;
     ULONG OpenRmVaSpaceHandle;
     NVX_GR_CLIENT_CHANNEL Graphics;
+    PVOID D3d9BrokerKernel;
+    PVOID D3d9BrokerUser;
+    PVOID D3d9BrokerMdl;
+    ULONG D3d9BrokerBytes;
+    ULONG D3d9BrokerNextSequence;
+    BOOLEAN D3d9BrokerWorker;
     BOOLEAN Closing;
 } NVX_3D_CLIENT_SESSION_ENTRY;
 typedef struct _NVX_3D_USER_BUFFER_ENTRY {

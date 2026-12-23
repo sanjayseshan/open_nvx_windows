@@ -70,6 +70,35 @@ NV_STATUS nvx_openrm_kick(void *bar0,NvU32 barBytes,NvU32 runlistBase,
     return NV_OK;
 }
 
+/* Upstream rm_isr only claims an interrupt when the GPU has one pending, so a
+ * device sharing the line (LAN, USB) is still serviced.  Read the same top-level
+ * summary RM reads (intrReadRegTop, VF window) without taking any RM lock.  Any
+ * unreadable or all-ones value is treated as pending: the old always-claim
+ * behaviour is kept whenever the register cannot be trusted. */
+NvBool nvx_openrm_gpu_intr_pending(void *bar0,NvU32 barBytes)
+{
+    OBJGPU gpu={bar0,DRF_BASE(NV_VIRTUAL_FUNCTION_FULL_PHYS_OFFSET)};
+    NvU32 top0,top1;
+    if(!bar0||barBytes<gpu.vregOffset+NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP(1)+4U)
+        return NV_TRUE;
+    top0=GPU_VREG_RD32(&gpu,NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP(0));
+    if(top0==0xffffffffU||(top0&0xffff0000U)==0xbadf0000U) return NV_TRUE;
+    if(top0) return NV_TRUE;
+    /* Turing has a second top-level register; Ampere reserves it. */
+    top1=GPU_VREG_RD32(&gpu,NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP(1));
+    if(top1==0xffffffffU||(top1&0xffff0000U)==0xbadf0000U) return NV_TRUE;
+    return top1?NV_TRUE:NV_FALSE;
+}
+
+void nvx_openrm_gpu_intr_mask_all(void *bar0,NvU32 barBytes)
+{
+    OBJGPU gpu={bar0,DRF_BASE(NV_VIRTUAL_FUNCTION_FULL_PHYS_OFFSET)};
+    if(!bar0||barBytes<gpu.vregOffset+NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP_EN_CLEAR(1)+4U)
+        return;
+    GPU_VREG_WR32(&gpu,NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP_EN_CLEAR(0),0xffffffffU);
+    GPU_VREG_WR32(&gpu,NV_VIRTUAL_FUNCTION_PRIV_CPU_INTR_TOP_EN_CLEAR(1),0xffffffffU);
+}
+
 NvU32 nvx_openrm_channel_internal_flags(void)
 {
     return DRF_DEF(_KERNELCHANNEL_ALLOC,_INTERNALFLAGS,_PRIVILEGE,_ADMIN)|
