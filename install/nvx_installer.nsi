@@ -556,6 +556,11 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\wddm\nvx_wddm.inf"
     File "${STAGE_DIR}\wddm\nvx_wddm32.sys"
     File "${STAGE_DIR}\wddm\nvx_umd32.dll"
+    ; 3D runtime the INF copies during PnP install (WineD3D on the Zink ICD).
+    File /nonfatal "${STAGE_DIR}\wddm\nvxogl32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_nvk32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_d3d9w32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\wined3d32.dll"
     File /nonfatal "${STAGE_DIR}\wddm\nvx_test.cer"
     File "/oname=nvx_pnp.exe" "${PNP_HELPER_X86}"
 
@@ -590,6 +595,16 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\wddm\nvx_wddm64.sys"
     File "${STAGE_DIR}\wddm\nvx_umd64.dll"
     File "${STAGE_DIR}\wddm\nvx_umd32.dll"
+    ; 3D runtime the INF copies during PnP install (WineD3D on the Zink ICD).
+    File /nonfatal "${STAGE_DIR}\wddm\nvxogl64.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvxogl32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_nvk.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_nvk32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_d3d9w.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\nvx_d3d9w32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\wined3d.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\wined3d32.dll"
+    File /nonfatal "${STAGE_DIR}\wddm\libwine.dll"
     File /nonfatal "${STAGE_DIR}\wddm\nvx_test.cer"
     File "/oname=nvx_pnp.exe" "${PNP_HELPER_X64}"
 

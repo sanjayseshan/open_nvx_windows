@@ -1,9 +1,0 @@
-diff --git a/src/nouveau/meson.build b/src/nouveau/meson.build
---- a/src/nouveau/meson.build
-+++ b/src/nouveau/meson.build
-@@ -6,2 +5,4 @@
--subdir('winsys')
- if with_nouveau_vk
-+  # Gallium NVC0 uses src/gallium/winsys/nouveau/drm. The shared winsys
-+  # below serves NVK and pulls in Linux DRM/mmap services that WGL does not use.
-+  subdir('winsys')

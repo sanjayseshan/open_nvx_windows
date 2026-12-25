@@ -288,6 +288,9 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         cp -f "$ROOT/build/cache/openrm-wddm-hosted/nvx-wddm-hosted64.sys" "$ROOT/dist_wddm/nvx_wddm64.sys"
         cp -f "$ROOT/src_wddm/build/nvx_umd64.dll" "$ROOT/src_wddm/build/nvx_umd32.dll" "$ROOT/dist_wddm/"
         if [[ -f "$ROOT/src_wddm/nvx_test.cer" ]]; then cp -f "$ROOT/src_wddm/nvx_test.cer" "$ROOT/dist_wddm/"; fi
+        # The UMD renders with WineD3D on the NVX OpenGL ICD (Zink+NVK): stage
+        # the ICDs, NVK and the private Wine d3d9 (nvx_d3d9w.dll) from the XP builds.
+        make -C "$ROOT/src_wddm" stage3d64 stage3d32
     fi
 fi
 
@@ -442,12 +445,17 @@ if [[ $WANT_VISTA_X64 -eq 1 ]]; then
     for f in nvx_wddm.inf nvx_wddm64.sys nvx_umd64.dll nvx_umd32.dll; do
         copy "$ROOT/dist_wddm/$f" "$V64/$f"
     done
+    for f in nvxogl64.dll nvxogl32.dll nvx_nvk.dll nvx_nvk32.dll nvx_d3d9w.dll nvx_d3d9w32.dll wined3d.dll wined3d32.dll libwine.dll; do
+        copy "$ROOT/dist_wddm/$f" "$V64/$f"
+    done
     optional "$ROOT/src_wddm/nvx_test.cer" "$V64/nvx_test.cer"
     set_inf_version "$V64/nvx_wddm.inf"
     cat > "$V64/README.txt" <<EOF
 NVX Windows Vista+ x64 (WDDM experimental) package v$VERSION
 
-Experimental WDDM 1.0 driver (64-bit KMD/UMD + WoW64 UMD). Requires Test Signing
+Experimental WDDM 1.0 driver (64-bit KMD/UMD + WoW64 UMD). Direct3D 9 (and
+DWM/Aero) runs on WineD3D over the NVX OpenGL ICD (Zink on NVK, nvc0 fallback),
+which the INF registers as the adapter's OpenGL driver. Requires Test Signing
 enabled on Vista and newer (bcdedit /set testsigning on) and optional
 nvx_test.cer imported into Trusted Root / Trusted Publishers. No VNC files.
 EOF
@@ -458,6 +466,9 @@ if [[ $WANT_VISTA_X86 -eq 1 ]]; then
     V86="$WORK/vista-x86"
     mkdir -p "$V86"
     for f in nvx_wddm.inf nvx_wddm32.sys nvx_umd32.dll; do
+        copy "$ROOT/dist_wddm32/$f" "$V86/$f"
+    done
+    for f in nvxogl32.dll nvx_nvk32.dll nvx_d3d9w32.dll wined3d32.dll; do
         copy "$ROOT/dist_wddm32/$f" "$V86/$f"
     done
     optional "$ROOT/dist_wddm32/nvx_test.cer" "$V86/nvx_test.cer"
