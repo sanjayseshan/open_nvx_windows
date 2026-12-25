@@ -11,7 +11,7 @@ OUT_DIR = build
 DIST_DIR = ../dist_wddm
 DIST32_DIR = ../dist_wddm32
 
-WDK_INC = -include include/wddm_sal.h -I../submodules/mesa9x/include/winddk -I/usr/x86_64-w64-mingw32/include/ddk -Ikmd
+WDK_INC = -include include/wddm_sal.h -I../submodules/mesa/include/winddk -I/usr/x86_64-w64-mingw32/include/ddk -Ikmd
 VIDPN_FLAGS = -O2 -Wall -Wno-unknown-pragmas -fno-builtin -fno-stack-protector
 
 $(OUT_DIR)/vidpn64.o: kmd/nvx_wddm_vidpn.c kmd/nvx_wddm_vidpn.h | $(OUT_DIR)
@@ -85,8 +85,8 @@ $(OUT_DIR)/nvx_wddm64.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/w
 $(OUT_DIR)/nvx_wddm32.sys: kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c include/wddm_shim_abi.h $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o | $(OUT_DIR)
 	$(CC32) $(CFLAGS_KMD) -m32 -shared -nostartfiles -Wl,--subsystem,native:6.0 -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 -Wl,--entry,_DriverEntry@8 -Ikmd -o $@ kmd/nvx_wddm_kmd.c kmd/dxgk_videoprt_shim.c $(OUT_DIR)/vidpn32.o $(OUT_DIR)/caps32.o -lntoskrnl -lhal
 
-# The UMD is built against the WDK d3dumddi.h (from the mesa9x submodule's
-# include/winddk; only those headers are used from it). Its rendering back end is
+# The UMD is built against the WDK d3dumddi.h (from the Mesa fork
+# include/winddk). Its rendering back end is
 # WineD3D (umd/nvx_wined3d_bridge.c): Wine's d3d9, shipped as nvx_d3d9w.dll,
 # renders through wined3d -> opengl32 -> the NVX OpenGL ICD (Zink on NVK, nvc0
 # fallback), and the ICD presents with NVX_ESC_PRESENT_GPU. Nothing from Mesa is
