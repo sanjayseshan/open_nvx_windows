@@ -3,13 +3,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MESA9X="$ROOT/submodules/mesa9x"
-WINE9X="$ROOT/submodules/wine9x"
+WINE="$ROOT/submodules/wine"
 OUT="$ROOT/dist_win98/nine"
 
 echo "==> Build Mesa Gallium Nine frontend (x86)"
 NVX_NINE_WIN98=1 NVX_NINE_OUTPUT_DIR="$OUT" "$ROOT/build/build_d3d9_nine.sh"
-echo "==> Build Wine9x Win98 switcher/runtime in a disposable source tree"
-NVX_WINE9X_TARGET=win98 "$ROOT/build/build_wine9x_xp.sh"
+echo "==> Build Wine9x Win98 switcher/runtime (Wine fork, wine9x flavor)"
+"$ROOT/build/build_wine.sh" --os win98 --arch x86
 
 mkdir -p "$OUT"
 
@@ -51,10 +51,8 @@ EOF
 {
     printf 'Mesa Nine: '
     git -C "$MESA9X" rev-parse HEAD
-    printf 'Wine9x: '
-    git -C "$WINE9X" rev-parse HEAD
-    printf 'Wine9x pthread9x: '
-    git -C "$WINE9X/pthread9x" rev-parse HEAD
+    printf 'Wine (nvx/1.7.55, wine9x flavor): '
+    git -C "$WINE" rev-parse HEAD
     sha256sum "$OUT"/*.dll
 } > "$OUT/build-manifest.txt"
 

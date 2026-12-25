@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${NVX_NT4_TEST_OUT:-$ROOT/vm/test_outputs/nt4}"
 NT4_3D="${NVX_NT4_3D_DIR:-$ROOT/dist_nt4_3d}"
-WINE9X="${NVX_NT4_WINE9X_DIR:-$ROOT/dist_win98/nine}"
+WINE9X="${NVX_NT4_WINE9X_DIR:-$ROOT/vm/wined3d_nt4/x86}"
 mkdir -p "$OUT"
 
 CC="${NT4_CC:-i686-w64-mingw32-gcc}"
@@ -43,9 +43,12 @@ fi
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" "$COMPAT" \
     -L"$NT4_3D" -ld3d9 -lgdi32 -luser32 -o "$OUT/nine_d3d9.exe"
 
+if [[ -z "${NVX_NT4_WINE9X_DIR:-}" && ( ! -s "$WINE9X/winedd.dll" || ! -s "$WINE9X/wined3d.dll" ) ]]; then
+    "$ROOT/build/build_wine.sh" --os nt4 --arch x86
+fi
 for dll in winedd wined3d; do
     [[ -s "$WINE9X/$dll.dll" ]] || {
-        echo "Missing $WINE9X/$dll.dll; run NVX_WINE9X_TARGET=win98 build/build_wine9x_xp.sh" >&2
+        echo "Missing $WINE9X/$dll.dll; run build/build_wine.sh --os nt4 --arch x86" >&2
         exit 1
     }
 done

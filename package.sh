@@ -212,14 +212,14 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         NVX_MESA_ARCH=x64 "$ROOT/build/build_mesa_xp64.sh"
         NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
         echo '==> Building XP WineD3D runtimes and Gallium Nine'
-        NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
-        "$ROOT/build/build_wine9x_xp.sh"
+        "$ROOT/build/build_wine.sh" --os xp --arch x64
+        "$ROOT/build/build_wine.sh" --os xp --arch x86
         "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_XP_X86 -eq 1 ]]; then
         echo '==> Building XP Mesa ICD (x86)'
         NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
         echo '==> Building XP x86 Wine9x and Gallium Nine'
-        "$ROOT/build/build_wine9x_xp.sh"
+        "$ROOT/build/build_wine.sh" --os xp --arch x86
         "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_9X -eq 1 ]]; then
         echo '==> Building 32-bit Mesa ICD for Win98 SE'
