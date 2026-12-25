@@ -2265,14 +2265,37 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
     NvBool contiguousFallback = NV_FALSE;
     NvBool reservedImageBacking = NV_FALSE;
 
+    /* OpenRM 620 no longer fills PageCount before osAllocPages (the Linux
+     * allocator derives the count from the aligned Size); do the same. */
+    if (memDesc && memDesc->PageCount == 0 && memDesc->Size != 0) {
+        NvU64 rmPages = (memDesc->Size + (NVX_RM_PAGE_SIZE - 1ULL)) /
+                        NVX_RM_PAGE_SIZE;
+        if (rmPages <= 0xffffffffULL / NVX_RM_PAGE_SIZE)
+            memDesc->PageCount = rmPages;
+    }
+
     if (!memDesc || !owner || memDesc->PageCount == 0 ||
         memDesc->PageCount > 0xffffffffULL / NVX_RM_PAGE_SIZE ||
         memDesc->Alignment > NVX_RM_PAGE_SIZE ||
         memdescGetAddressSpace(memDesc) != ADDR_SYSMEM ||
         memdescGetFlag(memDesc, MEMDESC_FLAGS_GUEST_ALLOCATED) ||
         !nvx_rm_cache_type(memdescGetCpuCacheAttrib(memDesc),
-                           &wdmCacheType))
+                           &wdmCacheType)) {
+        LogStr("NVX [OPENRM-DMA]: osAllocPagesInternal NOT_SUPPORTED owner=");
+        LogHex((NvU32)(ULONG_PTR)owner);
+        LogStr(" pages=");
+        LogHex((NvU32)(memDesc ? memDesc->PageCount : 0));
+        LogStr(" align=");
+        LogHex((NvU32)(memDesc ? memDesc->Alignment : 0));
+        LogStr(" as=");
+        LogHex(memDesc ? (NvU32)memdescGetAddressSpace(memDesc) : 0);
+        LogStr(" guest=");
+        LogHex(memDesc ? (NvU32)memdescGetFlag(memDesc, MEMDESC_FLAGS_GUEST_ALLOCATED) : 0);
+        LogStr(" cache=");
+        LogHex(memDesc ? (NvU32)memdescGetCpuCacheAttrib(memDesc) : 0);
+        LogStr("\n");
         return NV_ERR_NOT_SUPPORTED;
+    }
     if (!memDesc->pGpu || nvx_rm_extension_from_gpu(memDesc->pGpu) != owner)
         return NV_ERR_INVALID_STATE;
 
