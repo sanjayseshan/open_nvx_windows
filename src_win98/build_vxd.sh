@@ -135,9 +135,9 @@ if [ "$WIN98_OPENRM" = "1" ]; then
             echo "NVX_OPENRM_REUSE_OUTPUT=1 requested, but the Win98 OpenRM archive is missing." >&2
             exit 1
         fi
-        echo "==> Reusing existing Win98 OpenRM 535 manifest archive."
+        echo "==> Reusing existing Win98 OpenRM 620 manifest archive."
     else
-    echo "==> Building the upstream OpenRM 535 x86 manifest for Win98..."
+    echo "==> Building the upstream OpenRM 620 x86 manifest for Win98..."
     NVX_OPENRM_ARCHES=x86 NVX_OPENRM_WIN98=1 NVX_OPENRM_KEEP_OUTPUT=1 \
         NVX_OPENRM_DIRECT_LINK=1 \
         NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INCLUDE_UNIX_OS=1 \
@@ -308,14 +308,17 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -DNV_CPU_INTRINSICS_KERNEL -DNVKMS_INCLUDE_HEADSURFACE=1
         -DNVT_USE_NVKMS -DSOFTFLOAT_ROUND_ODD
         -DSOFTFLOAT_FAST_DIV32TO16 -DSOFTFLOAT_FAST_DIV64TO32
-        -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNV_PUSH_IN_KERNEL
+        -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNVHDMIPKT_NVKMS -DNV_SMG_IN_NVKMS
+        -DNV_PUSH_IN_KERNEL
         -DNV_XZ_CUSTOM_MEM_HOOKS -DNV_XZ_USE_NVTYPES -DXZ_DEC_SINGLE
         -DNV_VERSION_STRING='"620.85.02"'
         -D__NV_UNIX_VERSION_H__
         "${NVKMS_INCLUDES[@]}"
         -include "$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/cpuopsys.h")
 
-    mapfile -t NVKMS_C_SOURCES < <(sed -nE 's/^SRCS[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.c)[[:space:]]*$/\1/p' "$OPEN_GPU_DIR/src/nvidia-modeset/srcs.mk")
+    # nvstatus.c is also an OpenRM source; link it once (as the XP manifest does).
+    mapfile -t NVKMS_C_SOURCES < <(sed -nE 's/^SRCS[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.c)[[:space:]]*$/\1/p' "$OPEN_GPU_DIR/src/nvidia-modeset/srcs.mk" \
+        | grep -v '^../common/shared/nvstatus/nvstatus.c$')
     mapfile -t NVKMS_CXX_SOURCES < <(sed -nE 's/^SRCS_CXX[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.cpp)[[:space:]]*$/\1/p' "$OPEN_GPU_DIR/src/nvidia-modeset/srcs.mk")
 
     n=0
@@ -387,7 +390,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     # Upstream NVKMS embeds compressed head-surface shaders as binary blobs; mirror
     # the XP manifest build (src_driver/tools/compile_openrm_manifest.sh).
     NVKMS_SHADER_OBJECTS=()
-    for shader in maxwell pascal volta turing ampere hopper; do
+    for shader in turing ampere hopper blackwell gb20x; do
         xz -ce -C none < "$OPEN_GPU_DIR/src/nvidia-modeset/src/shaders/g_${shader}_shaders" \
             > "$NVKMS_OUT_DIR/x86/${shader}_shaders.xz"
         (cd "$NVKMS_OUT_DIR/x86" && $OBJCOPY -I binary -O pe-i386 -B i386 \
@@ -504,7 +507,7 @@ EOF
 OBJECTS=("$OBJ_DIR/vxd_entry.o" "$OBJ_DIR/vmm_wrappers.o" \
     "$OBJ_DIR/videoprt_shim.o" "$OBJ_DIR/nvx_mdl_win98.o" "$LIBGCC")
 if [ "$WIN98_OPENRM" = "1" ]; then
-    echo "==> 4. Building OpenRM 535 PE module (nvxrm.dll)..."
+    echo "==> 4. Building OpenRM 620 PE module (nvxrm.dll)..."
     $CC $CFLAGS -c "$SCRIPT_DIR/shim/win98_rm_imports.c" -o "$OBJ_DIR/win98_rm_imports.o"
     $LD -m i386pe -shared --gc-sections -e _NvxRmDllEntry@8 \
         -Map="$OBJ_DIR/nvxrm.map" \
