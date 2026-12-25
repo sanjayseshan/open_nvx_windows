@@ -221,13 +221,6 @@ $CC $CFLAGS -c "$OPEN_GPU_DIR/src/common/shared/msgq/msgq.c" -o "$OBJ_DIR/msgq.o
 
 if [ "$WIN98_OPENRM" = "1" ]; then
     echo "==> Compiling upstream DisplayPort adapter and Win98 timer bridge..."
-    DPLIB_PATCHED_DIR="$OBJ_DIR/dplib-patched"
-    DPLIB_PATCHED_TIMER="$DPLIB_PATCHED_DIR/src/common/displayport/src/dp_timer.cpp"
-    mkdir -p "$(dirname "$DPLIB_PATCHED_TIMER")"
-    cp "$OPEN_GPU_DIR/src/common/displayport/src/dp_timer.cpp" \
-       "$DPLIB_PATCHED_TIMER"
-    patch --silent -p1 -d "$DPLIB_PATCHED_DIR" \
-        < "$ROOT_DIR/patches/openrm/0090-win98-trace-dplib-expired-targets.patch"
     DPLIB_INCLUDES=(
         -I"$ROOT_DIR/src_driver" -I"$ROOT_DIR/src_driver/include"
         -I"$SCRIPT_DIR/shim"
@@ -260,9 +253,6 @@ if [ "$WIN98_OPENRM" = "1" ]; then
                   "$ROOT_DIR/src_driver/nvx_dplib_host.cpp" \
                   "$SCRIPT_DIR/shim/nvx_dplib_host_win98.cpp"; do
         compile_source="$source"
-        if [ "$source" = "$OPEN_GPU_DIR/src/common/displayport/src/dp_timer.cpp" ]; then
-            compile_source="$DPLIB_PATCHED_TIMER"
-        fi
         object="$OBJ_DIR/dplib-$(basename "${source%.cpp}").o"
         "$CXX" "${DPLIB_CXXFLAGS[@]}" "${DPLIB_INCLUDES[@]}" \
             -c "$compile_source" -o "$object"
@@ -278,14 +268,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     mkdir -p "$NVKMS_OUT_DIR/x86"
     rm -f "$NVKMS_OUT_DIR/x86/"[0-9]*.o "$NVKMS_OUT_DIR/x86/nvkms-core.o"
 
-    # Patch NVKMS sources for XP/Win98 diagnostics (reuse XP patches)
-    PATCHED_NVKMS_DIR="$NVKMS_OUT_DIR/nvkms-patched"
-    rm -rf "$PATCHED_NVKMS_DIR"
-    mkdir -p "$PATCHED_NVKMS_DIR"
-    cp -a "$OPEN_GPU_DIR/src/nvidia-modeset/src" "$PATCHED_NVKMS_DIR/src"
-    for patch in "$ROOT_DIR/patches/nvkms/"*.patch; do
-        [ -f "$patch" ] && patch -p1 -d "$PATCHED_NVKMS_DIR" < "$patch" >/dev/null
-    done
+    # NVKMS diagnostics are commits in the open-gpu-kernel-modules fork.
 
     NVKMS_INCLUDES=(
         -I"$ROOT_DIR/src_driver" -I"$ROOT_DIR/src_driver/include"
@@ -339,12 +322,6 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     for src in "${NVKMS_C_SOURCES[@]}"; do
         obj="$NVKMS_OUT_DIR/x86/$n.o"
         source="$OPEN_GPU_DIR/src/nvidia-modeset/$src"
-        if [[ "$src" == src/nvkms-evo.c || "$src" == src/nvkms-rm.c ||
-              "$src" == src/nvkms-modeset.c || "$src" == src/nvkms-modepool.c ||
-              "$src" == src/nvkms-hdmi.c || "$src" == src/nvkms-hw-flip.c ||
-              "$src" == src/nvkms-dma.c || "$src" == src/nvkms-evo3.c ]]; then
-            source="$PATCHED_NVKMS_DIR/$src"
-        fi
         $CC "${NVKMS_CFLAGS[@]}" -c "$source" -o "$obj"
         n=$((n + 1))
     done

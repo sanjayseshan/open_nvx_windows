@@ -7,80 +7,12 @@ ROOT_DIR="$(cd "$DRIVER_DIR/.." && pwd)"
 OPEN_GPU_DIR="$ROOT_DIR/submodules/open-gpu-kernel-modules"
 MODESET_DIR="$OPEN_GPU_DIR/src/nvidia-modeset"
 OUT_DIR="${NVX_NVKMS_OUTPUT_DIR:-/tmp/nvx-nvkms-xp}"
-PATCHED_MODESET_DIR="$OUT_DIR/nvkms-patched"
 
 mkdir -p "$OUT_DIR/x64" "$OUT_DIR/x86"
 rm -f "$OUT_DIR/x64/"[0-9]*.o "$OUT_DIR/x64/nvkms-core.o" \
       "$OUT_DIR/x86/"[0-9]*.o "$OUT_DIR/x86/nvkms-core.o"
 
-# Keep local XP diagnostics out of the OpenRM/NVKMS submodule. Compile the
-# project patch from a temporary source overlay instead.
-rm -rf "$PATCHED_MODESET_DIR"
-mkdir -p "$PATCHED_MODESET_DIR"
-cp -a "$MODESET_DIR/src" "$PATCHED_MODESET_DIR/src"
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0001-xp-trace-evo-core-allocation.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0002-xp-trace-modeset-validation-exits.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0003-xp-trace-flip-validation.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0004-xp-trace-modeset-flip-update.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0005-xp-trace-flip-update-internals.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0006-xp-trace-modeset-mode-rejection.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0007-xp-trace-modeset-validation-stages.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0008-xp-trace-mode-validation-phase.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0009-xp-trace-modeset-phases.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0010-xp-trace-modeset-transition.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0011-xp-trace-modeset-commit.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0012-xp-trace-modeset-dp-imp.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0013-xp-trace-evo-notifier-fault.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0014-xp-trace-proposed-head-attach.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0015-xp-trace-head-reassignment.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0016-xp-trace-evo-update-kick.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0017-xp-flush-cached-evo-dma.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0018-xp-trace-core-hal-init.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0019-xp-trace-evo-flip-lock-state.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0020-xp-trace-evo-kickoff-progress.patch" \
-    >/dev/null
-patch -p1 -d "$PATCHED_MODESET_DIR" \
-    < "$ROOT_DIR/patches/nvkms/0021-xp-disable-unix-hdmi-audio-power.patch" \
-    >/dev/null
+# XP/Win98 NVKMS diagnostics are commits in the open-gpu-kernel-modules fork.
 
 mapfile -t C_SOURCES < <(sed -nE 's/^SRCS[[:space:]]*\+=[[:space:]]*([^[:space:]]+\.c)[[:space:]]*$/\1/p' "$MODESET_DIR/srcs.mk" \
     | grep -v '^../common/shared/nvstatus/nvstatus.c$')
@@ -165,14 +97,6 @@ compile_arch() {
     for src in "${C_SOURCES[@]}"; do
         obj="$arch_out/$n.o"
         local source="$MODESET_DIR/$src"
-        if [[ "$src" == src/nvkms-evo.c || "$src" == src/nvkms-rm.c ||
-              "$src" == src/nvkms-modeset.c || "$src" == src/nvkms-modepool.c ||
-              "$src" == src/nvkms-hdmi.c ||
-              "$src" == src/nvkms-hw-flip.c ||
-              "$src" == src/nvkms-dma.c ||
-              "$src" == src/nvkms-evo3.c ]]; then
-            source="$PATCHED_MODESET_DIR/$src"
-        fi
         if ! "$cc" "${c_flags[@]}" -c "$source" -o "$obj" \
                 >"$obj.log" 2>&1; then
             cat "$obj.log" >&2

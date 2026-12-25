@@ -129,7 +129,7 @@ openrm-manifest-compile:
 OPENRM_FULL_DRIVER_OUT ?= /tmp/nvx-openrm-production-driver
 OPENRM_RELINK ?= 0
 .PHONY: openrm-full-driver
-openrm-full-driver: libvideoprt.a
+openrm-full-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
 	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
 	NVX_OPENRM_RELINK=1 \
@@ -137,7 +137,7 @@ openrm-full-driver: libvideoprt.a
 	./tools/compile_openrm_manifest.sh
 
 .PHONY: openrm-production-driver
-openrm-production-driver: libvideoprt.a
+openrm-production-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
 	NVX_OPENRM_INIT_SUPPORT=1 NVX_OPENRM_BUILD_FULL_DRIVER=1 \
 	NVX_OPENRM_RELINK=$(OPENRM_RELINK) \
@@ -153,7 +153,7 @@ openrm-production-driver: libvideoprt.a
 # applies the NT4 PE version/checksum fixup.
 OPENRM_NT4_OUT ?= /tmp/nvx-openrm-nt4
 .PHONY: openrm-nt4-driver
-openrm-nt4-driver: libvideoprt.a
+openrm-nt4-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	$(MAKE) -C ../src_nt4 all
 	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=4.0 \
 	NVX_EXTRA_LINK_OBJECTS=$(abspath ../src_nt4/build/nvx_nt4_shim.o) \
@@ -168,7 +168,7 @@ openrm-nt4-driver: libvideoprt.a
 # Diagnostic x86 NVX/OpenRM link through NT 3.1 compatibility shims.
 OPENRM_NT31_NVX_OUT ?= /tmp/nvx-openrm-nt31-nvx
 .PHONY: openrm-nt31-nvx-driver
-openrm-nt31-nvx-driver: libvideoprt.a
+openrm-nt31-nvx-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	$(MAKE) -C ../src_nt31 nvx-shim
 	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=3.10 NVX_NT31=1 \
 	NVX_EXTRA_LINK_OBJECTS="$(abspath ../src_nt31/build/nvx_nt4_shim_nt31.o) $(abspath ../src_nt31/build/nvx_nt31_timing_shim.o)" \
