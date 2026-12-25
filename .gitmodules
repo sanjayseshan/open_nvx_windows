@@ -12,4 +12,4 @@
 [submodule "submodules/mesa"]
 	path = submodules/mesa
 	url = https://github.com/sanjayseshan/mesa.git
-	branch = nvx/25.1
+	branch = nvx/26.3

@@ -9,9 +9,12 @@
 #
 # Prerequisites (see docs/NVK_ZINK_PORT.md, tools/nvk_probe.sh):
 #   - build/build_rust9x_gnu_std.sh has been run (rust9x GNU std in the sysroot)
-#   - ~/.local/mesa-clc/bin/{mesa_clc,vtn_bindgen2} (native tools from the host probe)
+#   - native mesa_clc + vtn_bindgen2 built from the same Mesa version as the fork
+#     (vtn_bindgen2 output is version-specific): $NVX_MESA_CLC_BIN, default
+#     ~/.local/mesa-clc-26.3/bin (Mesa 26.3: a host build with -Dmesa-clc=enabled
+#     -Dllvm=enabled, targets src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2)
 #   - bindgen/cbindgen (cargo), LLVM 15 + libclang, SPIRV-Tools >= 2024.1
-# Builds straight from the forked Mesa in submodules/mesa (branch nvx/25.1, all NVX
+# Builds straight from the forked Mesa in submodules/mesa (branch nvx/26.3, all NVX
 # changes are commits there); the submodule is never written to: meson builds out
 # of tree in build/cache/nvk-win-<arch>/build.
 # Output: build/cache/nvk-win-<arch>/build/src/nouveau/vulkan/libvulkan_nouveau.dll
@@ -43,7 +46,8 @@ case "$ARCH" in
   *) echo "usage: $0 [x64|x86|x86-9x]" >&2; exit 2;;
 esac
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.local/rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.local/cargo}"
-export PATH="$ROOT/build/nvk-tools:$HOME/.local/mesa-clc/bin:$CARGO_HOME/bin:$HOME/.local/spirv/bin:$PATH"
+NVX_MESA_CLC_BIN="${NVX_MESA_CLC_BIN:-$HOME/.local/mesa-clc-26.3/bin}"
+export PATH="$ROOT/build/nvk-tools:$NVX_MESA_CLC_BIN:$CARGO_HOME/bin:$HOME/.local/spirv/bin:$PATH"
 export PKG_CONFIG_PATH="$HOME/.local/spirv/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export LIBCLANG_PATH=/usr/lib/llvm-15/lib
 # bindgen must parse the C headers as the Windows target, with the layout GCC
