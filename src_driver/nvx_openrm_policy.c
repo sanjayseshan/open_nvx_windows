@@ -122,7 +122,7 @@ static NV_STATUS nvx_openrm_invalidate_external_locked(void *bar0,NvU32 barBytes
     if(reg==0xffffffffU||(reg&0xffff0000U)==0xbadf0000U)
         return NV_ERR_NOT_SUPPORTED;
     params.timeout.remaining=200000U;
-    status=kgmmuCheckPendingInvalidates_TU102(&gpu,&mmu,&params.timeout,0);
+    status=kgmmuCheckPendingInvalidates_TU102(&gpu,&mmu,&params.timeout);
     if(status!=NV_OK) return status;
     params.pdbAddress=pdb;
     params.pdbAperture=NV_VIRTUAL_FUNCTION_PRIV_MMU_INVALIDATE_PDB_APERTURE_SYS_MEM;

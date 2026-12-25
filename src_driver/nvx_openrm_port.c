@@ -1175,6 +1175,7 @@ int NV_API_CALL nv_printf(NvU32 level, const char *format, ...)
 }
 #endif
 
+#if !defined(NVX_OPENRM_HOSTED)
 void NvxPortDbgPrintString(const char *str, NvLength length)
 {
     if (str && length)
@@ -1226,3 +1227,29 @@ void portThreadExSetPriority(NvU64 threadId, NvU64 priority)
     (void)threadId;
     (void)priority;
 }
+#else /* NVX_OPENRM_HOSTED: host unit tests, libc formatting */
+#include <stdio.h>
+void NvxPortDbgPrintString(const char *str, NvLength length)
+{
+    if (str && length)
+        (void)fwrite(str, 1, (size_t)length, stderr);
+}
+void NvxPortDbgPrintf(int level, const char *format, ...)
+{
+    va_list args;
+    (void)level;
+    if (!format)
+        return;
+    va_start(args, format);
+    (void)vfprintf(stderr, format, args);
+    va_end(args);
+}
+void NvxPortDbgDeviceVPrintf(void *device, int level, const char *format,
+                             va_list args)
+{
+    (void)device;
+    (void)level;
+    if (format)
+        (void)vfprintf(stderr, format, args);
+}
+#endif /* !NVX_OPENRM_HOSTED */

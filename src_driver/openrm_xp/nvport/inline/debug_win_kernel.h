@@ -35,7 +35,11 @@ extern void NvxOpenRmSerialLog(const char *fmt, ...);
 #define portDbgExPrintfLevel(level, format, ...) \
     do { if (g_NvxGspLogToSerial) NvxOpenRmSerialLog(format, ##__VA_ARGS__); else NvxPortDbgPrintf((int)(level), format, ##__VA_ARGS__); } while (0)
 
+#if defined(__i386__)
 extern void __attribute__((stdcall)) DbgBreakPoint(void);
+#else
+extern void DbgBreakPoint(void);
+#endif
 
 /* OpenRM 620 device-scoped logging (CPER dumps, op-event log). The XP port
  * keeps one device; the message goes to the same sink as nv_printf. */

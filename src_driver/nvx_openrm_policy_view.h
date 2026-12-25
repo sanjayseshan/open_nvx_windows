@@ -20,6 +20,7 @@
 #define RMCFG_FEATURE_PLATFORM_GSP 0 /* XP is host CPU RM, not GSP firmware. */
 #define IS_VGPU_GSP_PLUGIN_OFFLOAD_ENABLED(gpu) NV_FALSE
 #define IS_GFID_VF(gfid) ((gfid)!=0)
+#define IS_GFID_PF(gfid) ((gfid)==0)
 
 typedef struct { NvU64 base,Size; NvU32 addressSpace,cacheAttrib; } MEMORY_DESCRIPTOR;
 typedef struct {
@@ -66,7 +67,7 @@ typedef struct {
 static inline NV_STATUS gpuCheckTimeout(OBJGPU *g,RMTIMEOUT *t)
 { (void)g;return t->remaining-- ? NV_OK : NV_ERR_TIMEOUT; }
 static inline void osSpinLoop(void) { nvx_stall_us(1); }
-NV_STATUS kgmmuCheckPendingInvalidates_TU102(OBJGPU *,KernelGmmu *,RMTIMEOUT *,NvU32);
+NV_STATUS kgmmuCheckPendingInvalidates_TU102(OBJGPU *,KernelGmmu *,RMTIMEOUT *);
 void kgmmuSetPdbToInvalidate_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
 NV_STATUS kgmmuCommitTlbInvalidate_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
 NvU32 kgmmuSetTlbInvalidateMembarWarParameters_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
