@@ -1,5 +1,5 @@
 /*
- * The XP ICD's WGL bridge (patches/mesa9x/project/nvx_wgl_bridge.c) supplies
+ * The XP ICD's WGL bridge (submodules/mesa/src/nvx/nvx_wgl_bridge.c) supplies
  * these trace/profile hooks to the patched nouveau winsys. The WDDM UMD has no
  * WGL bridge; they are no-ops here. All return void and the callers' arguments
  * are discarded, so one empty body per name is ABI-safe on x64.

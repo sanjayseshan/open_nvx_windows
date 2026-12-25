@@ -57,8 +57,8 @@ static BOOL WINAPI NvxSetEnvironmentVariableA(LPCSTR name, LPCSTR value)
 #define NVX_OPENGL_ICD_NAME "nvxogl32.dll"
 #endif
 #if defined(NVX_TEST_NOUVEAU_PUSHBUF)
-#include "../patches/mesa9x/project/nvx_nouveau_pushbuf.h"
-#include "../patches/mesa9x/project/nvx_winsys_win32.h"
+#include "../submodules/mesa/src/nvx/nvx_nouveau_pushbuf.h"
+#include "../submodules/mesa/src/nvx/nvx_winsys_win32.h"
 #endif
 
 /* COM1 is shared with the miniport's direct UART log writes, which can consume

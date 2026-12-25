@@ -79,8 +79,10 @@ NINE64_INC = -I$(NINE64_BUILD)/src/gallium/frontends/nine -I$(NINE64_SRC)/src/ga
 	-I$(NINE64_BUILD)/src -I$(NINE64_SRC)/src -I$(NINE64_BUILD)/src/gallium/auxiliary -I$(NINE64_SRC)/src/gallium/auxiliary \
 	-I$(NINE64_SRC)/src/gallium/drivers -I$(NINE64_BUILD)/src/compiler/nir -I$(NINE64_SRC)/src/compiler/nir \
 	-I$(NINE64_BUILD)/src/compiler -I$(NINE64_SRC)/src/compiler -I$(NINE64_BUILD)/src/util/format
-MESA_PROJ = $(abspath ../patches/mesa9x/project)
-NINE64_INC += -I$(MESA_PROJ) -I$(MESA_PROJ)/xp_include -I$(NINE64_SRC)/src/nouveau/winsys -I$(NINE64_SRC)/src/gallium/winsys/nouveau/drm
+# NVX winsys/nouveau shims and XP headers now live in the forked Mesa (src/nvx);
+# nvx_winsys.h needs the driver ABI headers from src_driver(/include).
+MESA_PROJ = $(abspath ../submodules/mesa/src/nvx)
+NINE64_INC += -I$(MESA_PROJ) -I$(MESA_PROJ)/xp_include -I$(abspath ../src_driver) -I$(abspath ../src_driver/include) -I$(NINE64_SRC)/src/nouveau/winsys -I$(NINE64_SRC)/src/gallium/winsys/nouveau/drm
 NINE64_DEFS = -DNDEBUG -std=c11 -DHAVE_NOUVEAU -DHAVE_WINDOWS_PLATFORM -D_WINDOWS -D_WIN32_WINNT=0x0502 \
 	-DWINVER=0x0502 -DNVX_XP_FUTEX=1 -DNVX_XP_WIN32_SHIMS=1 -DPIPE_SUBSYSTEM_WINDOWS_USER -D_USE_MATH_DEFINES -D__MSVCRT_VERSION__=0x0700 -DUSE_GCC_ATOMIC_BUILTINS \
 	-DHAVE_STRUCT_TIMESPEC -DWIN32_LEAN_AND_MEAN -DWINDOWS_NO_FUTEX -DHAVE___BUILTIN_EXPECT -DHAVE_FUNC_ATTRIBUTE_WEAK

@@ -4,7 +4,7 @@
  * Creates a Mesa nouveau (nvc0) pipe_screen on the GPU, a d3dadapter9 context
  * and a NineAdapter9, then a NineDevice9 whose implicit swap chain goes to a
  * no-op ID3DPresent. nouveau runs over the same nvx winsys / fake libdrm the
- * XP ICD uses (patches/mesa9x/project/nvx_winsys.c, nvx_xf86drm.c); its
+ * XP ICD uses (submodules/mesa: src/nvx/nvx_winsys.c, nvx_xf86drm.c); its
  * escapes reach the KMD as D3DKMTEscape(NVX_ESC_XDDM), which forwards them to
  * the miniport's 3D / OpenRM RMAPI IOCTLs (src_wddm/kmd/nvx_wddm_3d.c). There
  * is no software renderer fallback. The UMD drives that device through

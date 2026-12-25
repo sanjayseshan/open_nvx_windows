@@ -123,7 +123,7 @@ channel; (c) GART is mapped cached (snooped) and BAR1 VRAM WC instead of WC/UC
 
 Zero-copy present (XP x64 run xp15, 2026-12-23): wglgears ~3100 -> 7800-9000 FPS, `test_gpu_accel`
 42 -> 52 FPS, all tests PASS, gears seen on the physical monitor (camera). `wgl_present` for Zink
-(`build/nvx_zink_patch.py`) GPU-copies the back buffer into one of two >= 4 MiB linear staging
+(`src/gallium/targets/wgl/wgl.c` in the Mesa fork) GPU-copies the back buffer into one of two >= 4 MiB linear staging
 buffers (dedicated VkDeviceMemory, offset 0), waits for the Zink fence, and hands the memory to
 `nvx_nvk_present_import` (nvx_nvk.dll export). That registers NVK's RM memory as a miniport GART BO
 (`NVX_ESCAPE_3D_IMPORT_RM` / `IOCTL_NVX_3D_IMPORT_RM`). Then `nvx_wgl_present_gpu_buffer` sends the
@@ -137,8 +137,10 @@ off. `NVX_ZINK_READBACK_PRESENT=1` forces readback.
   sysmem is write-combined, no sparse null page,
   GPU timestamp, VRAM usage, no replay/BDA capture (`ALLOC_FIXED` refused).
 - `signal` / `wait` do CPU waits: correct but serialises queues.
-- Meson wiring and Windows source patches live in `build/nvk_win_patches.py`
-  (applied to an exported tree by `build/build_nvk_win.sh`), not in the patch series.
+- Meson wiring, Windows source changes and the `nvkmd_nvx` backend are commits on the Mesa fork
+  (`submodules/mesa`, https://github.com/sanjayseshan/mesa branch `nvx/25.1`, commit "nvx: NVK for
+  legacy Windows"); `build/build_nvk_win.sh` builds that tree out of tree. The i586 Win9x/NT4
+  import fallbacks are the fork's `-Dnvx-legacy-compat=true` option.
 
 ## Blockers / open items
 1. ~~Rust toolchain~~ solved: rust9x 1.100.1 plus its GNU targets
@@ -157,7 +159,7 @@ off. `NVX_ZINK_READBACK_PRESENT=1` forces readback.
    `vulkan-1` or direct ICD linking.
 4. **Zink integration (screen creation works on XP x64 hardware; no rendering yet).** Zink is built into the
    Nine UMD and the WGL ICD and drives NVK in its own DLL:
-   - `build/nvx_zink_patch.py` patches Zink's loader: `-DNVX_NVK_DLL="nvx_nvk.dll"` loads the NVK ICD
+   - The fork's Zink loader change (commit "nvx: Zink-on-NVK loader, present and legacy-Windows fixes"): `-DNVX_NVK_DLL="nvx_nvk.dll"` loads the NVK ICD
      and uses its `vk_icdGetInstanceProcAddr` (no `vulkan-1.dll` on 98/NT4/XP); `-DNVX_STATIC_NVK`
      links NVK into the same image instead (`GALLIUM_DRIVERS=zink build/build_nvk_win.sh`).
    - NVK exports `nvx_nvk_set_transport(escape, opaque)`; the WDDM UMD hands it its D3DKMTEscape
@@ -166,7 +168,7 @@ off. `NVX_ZINK_READBACK_PRESENT=1` forces readback.
      or a failing Zink screen falls back to nvc0.
    - Builds: `NVX_NINE_ZINK=1 build/build_wddm_nine64.sh` (separate `*-zink-*` Mesa trees),
      `make -C src_wddm build/nvx_umd64_zink.dll build/nvx_umd32_zink.dll`,
-     `NVX_MESA_ZINK=1 build/build_mesa_xp64.sh` (-> `build/cache/zink_icd/`),
+     `build/build_mesa.sh --arch x64|x86 --os xp|nt4|win98 --zink 1` (-> `build/cache/zink_icd/`),
      `build/build_zink_matrix.sh` builds, audits and stages every target below in `build/cache/zink_preview/<os>/`.
    - Present for Zink (WDDM UMD): the Nine render target is read back through a gallium transfer into
      the source allocation and the KMD's regular present blits it (CPU readback, no copy engine; the

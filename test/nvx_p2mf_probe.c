@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include "../patches/mesa9x/project/nvx_winsys_win32.h"
+#include "../submodules/mesa/src/nvx/nvx_winsys_win32.h"
 
 #define PKT_INCR(count, subch, method) \
    (0x20000000U | ((uint32_t)(count) << 16) | \
