@@ -13,9 +13,10 @@
 #                min-windows-version=4, pthread9x + crtfix.o on the ICD link.
 #   --os nt4     NT 4.0 ICD (x86 only): no SSE (-Dsse2=false), linked with
 #                src_nt4/nvx_nt4_user_compat.o.
-#   --zink 1     Also build Gallium Zink (renderer picked at run time with
-#                NVX_RENDERER=zink|auto; nvc0 stays the fallback). Zink loads
-#                the NVK ICD nvx_nvk.dll (build/build_nvk_win.sh).
+#   --zink 0|1   Gallium Zink, on by default (NVX_MESA_ZINK=0 or --zink 0 for
+#                an nvc0-only ICD). The renderer defaults to NVX_RENDERER=auto:
+#                Zink on NVK, nvc0 fallback. Zink loads the NVK ICD
+#                nvx_nvk.dll (build/build_nvk_win.sh).
 #   --profile 1  XP only: -DNVX_ENABLE_PERF_PROFILE=1.
 #
 # Every option also has an environment form (the arguments win):
@@ -47,7 +48,7 @@ if [[ -z "$OS" ]]; then
     [[ "${NVX_MESA_TRANSPORT:-xp}" == win98 ]] && OS=win98
     [[ "${NVX_MESA_NT4:-0}" == 1 ]] && OS=nt4
 fi
-ZINK="${NVX_MESA_ZINK:-0}"
+ZINK="${NVX_MESA_ZINK:-1}"
 PROFILE="${NVX_MESA_PROFILE:-0}"
 usage() { sed -n '2,32p' "$0" >&2; exit 2; }
 while [[ $# -gt 0 ]]; do
@@ -241,7 +242,8 @@ if [[ "$ZINK" == 1 ]]; then
     mkdir -p "$ROOT/build/cache/zink_icd/$VARIANT"
     install -m 0644 "$DLL" "$ROOT/build/cache/zink_icd/$VARIANT/${MESA_DLL_NAME}.dll"
     echo "Built Zink-enabled $OS $ARCH Mesa WGL ICD: $ROOT/build/cache/zink_icd/$VARIANT/${MESA_DLL_NAME}.dll"
-elif [[ "$OS" == win98 ]]; then
+fi
+if [[ "$OS" == win98 ]]; then
     # Goes to dist_win98 only; it must never replace the XP ICD in dist_full.
     mkdir -p "$ROOT/dist_win98"
     install -m 0644 "$DLL" "$ROOT/dist_win98/${MESA_DLL_NAME}.dll"

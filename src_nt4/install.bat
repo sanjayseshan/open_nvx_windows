@@ -21,17 +21,32 @@ regedit /s nvx_nt4_driver.reg
 if errorlevel 1 goto registry_failed
 
 if not exist 3d\nvxogl32.dll goto done
-echo Installing the OpenGL ICD and Gallium Nine Direct3D 9 runtime...
+echo Installing the OpenGL ICD (Zink on NVK) and WineD3D Direct3D 6-9...
 if exist %SystemRoot%\system32\nvxogl32.old del %SystemRoot%\system32\nvxogl32.old
 if exist %SystemRoot%\system32\nvxogl32.dll ren %SystemRoot%\system32\nvxogl32.dll nvxogl32.old
 copy 3d\nvxogl32.dll %SystemRoot%\system32\nvxogl32.dll >nul
 if errorlevel 1 goto copy_failed
-if exist %SystemRoot%\system32\mesa99.dll del %SystemRoot%\system32\mesa99.dll
-copy 3d\mesa99.dll %SystemRoot%\system32\mesa99.dll >nul
+if exist %SystemRoot%\system32\nvx_nvk.old del %SystemRoot%\system32\nvx_nvk.old
+if exist %SystemRoot%\system32\nvx_nvk.dll ren %SystemRoot%\system32\nvx_nvk.dll nvx_nvk.old
+copy 3d\nvx_nvk.dll %SystemRoot%\system32\nvx_nvk.dll >nul
 if errorlevel 1 goto copy_failed
+if exist %SystemRoot%\system32\wined3d.dll del %SystemRoot%\system32\wined3d.dll
+copy 3d\wined3d.dll %SystemRoot%\system32\wined3d.dll >nul
+if errorlevel 1 goto copy_failed
+rem NT 4.0 has no Direct3D 8/9; Wine's d3d9/d3d8 are installed directly.
+rem NT 4.0 SP3+ ships DirectX 3 ddraw.dll: keep it as ddsys.dll once.
 if exist %SystemRoot%\system32\d3d9.dll del %SystemRoot%\system32\d3d9.dll
-copy 3d\d3d9.dll %SystemRoot%\system32\d3d9.dll >nul
+copy 3d\wined9.dll %SystemRoot%\system32\d3d9.dll >nul
 if errorlevel 1 goto copy_failed
+if exist %SystemRoot%\system32\d3d8.dll del %SystemRoot%\system32\d3d8.dll
+copy 3d\wined8.dll %SystemRoot%\system32\d3d8.dll >nul
+if errorlevel 1 goto copy_failed
+if not exist %SystemRoot%\system32\ddsys.dll if exist %SystemRoot%\system32\ddraw.dll copy %SystemRoot%\system32\ddraw.dll %SystemRoot%\system32\ddsys.dll >nul
+if exist %SystemRoot%\system32\ddraw.old del %SystemRoot%\system32\ddraw.old
+if exist %SystemRoot%\system32\ddraw.dll ren %SystemRoot%\system32\ddraw.dll ddraw.old
+copy 3d\winedd.dll %SystemRoot%\system32\ddraw.dll >nul
+if errorlevel 1 goto copy_failed
+if exist %SystemRoot%\system32\mesa99.dll del %SystemRoot%\system32\mesa99.dll
 regedit /s 3d\nvx_nt4_3d.reg
 if errorlevel 1 goto registry_failed
 

@@ -30,11 +30,13 @@ dist: all
 	python3 tools/pe_nt4.py $(DIST_DIR)/nvxmp.sys
 	python3 tools/pe_nt4.py $(DIST_DIR)/nvxdisp.dll
 	rm -rf $(DIST_DIR)/3d
-	@if [ -s $(NT4_3D_DIR)/nvxogl32.dll ] && [ -s $(NT4_3D_DIR)/d3d9.dll ] && \
-	    [ -s $(NT4_3D_DIR)/mesa99.dll ]; then \
+	@if [ -s $(NT4_3D_DIR)/nvxogl32.dll ] && [ -s $(NT4_3D_DIR)/nvx_nvk.dll ] && \
+	    [ -s $(NT4_3D_DIR)/wined3d.dll ] && [ -s $(NT4_3D_DIR)/wined9.dll ]; then \
 	    mkdir -p $(DIST_DIR)/3d && \
-	    cp -f $(NT4_3D_DIR)/nvxogl32.dll $(NT4_3D_DIR)/d3d9.dll \
-	          $(NT4_3D_DIR)/mesa99.dll nvx_nt4_3d.reg $(DIST_DIR)/3d/ ; \
+	    cp -f $(NT4_3D_DIR)/nvxogl32.dll $(NT4_3D_DIR)/nvx_nvk.dll \
+	          $(NT4_3D_DIR)/wined3d.dll $(NT4_3D_DIR)/wined9.dll \
+	          $(NT4_3D_DIR)/wined8.dll $(NT4_3D_DIR)/winedd.dll \
+	          nvx_nt4_3d.reg $(DIST_DIR)/3d/ ; \
 	else echo "NT4 3D DLLs not found in $(NT4_3D_DIR); staging 2D only"; fi
 
 clean:

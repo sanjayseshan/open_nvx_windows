@@ -152,9 +152,10 @@ another folder can fail with "is not a valid Win32 application".
 These are console programs: run them from a Command Prompt (for example
 "test_gpu_accel32.exe > out.txt 2>&1"), not by double-clicking.
 
-Direct3D 9 tests (test_d3d9_min32.exe) need the NVX d3d9.dll and mesa99.dll from the
-driver package. On Windows XP, Windows File Protection restores the original
-System32\d3d9.dll, so copy both DLLs next to the test program instead.
+Direct3D 9 tests (test_d3d9_min32.exe) use the NVX WineD3D d3d9.dll (with
+wined3d.dll and wined9.dll) from the driver package. On Windows XP, Windows File
+Protection restores the original System32\d3d9.dll, so copy those DLLs next to
+the test program instead.
 Step-by-step install and test instructions: docs/XP_X86_MANUAL_INSTALL.md in the
 source repository.
 EOF

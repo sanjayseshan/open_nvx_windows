@@ -11,7 +11,7 @@
 #   xp-x86        nvk x86                 -                              nvxogl32.dll
 #   nt4           nvk x86-9x              -                              nvxogl32.dll (NT4 build)
 #   win98         nvk x86-9x              -                              nvxogl32.dll (Win98 DIOC build)
-# Not covered: Nine (mesa99.dll, XP/NT4/98 D3D9) stays on nvc0; NT 3.1 has no 3D; Win2000 uses the XP x86 files.
+# Not covered: NT 3.1 has no 3D; Win2000 uses the XP x86 files. Direct3D is WineD3D on these ICDs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 O=build/cache/zink_preview; AUD=tools/audit_pe_imports.py

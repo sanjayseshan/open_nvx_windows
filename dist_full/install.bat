@@ -13,7 +13,7 @@ echo ==========================================================
 echo.
 
 :: Require the complete x64 and WOW64 graphics runtime before changing the guest.
-for %%F in (gsp_ga10x.bin gsp_tu10x.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sys nvxogl32.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
+for %%F in (gsp_ga10x.bin gsp_tu10x.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sys nvxogl32.dll nvxogl64.dll nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do (
     if not exist "%SRC_DIR%\%%F" (
         echo [ERROR] Missing required x64 package file: %%F
         echo Build and stage the driver, Mesa ICD, and WineD3D outputs first.
@@ -21,7 +21,7 @@ for %%F in (gsp_ga10x.bin gsp_tu10x.bin nvx.inf nvxdisp.dll nvxmesa.dll nvxmp.sy
         exit /b 1
     )
 )
-for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do (
+for %%F in (nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll) do (
     if not exist "%SRC_DIR%\x86\%%F" (
         echo [ERROR] Missing required x86 Wine9x/Nine file: x86\%%F
         echo Build and stage the Wine9x XP switcher and Mesa Nine first.
@@ -56,19 +56,19 @@ if not exist "%BACKUP_DIR%\drivers" mkdir "%BACKUP_DIR%\drivers"
 if not exist "%BACKUP_DIR%\System32" mkdir "%BACKUP_DIR%\System32"
 if not exist "%BACKUP_DIR%\SysWOW64" mkdir "%BACKUP_DIR%\SysWOW64"
 for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do if exist "%DRV_DIR%\%%F" copy /y "%DRV_DIR%\%%F" "%BACKUP_DIR%\drivers\%%F" >nul
-for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll) do if exist "%SYS32%\%%F" if not exist "%BACKUP_DIR%\System32\%%F" copy "%SYS32%\%%F" "%BACKUP_DIR%\System32\%%F" >nul
-for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll ucrtbase.dll) do if exist "%SYSWOW64%\%%F" if not exist "%BACKUP_DIR%\SysWOW64\%%F" copy "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
+for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll ucrtbase.dll) do if exist "%SYS32%\%%F" if not exist "%BACKUP_DIR%\System32\%%F" copy "%SYS32%\%%F" "%BACKUP_DIR%\System32\%%F" >nul
+for %%F in (nvxogl32.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll nvx_nvk.dll ucrtbase.dll) do if exist "%SYSWOW64%\%%F" if not exist "%BACKUP_DIR%\SysWOW64\%%F" copy "%SYSWOW64%\%%F" "%BACKUP_DIR%\SysWOW64\%%F" >nul
 echo [1/5] Existing driver and graphics files backed up to %BACKUP_DIR%
 
 :: 2. Install miniport, display DDI, firmware, OpenGL ICDs, and DirectX switchers.
 echo [2/5] Installing x64 and x86 driver, OpenGL, and DirectX components...
 for %%F in (nvxmp.sys gsp_ga10x.bin gsp_tu10x.bin) do copy /y "%SRC_DIR%\%%F" "%DRV_DIR%\%%F" >nul || goto :copy_fail
-for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SYS32%\%%F" >nul || goto :copy_fail
+for %%F in (nvxdisp.dll nvxmesa.dll nvxogl64.dll nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SRC_DIR%\%%F" "%SYS32%\%%F" >nul || goto :copy_fail
 copy /y "%SRC_DIR%\nvxogl32.dll" "%SYSWOW64%\nvxogl32.dll" >nul || goto :copy_fail
 if not exist "%SYSWOW64%\msd3d9.dll" if exist "%BACKUP_DIR%\SysWOW64\d3d9.dll" copy "%BACKUP_DIR%\SysWOW64\d3d9.dll" "%SYSWOW64%\msd3d9.dll" >nul || goto :copy_fail
-for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll nvx_nvk.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SYSWOW64%\%%F" >nul || goto :copy_fail
 :: Default all x86 D3D9 applications to Gallium Nine; app overrides remain valid.
-reg add "HKLM\SOFTWARE\Wow6432Node\D9Switcher" /v global /t REG_SZ /d nineforce /f %REG_VIEW% >nul || goto :registry_fail
+reg add "HKLM\SOFTWARE\Wow6432Node\D9Switcher" /v global /t REG_SZ /d wine /f %REG_VIEW% >nul || goto :registry_fail
 copy /y "%SRC_DIR%\nvx.inf" "%SystemRoot%\inf\nvx.inf" >nul || goto :copy_fail
 if exist "%SRC_DIR%\ucrtbase.dll" copy /y "%SRC_DIR%\ucrtbase.dll" "%SYS32%\ucrtbase.dll" >nul || goto :copy_fail
 if exist "%SRC_DIR%\x86\ucrtbase.dll" copy /y "%SRC_DIR%\x86\ucrtbase.dll" "%SYSWOW64%\ucrtbase.dll" >nul || goto :copy_fail
@@ -89,7 +89,7 @@ for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll) do copy /y "%SR
 for %%F in (test_gpu_accel32.exe wglgears32.exe) do if exist "%SRC_DIR%\x86\%%F" copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\opengl\%%F" >nul
 if exist "%SRC_DIR%\x86\test_gpu_accel32.exe" copy /y "%SRC_DIR%\x86\test_gpu_accel32.exe" "%SystemDrive%\test_accel\x86\test_gpu_accel32.exe" >nul
 if exist "%SRC_DIR%\x86\ucrtbase.dll" copy /y "%SRC_DIR%\x86\ucrtbase.dll" "%SystemDrive%\test_accel\x86\ucrtbase.dll" >nul
-for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul || goto :copy_fail
+for %%F in (d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll nvx_nvk.dll) do copy /y "%SRC_DIR%\x86\%%F" "%SystemDrive%\test_accel\x86\%%F" >nul || goto :copy_fail
 
 :: 3. Register nvxmp kernel service & display settings in Registry
 echo [3/5] Registering nvxmp service and x64/WOW64 OpenGL ICDs...

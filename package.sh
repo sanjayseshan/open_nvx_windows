@@ -211,16 +211,19 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         echo '==> Building XP Mesa ICDs (x64 and x86)'
         "$ROOT/build/build_mesa.sh" --arch x64 --os xp
         "$ROOT/build/build_mesa.sh" --arch x86 --os xp
-        echo '==> Building XP WineD3D runtimes and Gallium Nine'
+        echo '==> Building NVK (Zink back end) x64 and x86'
+        "$ROOT/build/build_nvk_win.sh" x64
+        "$ROOT/build/build_nvk_win.sh" x86
+        echo '==> Building XP WineD3D runtimes'
         "$ROOT/build/build_wine.sh" --os xp --arch x64
         "$ROOT/build/build_wine.sh" --os xp --arch x86
-        "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_XP_X86 -eq 1 ]]; then
         echo '==> Building XP Mesa ICD (x86)'
         "$ROOT/build/build_mesa.sh" --arch x86 --os xp
-        echo '==> Building XP x86 Wine9x and Gallium Nine'
+        echo '==> Building NVK (Zink back end) x86'
+        "$ROOT/build/build_nvk_win.sh" x86
+        echo '==> Building XP x86 WineD3D (wine9x) runtime'
         "$ROOT/build/build_wine.sh" --os xp --arch x86
-        "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_9X -eq 1 ]]; then
         echo '==> Building 32-bit Mesa ICD for Win98 SE'
         "$ROOT/build/build_mesa.sh" --arch x86 --os xp
@@ -228,12 +231,19 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
 
     # 3. NT4 shim & staging
     if [[ $WANT_NT4 -eq 1 ]]; then
-        echo '==> Building Windows NT 4.0 miniport, OpenGL ICD and Gallium Nine'
+        echo '==> Building Windows NT 4.0 miniport, OpenGL ICD, NVK and WineD3D'
         make -C "$ROOT/src_nt4" clean
         make -C "$ROOT/src_driver" openrm-nt4-driver \
             OPENRM_NT4_OUT="$ROOT/src_nt4/build/openrm"
         "$ROOT/build/build_mesa.sh" --arch x86 --os nt4
-        NVX_NINE_NT4=1 "$ROOT/build/build_d3d9_nine.sh"
+        # NT4 has no user-mode SSE: the i586 (x87) NVK build, like Win98.
+        "$ROOT/build/build_nvk_win.sh" x86-9x
+        mkdir -p "$ROOT/dist_nt4_3d"
+        install -m 0644 "$ROOT/build/cache/nvx_nvk9x.dll" "$ROOT/dist_nt4_3d/nvx_nvk.dll"
+        "$ROOT/build/build_wine.sh" --os nt4 --arch x86
+        for dll in wined3d wined8 wined9 winedd; do
+            install -m 0644 "$ROOT/vm/wined3d_nt4/x86/$dll.dll" "$ROOT/dist_nt4_3d/$dll.dll"
+        done
         make -C "$ROOT/src_nt4" dist
     fi
 
@@ -259,8 +269,9 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
             set +a
             "$ROOT/src_win98/build.sh"
         )
-        "$ROOT/build/build_win98_nine.sh"
-        "$ROOT/build/build_win98_legacy_ddraw.sh"
+        "$ROOT/build/build_nvk_win.sh" x86-9x
+        install -m 0644 "$ROOT/build/cache/nvx_nvk9x.dll" "$ROOT/dist_win98/nvx_nvk.dll"
+        "$ROOT/build/build_win98_d3d.sh"
     fi
 
     # 5. Vista+ WDDM (x64 and x86)
@@ -288,6 +299,7 @@ if [[ $WANT_XP_X64 -eq 1 ]]; then
     for dll in d3d9 d3d8 ddraw wined3d libwine; do
         cp "$stage/$dll.dll" "$ROOT/dist_full/$dll.dll"
     done
+    cp "$ROOT/build/cache/nvx_nvk64.dll" "$ROOT/dist_full/nvx_nvk.dll"
 fi
 if [[ $WANT_XP_X64 -eq 1 || $WANT_XP_X86 -eq 1 ]]; then
     stage="$ROOT/vm/wined3d_xp/x86"
@@ -296,7 +308,8 @@ if [[ $WANT_XP_X64 -eq 1 || $WANT_XP_X86 -eq 1 ]]; then
         cp "$stage/$dll.dll" "$ROOT/dist_full/x86/$dll.dll"
         cp "$stage/$dll.dll" "$ROOT/dist32/$dll.dll"
     done
-    cp "$ROOT/dist_full/x86/mesa99.dll" "$ROOT/dist32/mesa99.dll"
+    cp "$ROOT/build/cache/nvx_nvk32.dll" "$ROOT/dist_full/x86/nvx_nvk.dll"
+    cp "$ROOT/build/cache/nvx_nvk32.dll" "$ROOT/dist32/nvx_nvk.dll"
 fi
 if [[ $WANT_XP_X86 -eq 1 ]]; then
     cp "$ROOT/src_driver/nvxmp32.sys" "$ROOT/dist32/nvxmp.sys"
@@ -312,13 +325,13 @@ OUT="$(cd "$OUT" && pwd)"
 if [[ $WANT_XP_X64 -eq 1 ]]; then
     X64="$WORK/xp-x64"
     mkdir -p "$X64/x86"
-    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
+    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll nvx_nvk.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
         copy "$ROOT/dist_full/$f" "$X64/$f"
     done
-    for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+    for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll nvx_nvk.dll; do
         copy "$ROOT/dist_full/x86/$f" "$X64/x86/$f"
     done
-    for f in ucrtbase.dll test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe run_gallium_nine_test.bat; do
+    for f in ucrtbase.dll test_gpu_accel.exe test_gpu_accel32.exe wglgears.exe wglgears32.exe test_3dmark_launch_diag.exe; do
         optional "$ROOT/dist_full/$f" "$X64/$f"
     done
     for f in ucrtbase.dll test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe; do
@@ -334,7 +347,8 @@ Visible OpenRM display and 3DMark05 rendering have been confirmed on an RTX
 Extract all files, run INSTALL.BAT as Administrator, then use Device Manager
 and Have Disk with C:\\nvx_driver\\nvx.inf if prompted. Reboot after install.
 The x86 subfolder contains the WoW64 Direct3D runtime. This package contains
-no VNC server or VNC setup files. 32-bit D3D9 defaults globally to Gallium Nine.
+no VNC server or VNC setup files. OpenGL runs on Zink+NVK (nvc0 fallback);
+Direct3D 6-9 runs on WineD3D (D9Switcher global=wine).
 EOF
     make_zip 'NVX-WindowsXP-x64' "$X64"
 fi
@@ -342,7 +356,7 @@ fi
 if [[ $WANT_XP_X86 -eq 1 ]]; then
     X86="$WORK/xp-x86"
     mkdir -p "$X86"
-    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+    for f in install.bat nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll nvx_nvk.dll gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
         copy "$ROOT/dist32/$f" "$X86/$f"
     done
     for f in test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe ucrtbase.dll; do
@@ -357,7 +371,8 @@ hardware results include visible 3DMark05 on RTX 3070 with both XP targets.
 
 For 32-bit Windows XP only (not WoW64): extract all files and run INSTALL.BAT
 as Administrator. If needed, use Device Manager > Have Disk and select
-C:\\nvx_driver_x86\\nvx.inf, then reboot. D3D9 defaults globally to Gallium Nine.
+C:\\nvx_driver_x86\\nvx.inf, then reboot. OpenGL runs on Zink+NVK (nvc0 fallback);
+Direct3D 6-9 runs on WineD3D (D9Switcher global=wine).
 This package contains no VNC setup.
 EOF
     make_zip 'NVX-WindowsXP-x86' "$X86"
@@ -369,12 +384,8 @@ if [[ $WANT_9X -eq 1 ]]; then
     for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt; do
         copy "$ROOT/dist_win98/$f" "$W98/$f"
     done
-    optional "$ROOT/dist_win98/nvxogl32.dll" "$W98/nvxogl32.dll"
-    for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
-        optional "$ROOT/dist_win98/nine/$f" "$W98/nine/$f"
-    done
-    for f in ddraw.dll winedd.dll wined3d.dll legacy_ddraw.exe nine_d3d9.exe README.txt; do
-        optional "$ROOT/dist_win98/legacy/$f" "$W98/legacy/$f"
+    for f in nvxogl32.dll nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
+        copy "$ROOT/dist_win98/$f" "$W98/$f"
     done
     set_inf_version "$W98/nvx.inf"
     cat > "$W98/README.txt" <<EOF
@@ -382,8 +393,9 @@ NVX Windows 98 SE experimental package v$VERSION
 
 Experimental single-monitor driver with Turing/Ampere/Ada device matches. Extract
 to a DOS-accessible folder, boot to Command Prompt Only, run INSTALL.BAT,
-then start Windows and select NVX.INF in Device Manager. NINE\\ contains optional
-experimental D3D9 files. No VNC files.
+then start Windows and select NVX.INF in Device Manager. OpenGL runs on
+Zink+NVK (nvc0 fallback); DirectDraw/Direct3D 6-9 run on WineD3D (wine9x
+switchers, D9Switcher global=wine). No VNC files.
 EOF
     make_zip 'NVX-Windows98SE-experimental' "$W98"
 fi
@@ -396,7 +408,7 @@ if [[ $WANT_NT4 -eq 1 ]]; then
         copy "$ROOT/dist_nt4/$f" "$NT4/$f"
     done
     mkdir -p "$NT4/3d"
-    for f in nvxogl32.dll d3d9.dll mesa99.dll nvx_nt4_3d.reg; do
+    for f in nvxogl32.dll nvx_nvk.dll wined3d.dll wined8.dll wined9.dll winedd.dll nvx_nt4_3d.reg; do
         copy "$ROOT/dist_nt4/3d/$f" "$NT4/3d/$f"
     done
     set_inf_version "$NT4/nvx_nt4.inf"
@@ -408,8 +420,9 @@ GPU. Experimental: tested on one RTX 3070 only.
 
 Install: log on as an administrator, run install.bat from this directory and
 restart. It copies nvxmp.sys and nvxdisp.dll, registers the miniport with a
-1024x768x32 default mode, and installs the OpenGL ICD (nvxogl32.dll) and
-Gallium Nine Direct3D 9 runtime (d3d9.dll, mesa99.dll) from 3d\.
+1024x768x32 default mode, and installs the OpenGL ICD (nvxogl32.dll, Zink on
+NVK with nvc0 fallback) and the WineD3D Direct3D 6-9 runtime from 3d\
+(wined9.dll as d3d9.dll, wined8.dll as d3d8.dll, winedd.dll as ddraw.dll).
 
 nvx_nt4.inf is for Display Properties - Settings - Display Type - Change -
 Have Disk. That path has not been tested; install.bat is the tested method.

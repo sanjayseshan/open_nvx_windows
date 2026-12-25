@@ -24,17 +24,13 @@ COMMON=(
     -ladvapi32 -o "$OUT/runner.exe"
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/legacy_ddraw.c" \
     -lddraw -ldxguid -lgdi32 -luser32 -lole32 -o "$OUT/legacy_ddraw.exe"
-if [[ ! -s "$ROOT/dist_win98/nine/d3d9.dll" || ! -s "$ROOT/dist_win98/nine/mesa99.dll" ]]; then
-    echo "Missing dist_win98/nine runtime; run build/build_win98_nine.sh first" >&2
-    exit 1
-fi
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" \
-    -L"$ROOT/dist_win98/nine" -ld3d9 -lgdi32 -luser32 \
+    -ld3d9 -lgdi32 -luser32 \
     -o "$OUT/nine_d3d9.exe"
 "$CC" "${COMMON[@]}" -mwindows -DNVX_D3D9_HAL_PROBE=1 \
     -DNVX_WIN98_D3D9_HAL_PROBE=1 \
     "$ROOT/test/win98/nine_d3d9.c" \
-    -L"$ROOT/dist_win98/nine" -ld3d9 -lddraw -lgdi32 -luser32 \
+    -ld3d9 -lddraw -lgdi32 -luser32 \
     -o "$OUT/halprobe.exe"
 
 for binary in "$OUT/antigravity.exe" "$OUT/wglgears.exe" "$OUT/runner.exe" \

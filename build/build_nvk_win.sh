@@ -98,3 +98,8 @@ else
 fi
 ninja -C "$OUT/build" -j"${JOBS:-$(nproc)}" $TARGETS
 echo "built: $OUT/build/src/nouveau/vulkan/libvulkan_nouveau.dll"
+case "$ARCH" in x64) NVK_NAME=nvx_nvk64.dll ;; x86) NVK_NAME=nvx_nvk32.dll ;; x86-9x) NVK_NAME=nvx_nvk9x.dll ;; esac
+if [ -z "$GALLIUM_DRIVERS" ]; then
+    install -m 0644 "$OUT/build/src/nouveau/vulkan/libvulkan_nouveau.dll" "$ROOT/build/cache/$NVK_NAME"
+    echo "installed: $ROOT/build/cache/$NVK_NAME (ships as nvx_nvk.dll)"
+fi

@@ -292,8 +292,10 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     DetailPrint "Backing up existing Windows 9x graphics files to $BackupDir..."
     CreateDirectory "$BackupDir\SYSTEM"
     !insertmacro BackupIfMissing "$WINDIR\SYSTEM\d3d9.dll" "$BackupDir\SYSTEM\d3d9.dll"
+    !insertmacro BackupIfMissing "$WINDIR\SYSTEM\d3d8.dll" "$BackupDir\SYSTEM\d3d8.dll"
     !insertmacro BackupIfMissing "$WINDIR\SYSTEM\ddraw.dll" "$BackupDir\SYSTEM\ddraw.dll"
     !insertmacro BackupIfMissing "$BackupDir\SYSTEM\d3d9.dll" "$WINDIR\SYSTEM\msd3d9.dll"
+    !insertmacro BackupIfMissing "$BackupDir\SYSTEM\d3d8.dll" "$WINDIR\SYSTEM\msd3d8.dll"
     !insertmacro BackupIfMissing "$BackupDir\SYSTEM\ddraw.dll" "$WINDIR\SYSTEM\ddsys.dll"
 
     DetailPrint "Staging Windows 9x driver and 3D stack to $INSTDIR..."
@@ -306,13 +308,9 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     File "${STAGE_DIR}\win9x\GSPTU10X.BIN"
     File /nonfatal "${STAGE_DIR}\win9x\nvxogl32.dll"
     File /nonfatal "${STAGE_DIR}\win9x\README.txt"
-    !if /FileExists "${STAGE_DIR}\win9x\nine\d3d9.dll"
-      SetOutPath "$INSTDIR\NINE"
-      File "${STAGE_DIR}\win9x\nine\*.*"
-    !endif
-    !if /FileExists "${STAGE_DIR}\win9x\legacy\ddraw.dll"
-      SetOutPath "$INSTDIR\LEGACY"
-      File "${STAGE_DIR}\win9x\legacy\*.*"
+    !if /FileExists "${STAGE_DIR}\win9x\d3d\d3d9.dll"
+      SetOutPath "$INSTDIR\D3D"
+      File "${STAGE_DIR}\win9x\d3d\*.*"
     !endif
 
     DetailPrint "Installing Windows 9x driver, firmware, OpenGL, and DirectX globally..."
@@ -326,16 +324,16 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
       !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nvxogl32.dll" "$WINDIR\SYSTEM" "NVXOGL32.DLL"
       WriteRegStr HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\OpenGLDrivers" "NVX" "nvxogl32.dll"
     !endif
-    !if /FileExists "${STAGE_DIR}\win9x\nine\d3d9.dll"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\d3d9.dll" "$WINDIR\SYSTEM" "D3D9.DLL"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\mesa99.dll" "$WINDIR\SYSTEM" "MESA99.DLL"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\wined3d.dll" "$WINDIR\SYSTEM" "WINED3D.DLL"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\nine\wined9.dll" "$WINDIR\SYSTEM" "WINED9.DLL"
-      WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "nineforce"
-    !endif
-    !if /FileExists "${STAGE_DIR}\win9x\legacy\ddraw.dll"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\legacy\ddraw.dll" "$WINDIR\SYSTEM" "DDRAW.DLL"
-      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\legacy\winedd.dll" "$WINDIR\SYSTEM" "WINEDD.DLL"
+    !if /FileExists "${STAGE_DIR}\win9x\d3d\d3d9.dll"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\nvx_nvk.dll" "$WINDIR\SYSTEM" "NVX_NVK.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\d3d9.dll" "$WINDIR\SYSTEM" "D3D9.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\d3d8.dll" "$WINDIR\SYSTEM" "D3D8.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\ddraw.dll" "$WINDIR\SYSTEM" "DDRAW.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\wined3d.dll" "$WINDIR\SYSTEM" "WINED3D.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\wined9.dll" "$WINDIR\SYSTEM" "WINED9.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\wined8.dll" "$WINDIR\SYSTEM" "WINED8.DLL"
+      !insertmacro InstallFileRebootOk "${STAGE_DIR}\win9x\d3d\winedd.dll" "$WINDIR\SYSTEM" "WINEDD.DLL"
+      WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "wine"
     !endif
     DetailPrint "Win9x driver and 3D stack installed globally. If not bound automatically, use Device Manager -> Have Disk -> $INSTDIR\nvx.inf."
     SetRebootFlag true
@@ -391,7 +389,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro BackupIfMissing "$SYSDIR\wined8.dll" "$BackupDir\System32\wined8.dll"
     !insertmacro BackupIfMissing "$SYSDIR\wined9.dll" "$BackupDir\System32\wined9.dll"
     !insertmacro BackupIfMissing "$SYSDIR\winedd.dll" "$BackupDir\System32\winedd.dll"
-    !insertmacro BackupIfMissing "$SYSDIR\mesa99.dll" "$BackupDir\System32\mesa99.dll"
+    !insertmacro BackupIfMissing "$SYSDIR\nvx_nvk.dll" "$BackupDir\System32\nvx_nvk.dll"
     !insertmacro BackupIfMissing "$BackupDir\System32\d3d9.dll" "$SYSDIR\msd3d9.dll"
 
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\nvxmp.sys" "$SYSDIR\drivers" "nvxmp.sys"
@@ -406,7 +404,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\wined8.dll" "$SYSDIR" "wined8.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\wined9.dll" "$SYSDIR" "wined9.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\winedd.dll" "$SYSDIR" "winedd.dll"
-    !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\mesa99.dll" "$SYSDIR" "mesa99.dll"
+    !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\nvx_nvk.dll" "$SYSDIR" "nvx_nvk.dll"
     !if /FileExists "${STAGE_DIR}\xddm_x86\ucrtbase.dll"
       !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x86\ucrtbase.dll" "$SYSDIR" "ucrtbase.dll"
     !endif
@@ -432,7 +430,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "DriverVersion" 65536
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "Flags" 1
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "Version" 2
-    WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "nineforce"
+    WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "wine"
 
     nsExec::ExecToLog '"$INSTDIR\nvx_pnp.exe" install "$INSTDIR\nvx.inf"'
     Pop $0
@@ -455,6 +453,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro BackupIfMissing "$SYSDIR\nvxdisp.dll" "$BackupDir\System32\nvxdisp.dll"
     !insertmacro BackupIfMissing "$SYSDIR\nvxmesa.dll" "$BackupDir\System32\nvxmesa.dll"
     !insertmacro BackupIfMissing "$SYSDIR\nvxogl64.dll" "$BackupDir\System32\nvxogl64.dll"
+    !insertmacro BackupIfMissing "$SYSDIR\nvx_nvk.dll" "$BackupDir\System32\nvx_nvk.dll"
     !insertmacro BackupIfMissing "$SYSDIR\d3d9.dll" "$BackupDir\System32\d3d9.dll"
     !insertmacro BackupIfMissing "$SYSDIR\d3d8.dll" "$BackupDir\System32\d3d8.dll"
     !insertmacro BackupIfMissing "$SYSDIR\ddraw.dll" "$BackupDir\System32\ddraw.dll"
@@ -470,7 +469,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro BackupIfMissing "$WINDIR\SysWOW64\wined8.dll" "$BackupDir\SysWOW64\wined8.dll"
     !insertmacro BackupIfMissing "$WINDIR\SysWOW64\wined9.dll" "$BackupDir\SysWOW64\wined9.dll"
     !insertmacro BackupIfMissing "$WINDIR\SysWOW64\winedd.dll" "$BackupDir\SysWOW64\winedd.dll"
-    !insertmacro BackupIfMissing "$WINDIR\SysWOW64\mesa99.dll" "$BackupDir\SysWOW64\mesa99.dll"
+    !insertmacro BackupIfMissing "$WINDIR\SysWOW64\nvx_nvk.dll" "$BackupDir\SysWOW64\nvx_nvk.dll"
     !insertmacro BackupIfMissing "$BackupDir\SysWOW64\d3d9.dll" "$WINDIR\SysWOW64\msd3d9.dll"
 
     ${DisableX64FSRedirection}
@@ -480,6 +479,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\nvxdisp.dll" "$SYSDIR" "nvxdisp.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\nvxmesa.dll" "$SYSDIR" "nvxmesa.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\nvxogl64.dll" "$SYSDIR" "nvxogl64.dll"
+    !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\nvx_nvk.dll" "$SYSDIR" "nvx_nvk.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\d3d9.dll" "$SYSDIR" "d3d9.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\d3d8.dll" "$SYSDIR" "d3d8.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\ddraw.dll" "$SYSDIR" "ddraw.dll"
@@ -498,7 +498,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\wined8.dll" "$WINDIR\SysWOW64" "wined8.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\wined9.dll" "$WINDIR\SysWOW64" "wined9.dll"
     !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\winedd.dll" "$WINDIR\SysWOW64" "winedd.dll"
-    !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\mesa99.dll" "$WINDIR\SysWOW64" "mesa99.dll"
+    !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\nvx_nvk.dll" "$WINDIR\SysWOW64" "nvx_nvk.dll"
     !if /FileExists "${STAGE_DIR}\xddm_x64\x86\ucrtbase.dll"
       !insertmacro InstallFileRebootOk "${STAGE_DIR}\xddm_x64\x86\ucrtbase.dll" "$WINDIR\SysWOW64" "ucrtbase.dll"
     !endif
@@ -531,7 +531,7 @@ Section "NVX Display Driver (Auto-Detected)" SecCore
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "DriverVersion" 65536
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "Flags" 1
     WriteRegDWORD HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp" "Version" 2
-    WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "nineforce"
+    WriteRegStr HKLM "SOFTWARE\D9Switcher" "global" "wine"
     SetRegView 64
 
     ${DisableX64FSRedirection}
@@ -651,7 +651,7 @@ Section "Diagnostic & Acceleration Test Tools (C:\test_accel)" SecTests
     File "${STAGE_DIR}\xddm_x64\x86\wined8.dll"
     File "${STAGE_DIR}\xddm_x64\x86\wined9.dll"
     File "${STAGE_DIR}\xddm_x64\x86\winedd.dll"
-    File "${STAGE_DIR}\xddm_x64\x86\mesa99.dll"
+    File "${STAGE_DIR}\xddm_x64\x86\nvx_nvk.dll"
     File /nonfatal "${STAGE_DIR}\xddm_x64\x86\test_gpu_accel32.exe"
     SetOutPath "$SysDrive\test_accel\x86\opengl"
     File /nonfatal "${STAGE_DIR}\xddm_x64\x86\test_gpu_accel32.exe"
@@ -700,6 +700,7 @@ Section "Uninstall"
     Delete /REBOOTOK "$SYSDIR\nvxdisp.dll"
     Delete /REBOOTOK "$SYSDIR\nvxmesa.dll"
     Delete /REBOOTOK "$SYSDIR\nvxogl64.dll"
+    Delete /REBOOTOK "$SYSDIR\nvx_nvk.dll"
     IfFileExists "$BackupDir\System32\d3d9.dll" 0 +2
       CopyFiles /SILENT "$BackupDir\System32\d3d9.dll" "$SYSDIR\d3d9.dll"
     IfFileExists "$BackupDir\System32\d3d8.dll" 0 +2
@@ -721,7 +722,7 @@ Section "Uninstall"
     Delete /REBOOTOK "$WINDIR\SysWOW64\wined8.dll"
     Delete /REBOOTOK "$WINDIR\SysWOW64\wined9.dll"
     Delete /REBOOTOK "$WINDIR\SysWOW64\winedd.dll"
-    Delete /REBOOTOK "$WINDIR\SysWOW64\mesa99.dll"
+    Delete /REBOOTOK "$WINDIR\SysWOW64\nvx_nvk.dll"
     DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp"
     SetRegView 32
     DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp"
@@ -747,7 +748,7 @@ Section "Uninstall"
     Delete /REBOOTOK "$SYSDIR\wined8.dll"
     Delete /REBOOTOK "$SYSDIR\wined9.dll"
     Delete /REBOOTOK "$SYSDIR\winedd.dll"
-    Delete /REBOOTOK "$SYSDIR\mesa99.dll"
+    Delete /REBOOTOK "$SYSDIR\nvx_nvk.dll"
     DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\nvxdisp"
     DeleteRegKey HKLM "SOFTWARE\D9Switcher"
     DeleteRegKey HKLM "SYSTEM\CurrentControlSet\Services\nvxmp"
@@ -782,13 +783,18 @@ Section "Uninstall"
     Delete /REBOOTOK "$WINDIR\SYSTEM\NVXOGL32.DLL"
     IfFileExists "$BackupDir\SYSTEM\d3d9.dll" 0 +2
       CopyFiles /SILENT "$BackupDir\SYSTEM\d3d9.dll" "$WINDIR\SYSTEM\D3D9.DLL"
+    IfFileExists "$BackupDir\SYSTEM\d3d8.dll" 0 +2
+      CopyFiles /SILENT "$BackupDir\SYSTEM\d3d8.dll" "$WINDIR\SYSTEM\D3D8.DLL"
     IfFileExists "$BackupDir\SYSTEM\ddraw.dll" 0 +2
       CopyFiles /SILENT "$BackupDir\SYSTEM\ddraw.dll" "$WINDIR\SYSTEM\DDRAW.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\MSD3D9.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\MSD3D8.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\DDSYS.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\MESA99.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\NVX_NVK.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\WINED3D.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\WINED9.DLL"
+    Delete /REBOOTOK "$WINDIR\SYSTEM\WINED8.DLL"
     Delete /REBOOTOK "$WINDIR\SYSTEM\WINEDD.DLL"
     DeleteRegValue HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\OpenGLDrivers" "NVX"
     DeleteRegKey HKLM "SOFTWARE\D9Switcher"

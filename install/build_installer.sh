@@ -63,11 +63,9 @@ for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN; do
 done
 optional "$ROOT/dist_win98/nvxogl32.dll" "$STAGE/win9x/nvxogl32.dll"
 optional "$ROOT/dist_win98/README.txt" "$STAGE/win9x/README.txt"
-for f in d3d9.dll mesa99.dll wined3d.dll wined9.dll README.txt build-manifest.txt; do
-    optional "$ROOT/dist_win98/nine/$f" "$STAGE/win9x/nine/$f"
-done
-for f in ddraw.dll winedd.dll wined3d.dll legacy_ddraw.exe nine_d3d9.exe README.txt; do
-    optional "$ROOT/dist_win98/legacy/$f" "$STAGE/win9x/legacy/$f"
+# Zink's NVK driver and the WineD3D Direct3D 6-9 stack (build/build_win98_d3d.sh).
+for f in nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined9.dll wined8.dll winedd.dll d3d-build-manifest.txt; do
+    optional "$ROOT/dist_win98/$f" "$STAGE/win9x/d3d/$f"
 done
 set_inf_version "$STAGE/win9x/nvx.inf"
 
@@ -80,8 +78,8 @@ copy "$ROOT/dist32/gsp_tu10x.bin" "$STAGE/nt4/gsp_tu10x.bin"
 set_inf_version "$STAGE/nt4/nvx_nt4.inf"
 
 echo "==> Staging XDDM x86 payload (dist32/)"
-for f in nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll gsp_ga10x.bin gsp_tu10x.bin \
-         d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+for f in nvx.inf nvxmp.sys nvxdisp.dll nvxogl32.dll nvx_nvk.dll gsp_ga10x.bin gsp_tu10x.bin \
+         d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
     copy "$ROOT/dist32/$f" "$STAGE/xddm_x86/$f"
 done
 for f in test_gpu_accel32.exe wglgears32.exe test_3dmark_launch_diag.exe ucrtbase.dll; do
@@ -90,11 +88,11 @@ done
 set_inf_version "$STAGE/xddm_x86/nvx.inf"
 
 echo "==> Staging XDDM x64 + WoW64 payload (dist_full/)"
-for f in nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll \
+for f in nvx.inf nvxmp.sys nvxdisp.dll nvxmesa.dll nvxogl32.dll nvxogl64.dll nvx_nvk.dll \
          gsp_ga10x.bin gsp_tu10x.bin d3d9.dll d3d8.dll ddraw.dll wined3d.dll libwine.dll; do
     copy "$ROOT/dist_full/$f" "$STAGE/xddm_x64/$f"
 done
-for f in d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll mesa99.dll; do
+for f in nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do
     copy "$ROOT/dist_full/x86/$f" "$STAGE/xddm_x64/x86/$f"
 done
 for f in ucrtbase.dll test_gpu_accel.exe wglgears.exe test_3dmark_launch_diag.exe; do

@@ -14,7 +14,7 @@
 #             d3d9/d3d8/ddraw switchers plus wined3d wined8 wined9 winedd.
 #
 # Default outputs: xp/x64 vm/wined3d_xp/x64, xp/x86 vm/wined3d_xp/x86,
-# win98/x86 dist_win98/nine, nt4/x86 vm/wined3d_nt4/x86.
+# win98/x86 build/cache/wine-win98-x86-out (staged by build_win98_d3d.sh), nt4/x86 vm/wined3d_nt4/x86.
 # Work trees live in build/cache/wine-<os>-<arch>; the submodule is only
 # read (git archive of its HEAD; NVX_WINE_SRC selects another Wine checkout).
 #
@@ -49,7 +49,7 @@ done
 case "$OS/$ARCH" in
     xp/x64) FLAVOR="${FLAVOR:-upstream}"; DEFAULT_OUT="$ROOT/vm/wined3d_xp/x64" ;;
     xp/x86) FLAVOR="${FLAVOR:-wine9x}"; DEFAULT_OUT="$ROOT/vm/wined3d_xp/x86" ;;
-    win98/x86) FLAVOR="${FLAVOR:-wine9x}"; DEFAULT_OUT="$ROOT/dist_win98/nine" ;;
+    win98/x86) FLAVOR="${FLAVOR:-wine9x}"; DEFAULT_OUT="$ROOT/build/cache/wine-win98-x86-out" ;;
     nt4/x86) FLAVOR="${FLAVOR:-wine9x}"; DEFAULT_OUT="$ROOT/vm/wined3d_nt4/x86" ;;
     *) echo "Unsupported --os/--arch combination: '$OS/$ARCH'" >&2; usage ;;
 esac

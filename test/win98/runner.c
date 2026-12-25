@@ -440,22 +440,17 @@ static void enable_nine_for_test(void)
         "Software\\D9Switcher", 0, NULL, REG_OPTION_NON_VOLATILE,
         KEY_READ | KEY_WRITE, NULL, &key, &disposition);
     if (status == ERROR_SUCCESS) {
-        static const char nine[] = "nineforce";
+        /* v600: Direct3D 9 runs on WineD3D (over Zink); Gallium Nine is gone. */
         static const char wine[] = "wine";
-        /* C:\test_accel\win98\wined3d-3dmark03.txt routes 3DMark03 to WineD3D. */
-        BOOL use_wine = GetFileAttributesA("C:\\test_accel\\win98\\wined3d-3dmark03.txt") != 0xFFFFFFFFUL;
         status = RegSetValueExA(key, "nine_d3d9.exe", 0, REG_SZ,
-                                (const BYTE *)nine, sizeof(nine));
+                                (const BYTE *)wine, sizeof(wine));
         if (status == ERROR_SUCCESS)
             status = RegSetValueExA(key, "3DMark03.exe", 0, REG_SZ,
-                                    use_wine ? (const BYTE *)wine : (const BYTE *)nine,
-                                    use_wine ? sizeof(wine) : sizeof(nine));
-        if (use_wine)
-            report("[WIN98-GFX-TEST] 3DMark03 routed to WineD3D (wine)\r\n");
+                                    (const BYTE *)wine, sizeof(wine));
         RegCloseKey(key);
     }
     report(status == ERROR_SUCCESS ?
-        "[WIN98-GFX-TEST] D9Switcher routes Nine smoke test and 3DMark03 to Gallium Nine\r\n" :
+        "[WIN98-GFX-TEST] D9Switcher routes D3D9 smoke test and 3DMark03 to WineD3D\r\n" :
         "[WIN98-GFX-TEST] D9Switcher registry setup failed\r\n");
 }
 
@@ -602,10 +597,10 @@ static void launch_3dmark03_once(void)
     /* Consume the one-shot before starting the app, so a crash/reboot cannot
        launch another copy automatically on the next boot. */
     write_complete_marker("RUNNING 3DMARK03; one-shot consumed\r\n");
-    /* Record Nine's exposed caps and verify a small hardware-backed draw
+    /* Record the D3D9 caps and verify a small hardware-backed draw
        before the benchmark performs its own game-test capability filtering. */
-    run_test("nine_d3d9.exe", "", "GALLIUM-NINE-PRECHECK", 60000);
-    report("[WIN98-GFX-TEST] launching 3DMark03 with D9Switcher Gallium Nine route\r\n");
+    run_test("nine_d3d9.exe", "", "WINED3D-D3D9-PRECHECK", 60000);
+    report("[WIN98-GFX-TEST] launching 3DMark03 with D9Switcher WineD3D route\r\n");
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
     startup.cb = sizeof(startup);
@@ -814,7 +809,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
     result &= run_test("antigravity.exe", "--opengl-only", "OPENGL-CUBE", 180000);
     result &= run_test("wglgears.exe", "-info -seconds 10", "WGL-GEARS", 120000);
     result &= run_test("legacy_ddraw.exe", "", "LEGACY-DDRAW-D3D", 60000);
-    result &= run_test("nine_d3d9.exe", "", "GALLIUM-NINE-D3D9-FRAME-TRIANGLE", 60000);
+    result &= run_test("nine_d3d9.exe", "", "WINED3D-D3D9-FRAME-TRIANGLE", 60000);
     /* Nine presents through the WGL/GDI window path on Win98. Force the
        desktop to repaint after its test window is destroyed so a stale
        invalidated region cannot look like a scanout failure. */

@@ -36,12 +36,8 @@ COMMON=(
     -ladvapi32 -o "$OUT/runner.exe"
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/legacy_ddraw.c" "$COMPAT" \
     -lddraw -ldxguid -lgdi32 -luser32 -lole32 -o "$OUT/legacy_ddraw.exe"
-if [[ ! -s "$NT4_3D/d3d9.dll" ]]; then
-    echo "Missing $NT4_3D/d3d9.dll; run NVX_NINE_NT4=1 build/build_d3d9_nine.sh" >&2
-    exit 1
-fi
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" "$COMPAT" \
-    -L"$NT4_3D" -ld3d9 -lgdi32 -luser32 -o "$OUT/nine_d3d9.exe"
+    -ld3d9 -lgdi32 -luser32 -o "$OUT/nine_d3d9.exe"
 
 if [[ -z "${NVX_NT4_WINE9X_DIR:-}" && ( ! -s "$WINE9X/winedd.dll" || ! -s "$WINE9X/wined3d.dll" ) ]]; then
     "$ROOT/build/build_wine.sh" --os nt4 --arch x86
