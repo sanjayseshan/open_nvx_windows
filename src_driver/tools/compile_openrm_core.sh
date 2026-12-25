@@ -8,7 +8,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 COMMON=(
     -std=gnu11 -DNVRM -D_LANGUAGE_C -D__NO_CTYPE
-    '-DNV_VERSION_STRING="535.113.01"'
+    '-DNV_VERSION_STRING="620.85.02"'
     -DPORT_IS_KERNEL_BUILD=1 -DPORT_IS_CHECKED_BUILD=0
     -DPORT_MODULE_atomic=1 -DPORT_MODULE_core=1 -DPORT_MODULE_cpu=1
     -DPORT_MODULE_crypto=1 -DPORT_MODULE_debug=0 -DPORT_MODULE_memory=1
@@ -36,7 +36,7 @@ INCLUDES=(
     "$OPEN_GPU/src/nvidia/inc"
     "$OPEN_GPU/src/nvidia/inc/os"
     "$OPEN_GPU/src/common/shared/inc"
-    "$OPEN_GPU/src/common/shared/msgq/inc"
+    "$OPEN_GPU/src/nvidia/inc/libraries"
     "$OPEN_GPU/src/common/inc"
     "$OPEN_GPU/src/common/uproc/os/libos-v2.0.0/include"
     "$OPEN_GPU/src/common/uproc/os/common/include"

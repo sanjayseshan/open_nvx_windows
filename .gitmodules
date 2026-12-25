@@ -1,7 +1,7 @@
 [submodule "open-gpu-kernel-modules"]
 	path = submodules/open-gpu-kernel-modules
 	url = https://github.com/sanjayseshan/open-gpu-kernel-modules.git
-	branch = nvx/535
+	branch = nvx/620
 [submodule "mesa"]
 	path = submodules/x64/mesa
 	url = https://gitlab.freedesktop.org/mesa/mesa.git

@@ -27,7 +27,7 @@ NVX_ENABLE_GR_PROMOTE_PROBE="${NVX_ENABLE_GR_PROMOTE_PROBE:-1}"
 NVX_ENABLE_GR_SUBMISSION_PROBE="${NVX_ENABLE_GR_SUBMISSION_PROBE:-0}"
 NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE="${NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE:-0}"
 CONTAINER_DIR="$OPEN_GPU_DIR/src/nvidia/src/libraries/containers"
-CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/common/shared/msgq/inc -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
 CFLAGS="$CFLAGS ${NVX_WIN98_EXTRA_CFLAGS:-}"
 
 OPENRM_OBJECTS=()
@@ -217,7 +217,7 @@ $CC $CFLAGS -c "$CONTAINER_DIR/eheap/eheap_old.c" -o "$OBJ_DIR/eheap_old.o"
 $CC $CFLAGS -c "$CONTAINER_DIR/btree/btree.c" -o "$OBJ_DIR/btree.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvx_gsp.c" -o "$OBJ_DIR/nvx_gsp.o"
 $CC $CFLAGS -c "$ROOT_DIR/src_driver/nvxmp.c" -o "$OBJ_DIR/nvxmp.o"
-$CC $CFLAGS -c "$OPEN_GPU_DIR/src/common/shared/msgq/msgq.c" -o "$OBJ_DIR/msgq.o"
+$CC $CFLAGS -c "$OPEN_GPU_DIR/src/nvidia/src/libraries/msgq/msgq.c" -o "$OBJ_DIR/msgq.o"
 
 if [ "$WIN98_OPENRM" = "1" ]; then
     echo "==> Compiling upstream DisplayPort adapter and Win98 timer bridge..."
@@ -226,7 +226,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -I"$SCRIPT_DIR/shim"
         -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc"
         -I"$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc/gsp"
-        -I"$OPEN_GPU_DIR/src/common/shared/msgq/inc"
+        -I"$OPEN_GPU_DIR/src/nvidia/inc/libraries"
         -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc"
         -I"$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/hw"
         -I"$OPEN_GPU_DIR/src/common/shared/inc"
@@ -310,7 +310,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -DSOFTFLOAT_FAST_DIV32TO16 -DSOFTFLOAT_FAST_DIV64TO32
         -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNV_PUSH_IN_KERNEL
         -DNV_XZ_CUSTOM_MEM_HOOKS -DNV_XZ_USE_NVTYPES -DXZ_DEC_SINGLE
-        -DNV_VERSION_STRING='"535.113.01"'
+        -DNV_VERSION_STRING='"620.85.02"'
         -D__NV_UNIX_VERSION_H__
         "${NVKMS_INCLUDES[@]}"
         -include "$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/cpuopsys.h")
@@ -374,7 +374,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     NVKMS_XP_INCLUDES=(
         "${NVKMS_OS_INCLUDES[@]}"
         -I"$OPEN_GPU_DIR/src/nvidia/inc/os"
-        -I"$OPEN_GPU_DIR/src/common/shared/msgq/inc"
+        -I"$OPEN_GPU_DIR/src/nvidia/inc/libraries"
         -I"$OPEN_GPU_DIR/src/common/inc/swref"
         -I"$OPEN_GPU_DIR/src/common/inc/swref/published"
     )
