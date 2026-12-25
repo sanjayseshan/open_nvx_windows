@@ -307,7 +307,7 @@ git submodule update --init --recursive
 ```
 
 The XP miniport uses the 535.113.01 GA10x GSP firmware in
-`dist_full/gsp_ga10x.bin`. Run `./tools/extract_nvidia535_firmware.sh` to
+`dist_full/gsp_ga10x.bin`. Run `./tools/extract_nvidia_firmware.sh` to
 verify/extract the matching 535 Turing payload into `dist_full/gsp_tu10x.bin`.
 Both payloads are included in the install bundles. XP delegates family and
 firmware selection to OpenRM; matching an INF ID or embedding its firmware

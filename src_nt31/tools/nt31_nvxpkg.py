@@ -11,7 +11,9 @@ for line in open(source, encoding="latin-1"):
     if stripped.lower() == "[languagessupported]":
         result.extend(("[Files-Tools]\n",
                        "gsp_ga10x = 1,GSP_GA10X.BIN\n",
-                       "gsp_tu10x = 1,GSP_TU10X.BIN\n"))
+                       "gsp_tu10x = 1,GSP_TU10X.BIN\n",
+                       "uc_ga10x = 1,UC_GA10X.BIN\n",
+                       "uc_tu10x = 1,UC_TU10X.BIN\n"))
     if stripped.startswith("[") and stripped.endswith("]"):
         section = stripped[1:-1].lower()
     if section == "options":

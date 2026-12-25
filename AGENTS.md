@@ -17,7 +17,7 @@ Open-source NVIDIA Turing, Ampere, and Ada display/3D driver port built around u
 - **Prerequisites**: Debian 12+ host with MinGW-w64 (`x86_64-w64-mingw32-gcc`, `i686-w64-mingw32-gcc`), `makensis` (NSIS 3), `meson` + `ninja`, and Open Watcom + JWasm for Win98 (`source src_win98/owenv.sh`).
 - **Extract/verify GSP firmware**:
   ```sh
-  ./tools/extract_nvidia535_firmware.sh
+  ./tools/extract_nvidia_firmware.sh
   ```
 - **Build release ZIPs** (supports target pruning: `all`, `xp`, `xp-x64`, `xp-x86`, `9x`, `nt4`, `nt31`, `vista`, `installer`):
   ```sh

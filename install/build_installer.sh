@@ -58,7 +58,7 @@ STAGE="$WORK/stage"
 mkdir -p "$STAGE/win9x" "$STAGE/nt4" "$STAGE/xddm_x86" "$STAGE/xddm_x64/x86" "$STAGE/wddm"
 
 echo "==> Staging Win9x payload (dist_win98/)"
-for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN; do
+for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN UCGA10X.BIN; do
     copy "$ROOT/dist_win98/$f" "$STAGE/win9x/$f"
 done
 optional "$ROOT/dist_win98/nvxogl32.dll" "$STAGE/win9x/nvxogl32.dll"

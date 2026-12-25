@@ -78,6 +78,9 @@ typedef struct _NVX_WIN98_IMPORT_TABLE {
     void *(*NvxMdlAllocateGartBacking)(uint32_t, uint32_t, uint64_t *);
     void (*NvxMdlFreeGartBacking)(void *);
     void (*LogRingOnly)(const char *s);
+    /* ucodes_ga10x.bin staging buffer (OpenRM 620 NV_FIRMWARE_TYPE_UCODES). */
+    void *g_pNvxUcodesStart;
+    void *g_pNvxUcodesEnd;
 } NVX_WIN98_IMPORT_TABLE;
 
 typedef struct _NVX_WIN98_RM_EXPORTS {

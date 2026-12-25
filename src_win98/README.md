@@ -34,7 +34,7 @@ new driver. The confirming run is `../vm/test_logs/win98-20261126-121305.log`:
 icons and the 2D test; it does not establish new Direct3D results.
 
 The reproducible build target is **one primary monitor**. Run
-`./tools/extract_nvidia535_firmware.sh` and `./src_win98/build.sh` from the
+`./tools/extract_nvidia_firmware.sh` and `./src_win98/build.sh` from the
 repository root; it builds `nvx.drv` and `nvx.vxd`, generates a primary-only
 `nvx.inf`, and stages `GSPGA10X.BIN` and `GSPTU10X.BIN` in `dist_win98/`.
 The default VxD uses OpenRM 535; the Turing payload remains packaged for
@@ -197,7 +197,7 @@ Install Open Watcom 2.0 and make sure `src_win98/owenv.sh` resolves it. NASM is 
 From the repository root:
 
 ```sh
-./tools/extract_nvidia535_firmware.sh
+./tools/extract_nvidia_firmware.sh
 ./src_win98/build.sh
 ```
 
