@@ -647,6 +647,25 @@ NV_STATUS osMapPciMemoryUser(OS_GPU_INFO *osGpuInfo, RmPhysAddr busAddress,
     return NV_OK;
 }
 
+/* OpenRM 620 BAR1 user mappings arrive as a MemoryArea. Only single-range
+ * areas are supported (what a contiguous BAR1 aperture mapping produces). */
+#if 0
+NV_STATUS osMapPciMemoryAreaUser(OS_GPU_INFO *osGpuInfo, MemoryArea memArea,
+                                 NvU32 protect, NvU32 modeFlag,
+                                 NvP64 *virtualAddress, NvP64 *priv)
+{
+    if (virtualAddress)
+        *virtualAddress = NvP64_NULL;
+    if (priv)
+        *priv = NvP64_NULL;
+    if (memArea.numRanges != 1 || !memArea.pRanges)
+        return NV_ERR_NOT_SUPPORTED;
+    return osMapPciMemoryUser(osGpuInfo, memArea.pRanges[0].start,
+                              memArea.pRanges[0].size, protect,
+                              virtualAddress, priv, modeFlag);
+}
+
+#endif
 void osUnmapPciMemoryUser(OS_GPU_INFO *osGpuInfo, NvP64 virtualAddress,
                           NvU64 length, NvP64 priv)
 {
@@ -1933,11 +1952,19 @@ NvBool osDbgBreakpointEnabled(void)
 
 void osBugCheck(NvU32 bugCode)
 {
+    LogStr("NVX [OPENRM-BUGCHECK]: osBugCheck code=");
+    LogHex((unsigned long long)bugCode);
+    LogStr(" caller=");
+    LogHex((unsigned long long)(ULONG_PTR)__builtin_return_address(0));
+    LogStr("\n");
     KeBugCheckEx((ULONG)bugCode, 0, 0, 0, 0);
 }
 
 void osAssertFailed(void)
 {
+    LogStr("NVX [OPENRM-ASSERT]: osAssertFailed caller=");
+    LogHex((unsigned long long)(ULONG_PTR)__builtin_return_address(0));
+    LogStr("\n");
     VideoPortDebugPrint(Error, "OpenRM assertion failed.\n");
 }
 
@@ -2618,6 +2645,18 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
     static volatile LONG mapTraceCount;
     NVX_RM_PAGE_BACKING *backing = nvx_rm_page_backing(memDesc);
     PVOID mapped;
+    /* OpenRM 620 maps kernel views through memdescCreateSubMem() descriptors
+     * (virtmemMapDma kernel mapping). Only the root descriptor carries the
+     * OS page backing; resolve it and rebase the offset. */
+    if (!backing && memDesc) {
+        NvU64 rootOffset = 0;
+        MEMORY_DESCRIPTOR *root = memdescGetRootMemDesc(memDesc, &rootOffset);
+        if (root && root != memDesc) {
+            backing = nvx_rm_page_backing(root);
+            if (backing)
+                offset += rootOffset;
+        }
+    }
     if (address)
         *address = NvP64_NULL;
     if (priv)

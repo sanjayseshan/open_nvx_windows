@@ -205,6 +205,8 @@ static BOOLEAN NvxGrOpenRmChannelBacking(PNVX_DEVICE_EXTENSION dev,
     ULONG *userdOffset, ULONG *userdAperture, ULONG *userdAttribute)
 {
     ULONG aperture, attribute;
+    LogStr("NVX [OPENRM-CHANNEL-MEMORY]: args handle=");LogHex(memoryHandle);
+    LogStr(" gpuVa=");LogHex(gpuVa);LogStr("\n");
     if(!dev||!memoryHandle||!gpuVa||!chan||!userdOffset||
        !userdAperture||!userdAttribute||
        !Nvx3dOpenRmGetUserdLocation(dev,token,&aperture,&attribute))

@@ -243,6 +243,8 @@ struct PORT_SPINLOCK {
     UCHAR OldIrql;
     UCHAR Created;
     PORT_MEM_ALLOCATOR *Allocator;
+    PVOID OwnerThread;
+    PVOID OwnerCaller;
 };
 NvLength portSyncSpinlockSize = sizeof(struct PORT_SPINLOCK);
 
@@ -1019,8 +1021,27 @@ void portSyncSpinlockAcquire(PORT_SPINLOCK *spinlock)
 #if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
-    VideoPortAcquireSpinLock(spinlock->Owner, spinlock->Lock,
-                             &spinlock->OldIrql);
+    {
+        PVOID cur = NULL;
+#if defined(__x86_64__)
+        __asm__ volatile("movq %%gs:0x188,%0" : "=r"(cur));
+#elif defined(__i386__)
+        __asm__ volatile("movl %%fs:0x124,%0" : "=r"(cur));
+#endif
+        if (cur && spinlock->OwnerThread == cur) {
+            LogStr("NVX [SPINLOCK]: RECURSIVE acquire lock=");
+            LogHex((unsigned long long)(ULONG_PTR)spinlock);
+            LogStr(" first=");
+            LogHex((unsigned long long)(ULONG_PTR)spinlock->OwnerCaller);
+            LogStr(" again=");
+            LogHex((unsigned long long)(ULONG_PTR)__builtin_return_address(0));
+            LogStr("\n");
+        }
+        VideoPortAcquireSpinLock(spinlock->Owner, spinlock->Lock,
+                                 &spinlock->OldIrql);
+        spinlock->OwnerThread = cur;
+        spinlock->OwnerCaller = __builtin_return_address(0);
+    }
 #endif
 }
 
@@ -1033,6 +1054,7 @@ void portSyncSpinlockRelease(PORT_SPINLOCK *spinlock)
 #if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
+    spinlock->OwnerThread = NULL;
     VideoPortReleaseSpinLock(spinlock->Owner, spinlock->Lock,
                              spinlock->OldIrql);
 #endif

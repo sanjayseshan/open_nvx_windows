@@ -2255,6 +2255,14 @@ BOOLEAN Nvx3dOpenRmGetUserdLocation(PVOID HwDeviceExtension, ULONG64 token,
     api.params=(NvP64)(ULONG_PTR)&params;
     api.paramsSize=sizeof(params);
     Nv04ControlKernel(&api);
+    if(api.status==0x56U) {
+        /* OpenRM 620 only wires NV2080_CTRL_CMD_FIFO_GET_USERD_LOCATION for
+         * Turing; on Ampere/Ada USERD stays in vidmem, write-combined (the
+         * answer OpenRM 535 reported for GA10x). */
+        api.status=0;
+        params.aperture=NV2080_CTRL_CMD_FIFO_GET_USERD_LOCATION_APERTURE_VIDMEM;
+        params.attribute=NV2080_CTRL_CMD_FIFO_GET_USERD_LOCATION_ATTRIBUTE_WRITECOMBINED;
+    }
     if(api.status ||
        (params.aperture!=NV2080_CTRL_CMD_FIFO_GET_USERD_LOCATION_APERTURE_SYSMEM &&
         params.aperture!=NV2080_CTRL_CMD_FIFO_GET_USERD_LOCATION_APERTURE_VIDMEM) ||
@@ -9330,6 +9338,12 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
     LogStr(" NVX Video Miniport Driver " NVX_VERSION_STRING
            " (OpenRM 535 unified v2; diagnostic trace profile H; full function trace, FWSEC DMA, channel-fence, and display-topology fixes)\n");
     LogStr("========================================\n");
+    {
+        extern UCHAR __ImageBase;
+        LogStr("NVX: ImageBase=");
+        LogHex((unsigned long long)(ULONG_PTR)&__ImageBase);
+        LogStr("\n");
+    }
 
 #if !defined(NVX_OPENRM_OS_WIN98)
     /* NT4 only (no-op on XP): unmap leftover user mappings at process exit. */
