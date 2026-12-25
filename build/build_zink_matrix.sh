@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and audit the Zink-on-NVK preview for every supported OS/arch, then stage it in
-# build/cache/zink_preview/<os>/. Runs the (in-place, submodule-patching) Mesa builds strictly one
+# build/cache/zink_preview/<os>/. Builds from the forked Mesa (submodules/mesa) out of tree, one
 # after another: never overlap them or other repo builds. Needs the rust9x toolchain
 # (build/build_rust9x_gnu_std.sh) and the host tools listed in docs/NVK_ZINK_PORT.md.
 #
@@ -18,14 +18,13 @@ O=build/cache/zink_preview; AUD=tools/audit_pe_imports.py
 NVK() { echo "build/cache/nvk-win-$1/build/src/nouveau/vulkan/libvulkan_nouveau.dll"; }
 for a in x64 x86 x86-9x; do build/build_nvk_win.sh "$a" >/dev/null; done
 JOBS="${JOBS:-8}" make -C src_wddm build/nvx_umd64_zink.dll build/nvx_umd32_zink.dll >/dev/null
-run_icd() { # arch variant [env...]
-    local arch="$1"; shift
-    env NVX_MESA_ZINK=1 NVX_MESA_ARCH="$arch" JOBS="${JOBS:-8}" "$@" build/build_mesa_xp64.sh >/dev/null
+run_icd() { # arch os  (output: build/cache/zink_icd/<x64|x86|nt4|win98>/)
+    JOBS="${JOBS:-8}" build/build_mesa.sh --arch "$1" --os "$2" --zink 1 >/dev/null
 }
-run_icd x64
-run_icd x86
-run_icd x86 NVX_MESA_NT4=1 NVX_MESA_NT4_OUT="$ROOT/build/cache/zink_icd/nt4"
-run_icd x86 NVX_MESA_TRANSPORT=win98
+run_icd x64 xp
+run_icd x86 xp
+run_icd x86 nt4
+run_icd x86 win98
 rm -rf "$O"; mkdir -p "$O"/{vista7-x64,vista7-x86,xp-x64,xp-x86,nt4,win98}
 cp "$(NVK x64)" "$O/vista7-x64/nvx_nvk.dll"; cp src_wddm/build/nvx_umd64_zink.dll "$O/vista7-x64/"
 cp "$(NVK x86)" "$O/vista7-x86/nvx_nvk.dll"; cp src_wddm/build/nvx_umd32_zink.dll "$O/vista7-x86/"

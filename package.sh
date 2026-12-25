@@ -209,21 +209,21 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
     # 2. XP Mesa ICDs & WineD3D / Nine
     if [[ $WANT_XP_X64 -eq 1 ]]; then
         echo '==> Building XP Mesa ICDs (x64 and x86)'
-        NVX_MESA_ARCH=x64 "$ROOT/build/build_mesa_xp64.sh"
-        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+        "$ROOT/build/build_mesa.sh" --arch x64 --os xp
+        "$ROOT/build/build_mesa.sh" --arch x86 --os xp
         echo '==> Building XP WineD3D runtimes and Gallium Nine'
         NVX_WINE_ARCHES=x64 "$ROOT/build/build_wined3d_xp.sh"
         "$ROOT/build/build_wine9x_xp.sh"
         "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_XP_X86 -eq 1 ]]; then
         echo '==> Building XP Mesa ICD (x86)'
-        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+        "$ROOT/build/build_mesa.sh" --arch x86 --os xp
         echo '==> Building XP x86 Wine9x and Gallium Nine'
         "$ROOT/build/build_wine9x_xp.sh"
         "$ROOT/build/build_d3d9_nine.sh"
     elif [[ $WANT_9X -eq 1 ]]; then
         echo '==> Building 32-bit Mesa ICD for Win98 SE'
-        NVX_MESA_ARCH=x86 "$ROOT/build/build_mesa_xp64.sh"
+        "$ROOT/build/build_mesa.sh" --arch x86 --os xp
     fi
 
     # 3. NT4 shim & staging
@@ -232,7 +232,7 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         make -C "$ROOT/src_nt4" clean
         make -C "$ROOT/src_driver" openrm-nt4-driver \
             OPENRM_NT4_OUT="$ROOT/src_nt4/build/openrm"
-        NVX_MESA_ARCH=x86 NVX_MESA_NT4=1 "$ROOT/build/build_mesa_xp64.sh"
+        "$ROOT/build/build_mesa.sh" --arch x86 --os nt4
         NVX_NINE_NT4=1 "$ROOT/build/build_d3d9_nine.sh"
         make -C "$ROOT/src_nt4" dist
     fi
@@ -248,7 +248,7 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         # The Win98 package needs the Win98 DIOC-transport Mesa ICD (Win9x-safe
         # imports), not the XP x86 ICD in dist_full. It is built into dist_win98
         # and staged through a temp copy because src_win98/build.sh reinstalls it.
-        NVX_MESA_ARCH=x86 NVX_MESA_TRANSPORT=win98 "$ROOT/build/build_mesa_xp64.sh"
+        "$ROOT/build/build_mesa.sh" --arch x86 --os win98
         WIN98_ICD="$(mktemp "${TMPDIR:-/tmp}/nvxogl32-win98.XXXXXX")"
         cp "$ROOT/dist_win98/nvxogl32.dll" "$WIN98_ICD"
         (
