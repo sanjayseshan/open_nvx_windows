@@ -89,6 +89,15 @@ int NvxWinsysOpenRmMapMemoryDma(NVX_WINSYS_DEVICE *device, uint32_t object,
                                 uint32_t dma_object, uint64_t offset,
                                 uint64_t length, uint32_t flags,
                                 uint64_t *gpu_address);
+/* RmAlloc (NVOS21) of any class under the client, with class parameters. */
+int NvxWinsysOpenRmAllocObject(NVX_WINSYS_DEVICE *device, uint32_t parent,
+                               uint32_t class_id, void *parameters,
+                               uint32_t parameter_bytes, uint32_t *handle);
+/* MapMemoryDma at a caller-chosen GPU VA (DMA_OFFSET_FIXED added to flags). */
+int NvxWinsysOpenRmMapMemoryDmaAt(NVX_WINSYS_DEVICE *device, uint32_t object,
+                                  uint32_t dma_object, uint64_t offset,
+                                  uint64_t length, uint32_t flags,
+                                  uint64_t gpu_address);
 int NvxWinsysOpenRmUnmapMemoryDma(NVX_WINSYS_DEVICE *device, uint32_t object,
                                   uint32_t dma_object, uint64_t gpu_address,
                                   uint32_t flags);
@@ -122,5 +131,28 @@ int NvxWinsysSubmitBatch(NVX_WINSYS_DEVICE *device,
                          void *batch, uint32_t batch_bytes,
                          uint32_t batch_capacity,
                          uint64_t *fence_value);
+
+/* NVK-style raw submit (NVX_3D_FEATURE_NVK_EXEC): pushbuffer segments already
+ * live in the client's GPU VA space. `addr`/`size_B`/`flags` mirror NVK's
+ * struct nvkmd_ctx_exec (flags: bit0 incomplete, bit1 no_prefetch). All
+ * entries are appended to the client's channel in one kernel call, which
+ * returns a fence value usable with NvxWinsysNvkWait(). `channel` is accepted
+ * for the nvkmd ctx API but unused: the miniport owns one channel per client
+ * token. Returns 1 on success. */
+struct nvx_nvk_exec_entry {
+   uint64_t addr;
+   uint32_t size_B;
+   uint32_t flags;
+};
+
+int NvxWinsysNvkExec(NVX_WINSYS_DEVICE *device, uint32_t channel,
+                     uint32_t count, const struct nvx_nvk_exec_entry *entries,
+                     uint64_t *fence_out);
+int NvxWinsysNvkWait(NVX_WINSYS_DEVICE *device, uint32_t channel,
+                     uint64_t fence, uint32_t timeout_ms);
+/* Register an RM memory object of this session as a linear GART BO (see
+ * NVX_ESCAPE_3D_IMPORT_RM); free it with NvxWinsysFreeBuffer(). */
+int NvxWinsysImportRm(NVX_WINSYS_DEVICE *device, uint32_t rm_memory,
+                      uint64_t bytes, uint64_t gpu_va, uint64_t *buffer_id);
 
 #endif

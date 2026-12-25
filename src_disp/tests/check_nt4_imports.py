@@ -6,7 +6,9 @@ import sys
 
 NT5_ONLY = {'EngAlphaBlend', 'EngTransparentBlt', 'EngGradientFill',
             'EngStretchBltROP', 'EngFindImageProcAddress', 'EngLoadImage',
-            'EngPlgBlt'}
+            'EngPlgBlt', 'EngGetCurrentProcessId', 'EngClearEvent',
+            'EngCreateEvent', 'EngDeleteEvent', 'EngSetEvent',
+            'EngWaitForSingleObject'}
 output = subprocess.check_output(['i686-w64-mingw32-objdump', '-p', sys.argv[1]], text=True)
 names = set(re.findall(r'^\s+[0-9a-f]+\s+\d+\s+(\w+)\s*$', output, re.M))
 bad = sorted(names & NT5_ONLY)

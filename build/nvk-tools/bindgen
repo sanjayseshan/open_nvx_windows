@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# rust9x's rustc reports "1.100.1-dev"; bindgen only accepts release-style
+# --rust-target values.  Strip the "-dev" suffix and forward.
+args=(); for a in "$@"; do args+=("${a/-dev/}"); done
+exec "$HOME/.local/cargo/bin/bindgen" "${args[@]}"

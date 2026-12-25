@@ -2,7 +2,7 @@ extern int g_NvxPgWhy;
 /*
  * WDDM 1.0 / Win7 D3D9 user-mode driver (UMD) for Aero.
  * Compiled against the real WDK d3dumddi.h. Resources, state, shaders and draws are forwarded
- * to a Gallium Nine device on softpipe (nvx_nine_bridge.c); unimplemented DDIs are logging stubs.
+ * to Gallium Nine over the NVX Nouveau winsys (NVC0 by default, optional Zink/NVK); unimplemented DDIs are logging stubs.
  * Reference structure only (no code taken from other WDDM drivers).
  */
 #define D3D_UMD_INTERFACE_VERSION_OVERRIDE 1
@@ -10,7 +10,10 @@ extern int g_NvxPgWhy;
 #include <windows.h>
 #include <d3d9.h>
 #include <d3dumddi.h>
+#include <stdio.h>
 #include "../include/nvx_escape.h"
+
+void NvxLogWs(const char *tag);
 
 static HANDLE g_Log = INVALID_HANDLE_VALUE;
 static LONG g_LogN;
@@ -269,13 +272,14 @@ NVX_STUB(pfnResolveSharedResource)
 
 
 /* ---- Nine back end ---------------------------------------------------------------------------
- * Every D3D9 DDI device owns one Gallium Nine IDirect3DDevice9 (softpipe). DDI resources map to
+ * Every D3D9 DDI device owns one Gallium Nine IDirect3DDevice9 on the selected NVX renderer. DDI resources map to
  * Nine objects; draws and state go straight to the Nine device. Kernel allocations exist only
  * where the kernel or another process must see the pixels: primaries, shared resources and
  * render-target surfaces (possible Present sources). Their contents are copied between the Nine
  * object and the allocation on the CPU (Present / Flush write back; first use per frame reads).
  */
 #include "nvx_nine_bridge.h"
+#include "../../src_shared/nvx_nine_com.h"
 
 typedef struct NVX_UMD_ADAPTER {
     HANDLE hRtAdapter;
@@ -459,9 +463,13 @@ static HRESULT NvxKmLock(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub, BOOL rea
 static void NvxKmUnlock(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, UINT sub)
 {
     D3DDDICB_UNLOCK ul;
+    HRESULT hr;
     ul.NumAllocations = 1;
     ul.phAllocations = &r->hAlloc[sub];
-    dev->cb->pfnUnlockCb(dev->hRtDevice, &ul);
+    hr = dev->cb->pfnUnlockCb(dev->hRtDevice, &ul);
+    if (FAILED(hr))
+        NvxUmdLog("UnlockCb failed", (unsigned long long)(unsigned)hr,
+            (unsigned long long)r->hAlloc[sub]);
 }
 
 /* Map the Nine side of a 2D sub-resource. */
@@ -737,9 +745,9 @@ static HRESULT NvxUmdCreateNine(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_C
     UINT i;
     HRESULT hr = S_OK;
 
-    /* One CPU copy per texture: Nine's MANAGED pool keeps a RAM backup next to the softpipe resource, which doubles dwm.exe's
+    /* One CPU copy per texture: Nine's MANAGED pool keeps a RAM backup next to the GPU resource, which doubles dwm.exe's
      * working set (dwmcore turns composition off above 30% of physical memory, event 9024). DEFAULT+DYNAMIC locks map the
-     * softpipe storage directly. Autogen-mipmap textures stay MANAGED (Nine regenerates levels from the backup). */
+     * Nine resource directly. Autogen-mipmap textures stay MANAGED (Nine regenerates levels from the backup). */
     if (pool == D3DPOOL_MANAGED && (a->Flags.Texture || a->Flags.CubeMap || a->Flags.Volume) &&
         !(usage & D3DUSAGE_AUTOGENMIPMAP)) {
         pool = D3DPOOL_DEFAULT;
@@ -1000,11 +1008,15 @@ static HRESULT APIENTRY NvxUmdDestroyResource(HANDLE hDevice, HANDLE hResource)
     LeaveCriticalSection(&dev->lock);
     if (r->nAlloc && !r->opened) {
         D3DDDICB_DEALLOCATE d;
+        HRESULT hr;
         ZeroMemory(&d, sizeof(d));
         d.NumAllocations = r->nAlloc;
         d.HandleList = r->hAlloc;
         d.hResource = r->hRt;
-        dev->cb->pfnDeallocateCb(dev->hRtDevice, &d);
+        hr = dev->cb->pfnDeallocateCb(dev->hRtDevice, &d);
+        if (FAILED(hr))
+            NvxUmdLog("DeallocateCb failed", (unsigned long long)(unsigned)hr,
+                (unsigned long long)r->nAlloc);
     }
     HeapFree(GetProcessHeap(), 0, r);
     return S_OK;
@@ -1343,20 +1355,23 @@ static HRESULT APIENTRY NvxUmdGenerateMipSubLevels(HANDLE hDevice, CONST D3DDDIA
 static HRESULT APIENTRY NvxUmdSetRenderState(HANDLE hDevice, CONST D3DDDIARG_RENDERSTATE *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     if (a->State == D3DDDIRS_SCENECAPTURE || a->State == D3DDDIRS_ZVISIBLE || a->State == D3DDDIRS_DELETERTPATCH)
         return S_OK;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetRenderState(dev->nine, (D3DRENDERSTATETYPE)a->State, a->Value);
+    hr = NvxNineComSetRenderState(dev->nine, (D3DRENDERSTATETYPE)a->State,
+                                  a->Value);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetTextureStageState(HANDLE hDevice, CONST D3DDDIARG_TEXTURESTAGESTATE *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     DWORD samp = 0;
+    HRESULT hr = S_OK;
     if (!dev || !a)
         return E_INVALIDARG;
     switch (a->State) {
@@ -1377,63 +1392,83 @@ static HRESULT APIENTRY NvxUmdSetTextureStageState(HANDLE hDevice, CONST D3DDDIA
     }
     EnterCriticalSection(&dev->lock);
     if (samp)
-        IDirect3DDevice9_SetSamplerState(dev->nine, a->Stage, (D3DSAMPLERSTATETYPE)samp, a->Value);
+        hr = NvxNineComSetSamplerState(dev->nine, a->Stage,
+                                       (D3DSAMPLERSTATETYPE)samp, a->Value);
     else if (a->Stage < 8 && a->State < 33 && a->State != D3DDDITSS_TEXTUREMAP)
-        IDirect3DDevice9_SetTextureStageState(dev->nine, a->Stage, (D3DTEXTURESTAGESTATETYPE)a->State, a->Value);
+        hr = NvxNineComSetTextureStageState(dev->nine, a->Stage,
+            (D3DTEXTURESTAGESTATETYPE)a->State, a->Value);
+    else if (a->Stage >= 8)
+        hr = E_INVALIDARG;
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetTexture(HANDLE hDevice, UINT stage, HANDLE hTex)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     NVX_UMD_RES *r = (NVX_UMD_RES *)hTex;
+    HRESULT hr;
     if (!dev)
         return E_INVALIDARG;
+    if (stage >= 32)
+        return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    if (stage < 32)
-        dev->tex[stage] = r;
     if (r)
         NvxRefreshShared(dev, r);
-    IDirect3DDevice9_SetTexture(dev->nine, stage, (r && r->kind != NVX_RK_SURF) ? (IDirect3DBaseTexture9 *)r->obj : NULL);
+    hr = IDirect3DDevice9_SetTexture(dev->nine, stage,
+        (r && r->kind != NVX_RK_SURF) ?
+            (IDirect3DBaseTexture9 *)r->obj : NULL);
+    if (SUCCEEDED(hr))
+        dev->tex[stage] = r;
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetViewport(HANDLE hDevice, CONST D3DDDIARG_VIEWPORTINFO *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    D3DVIEWPORT9 old;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
+    old = dev->vp;
     dev->vp.X = a->X; dev->vp.Y = a->Y; dev->vp.Width = a->Width; dev->vp.Height = a->Height;
-    IDirect3DDevice9_SetViewport(dev->nine, &dev->vp);
+    hr = NvxNineComSetViewport(dev->nine, &dev->vp);
+    if (FAILED(hr))
+        dev->vp = old;
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetZRange(HANDLE hDevice, CONST D3DDDIARG_ZRANGE *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    D3DVIEWPORT9 old;
+    HRESULT hr = S_OK;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
+    old = dev->vp;
     dev->vp.MinZ = a->MinZ; dev->vp.MaxZ = a->MaxZ;
     if (dev->vp.Width && dev->vp.Height)
-        IDirect3DDevice9_SetViewport(dev->nine, &dev->vp);
+        hr = NvxNineComSetViewport(dev->nine, &dev->vp);
+    if (FAILED(hr))
+        dev->vp = old;
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetScissorRect(HANDLE hDevice, CONST RECT *rc)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !rc)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetScissorRect(dev->nine, rc);
+    hr = IDirect3DDevice9_SetScissorRect(dev->nine, rc);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetRenderTarget(HANDLE hDevice, CONST D3DDDIARG_SETRENDERTARGET *a)
@@ -1443,30 +1478,38 @@ static HRESULT APIENTRY NvxUmdSetRenderTarget(HANDLE hDevice, CONST D3DDDIARG_SE
     HRESULT hr;
     if (!dev || !a || a->RenderTargetIndex >= 4)
         return E_INVALIDARG;
+    if (r && a->SubResourceIndex >= r->count)
+        return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    dev->rt[a->RenderTargetIndex] = r;
     if (r)
         NvxRefreshShared(dev, r);
-    hr = IDirect3DDevice9_SetRenderTarget(dev->nine, a->RenderTargetIndex,
-                                          (r && a->SubResourceIndex < r->count) ? r->surf[a->SubResourceIndex] : NULL);
+    hr = NvxNineComSetRenderTarget(dev->nine, a->RenderTargetIndex,
+                                   r ? r->surf[a->SubResourceIndex] : NULL);
+    if (SUCCEEDED(hr))
+        dev->rt[a->RenderTargetIndex] = r;
     /* Nine resets the viewport on SetRenderTarget; the runtime sends its own afterwards. */
     LeaveCriticalSection(&dev->lock);
     if (FAILED(hr))
         NvxUmdLog("SetRenderTarget FAIL", (unsigned long long)(unsigned)hr, a->RenderTargetIndex);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetDepthStencil(HANDLE hDevice, CONST D3DDDIARG_SETDEPTHSTENCIL *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     NVX_UMD_RES *r = a ? (NVX_UMD_RES *)a->hZBuffer : NULL;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
+    if (r && !r->count)
+        return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    dev->ds = r;
-    IDirect3DDevice9_SetDepthStencilSurface(dev->nine, r ? r->surf[0] : NULL);
+    hr = IDirect3DDevice9_SetDepthStencilSurface(dev->nine,
+                                                 r ? r->surf[0] : NULL);
+    if (SUCCEEDED(hr))
+        dev->ds = r;
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 /* ---- shaders ---- */
@@ -1502,12 +1545,14 @@ static HRESULT APIENTRY NvxUmdDeletePixelShader(HANDLE hDevice, HANDLE h)
 static HRESULT APIENTRY NvxUmdSetPixelShader(HANDLE hDevice, HANDLE h)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetPixelShader(dev->nine, (IDirect3DPixelShader9 *)h);
+    hr = IDirect3DDevice9_SetPixelShader(dev->nine,
+                                         (IDirect3DPixelShader9 *)h);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdCreateVertexShaderFunc(HANDLE hDevice, D3DDDIARG_CREATEVERTEXSHADERFUNC *a, CONST UINT *code)
@@ -1542,12 +1587,14 @@ static HRESULT APIENTRY NvxUmdDeleteVertexShaderFunc(HANDLE hDevice, HANDLE h)
 static HRESULT APIENTRY NvxUmdSetVertexShaderFunc(HANDLE hDevice, HANDLE h)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetVertexShader(dev->nine, (IDirect3DVertexShader9 *)h);
+    hr = IDirect3DDevice9_SetVertexShader(dev->nine,
+                                          (IDirect3DVertexShader9 *)h);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdCreateVertexShaderDecl(HANDLE hDevice, D3DDDIARG_CREATEVERTEXSHADERDECL *a,
@@ -1594,12 +1641,14 @@ static HRESULT APIENTRY NvxUmdDeleteVertexShaderDecl(HANDLE hDevice, HANDLE h)
 static HRESULT APIENTRY NvxUmdSetVertexShaderDecl(HANDLE hDevice, HANDLE h)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetVertexDeclaration(dev->nine, (IDirect3DVertexDeclaration9 *)h);
+    hr = IDirect3DDevice9_SetVertexDeclaration(dev->nine,
+        (IDirect3DVertexDeclaration9 *)h);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 #define NVX_CONST_FN(Name, Arg, T, Call)                                                         \
@@ -1823,7 +1872,7 @@ static HRESULT APIENTRY NvxUmdDrawPrimitive(HANDLE hDevice, CONST D3DDDIARG_DRAW
     EnterCriticalSection(&dev->lock);
     NvxPreDraw(dev);
     NvxBindUmStreams(dev, a->VStart + NvxVertexCount(a->PrimitiveType, a->PrimitiveCount));
-    hr = IDirect3DDevice9_DrawPrimitive(dev->nine, a->PrimitiveType, a->VStart, a->PrimitiveCount);
+    hr = NvxNineComDrawPrimitive(dev->nine, a->PrimitiveType, a->VStart, a->PrimitiveCount);
     NvxPostDraw(dev, hr);
     LeaveCriticalSection(&dev->lock);
     return S_OK;
@@ -1841,7 +1890,7 @@ static HRESULT APIENTRY NvxUmdDrawPrimitive2(HANDLE hDevice, CONST D3DDDIARG_DRA
     start = stride ? a->FirstVertexOffset / stride : 0;
     NvxPreDraw(dev);
     NvxBindUmStreams(dev, start + NvxVertexCount(a->PrimitiveType, a->PrimitiveCount));
-    hr = IDirect3DDevice9_DrawPrimitive(dev->nine, a->PrimitiveType, start, a->PrimitiveCount);
+    hr = NvxNineComDrawPrimitive(dev->nine, a->PrimitiveType, start, a->PrimitiveCount);
     NvxPostDraw(dev, hr);
     LeaveCriticalSection(&dev->lock);
     return S_OK;
@@ -1901,7 +1950,7 @@ static HRESULT APIENTRY NvxUmdClear(HANDLE hDevice, CONST D3DDDIARG_CLEAR *a, UI
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    hr = IDirect3DDevice9_Clear(dev->nine, n, (const D3DRECT *)rects, a->Flags & 7, a->FillColor, a->FillDepth, a->FillStencil);
+    hr = NvxNineComClear(dev->nine, n, (const D3DRECT *)rects, a->Flags & 7, a->FillColor, a->FillDepth, a->FillStencil);
     NvxMarkRtDirty(dev);
     LeaveCriticalSection(&dev->lock);
     if (FAILED(hr))
@@ -1912,35 +1961,39 @@ static HRESULT APIENTRY NvxUmdClear(HANDLE hDevice, CONST D3DDDIARG_CLEAR *a, UI
 static HRESULT APIENTRY NvxUmdSetClipPlane(HANDLE hDevice, CONST D3DDDIARG_SETCLIPPLANE *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetClipPlane(dev->nine, a->Index, a->Plane);
+    hr = IDirect3DDevice9_SetClipPlane(dev->nine, a->Index, a->Plane);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetTransform(HANDLE hDevice, CONST D3DDDIARG_SETTRANSFORM *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_SetTransform(dev->nine, a->TransformType, &a->Matrix);
+    hr = IDirect3DDevice9_SetTransform(dev->nine, a->TransformType,
+                                       &a->Matrix);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetMaterial(HANDLE hDevice, CONST D3DDDIARG_SETMATERIAL *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
     /* D3DDDIARG_SETMATERIAL has the D3DMATERIAL9 layout (Diffuse, Ambient, Specular, Emissive, Power). */
-    IDirect3DDevice9_SetMaterial(dev->nine, (CONST D3DMATERIAL9 *)a);
+    hr = NvxNineComSetMaterial(dev->nine, (CONST D3DMATERIAL9 *)a);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT APIENTRY NvxUmdSetLight(HANDLE hDevice, CONST D3DDDIARG_SETLIGHT *a, CONST D3DDDI_LIGHT *light)
@@ -1952,14 +2005,15 @@ static HRESULT APIENTRY NvxUmdSetLight(HANDLE hDevice, CONST D3DDDIARG_SETLIGHT 
     EnterCriticalSection(&dev->lock);
     switch (a->DataType) {
     case D3DDDI_SETLIGHT_ENABLE:
-        hr = IDirect3DDevice9_LightEnable(dev->nine, a->Index, TRUE);
+        hr = NvxNineComSetLight(dev->nine, a->Index, 0U, NULL);
         break;
     case D3DDDI_SETLIGHT_DISABLE:
-        hr = IDirect3DDevice9_LightEnable(dev->nine, a->Index, FALSE);
+        hr = NvxNineComSetLight(dev->nine, a->Index, 1U, NULL);
         break;
     case D3DDDI_SETLIGHT_DATA:
         /* D3DDDI_LIGHT has the D3DLIGHT9 layout. */
-        hr = light ? IDirect3DDevice9_SetLight(dev->nine, a->Index, (CONST D3DLIGHT9 *)light) : E_INVALIDARG;
+        hr = NvxNineComSetLight(dev->nine, a->Index, 2U,
+            light ? (CONST D3DLIGHT9 *)light : NULL);
         break;
     default:
         hr = E_INVALIDARG;
@@ -1981,7 +2035,7 @@ static HRESULT APIENTRY NvxUmdDestroyLight(HANDLE hDevice, CONST D3DDDIARG_DESTR
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_LightEnable(dev->nine, a->Index, FALSE);
+    NvxNineComSetLight(dev->nine, a->Index, 1U, NULL);
     LeaveCriticalSection(&dev->lock);
     return S_OK;
 }
@@ -1989,12 +2043,14 @@ static HRESULT APIENTRY NvxUmdDestroyLight(HANDLE hDevice, CONST D3DDDIARG_DESTR
 static HRESULT APIENTRY NvxUmdMultiplyTransform(HANDLE hDevice, CONST D3DDDIARG_MULTIPLYTRANSFORM *a)
 {
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    HRESULT hr;
     if (!dev || !a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
-    IDirect3DDevice9_MultiplyTransform(dev->nine, a->TransformType, &a->Matrix);
+    hr = IDirect3DDevice9_MultiplyTransform(dev->nine, a->TransformType,
+                                            &a->Matrix);
     LeaveCriticalSection(&dev->lock);
-    return S_OK;
+    return hr;
 }
 
 /* Every allocation lives in the VRAM/GART segments the KMD manages; the D3D runtime only needs S_OK ("all resident"). */
@@ -2128,6 +2184,17 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
             if (dn < 12)
                 NvxUmdLog("Present head/flags", head, s->flags.Value);
         }
+        if (s->surf[ssub] && (s->w[ssub] >= 32) && nvx_nine_is_zink()) {
+            /* Zink/NVK render target: read it back into the source allocation; the KMD present below blits it. */
+            void *p = NULL;
+            EnterCriticalSection(&dev->lock);
+            if (s->nAlloc && SUCCEEDED(NvxKmLock(dev, s, ssub, FALSE, &p)) && p) {
+                if (nvx_nine_readback(dev->nine, s->surf[ssub], s->w[ssub], s->h[ssub], p, s->info[ssub].Pitch))
+                    s->nineNewer = FALSE;
+                NvxKmUnlock(dev, s, ssub);
+            }
+            LeaveCriticalSection(&dev->lock);
+        } else
         if (s->surf[ssub] && (s->w[ssub] >= 32)) {
             UINT w = s->w[ssub], h = s->h[ssub];
             void *p = NULL;
@@ -2565,7 +2632,7 @@ static void NvxFillD3D9Caps(D3DCAPS9 *c)
                  D3DDEVCAPS_TLVERTEXVIDEOMEMORY | D3DDEVCAPS_TEXTURESYSTEMMEMORY | D3DDEVCAPS_TEXTUREVIDEOMEMORY |
                  D3DDEVCAPS_DRAWPRIMTLVERTEX | D3DDEVCAPS_CANRENDERAFTERFLIP | D3DDEVCAPS_DRAWPRIMITIVES2 |
                  D3DDEVCAPS_DRAWPRIMITIVES2EX | D3DDEVCAPS_HWTRANSFORMANDLIGHT | D3DDEVCAPS_PUREDEVICE |
-                 D3DDEVCAPS_HWRASTERIZATION | D3DDEVCAPS_QUINTICRTPATCHES | D3DDEVCAPS_RTPATCHES;
+                 D3DDEVCAPS_HWRASTERIZATION;
     c->PrimitiveMiscCaps = D3DPMISCCAPS_MASKZ | D3DPMISCCAPS_CULLNONE | D3DPMISCCAPS_CULLCW | D3DPMISCCAPS_CULLCCW |
                  D3DPMISCCAPS_COLORWRITEENABLE | D3DPMISCCAPS_CLIPPLANESCALEDPOINTS | D3DPMISCCAPS_CLIPTLVERTS |
                  D3DPMISCCAPS_TSSARGTEMP | D3DPMISCCAPS_BLENDOP | D3DPMISCCAPS_INDEPENDENTWRITEMASKS |
@@ -2647,7 +2714,7 @@ static void NvxFillD3D9Caps(D3DCAPS9 *c)
     c->VertexTextureFilterCaps |= D3DPTFILTERCAPS_MINFPOINT | D3DPTFILTERCAPS_MAGFPOINT;
     c->PS20Caps.Caps |= 0x00000010L /* D3DPS20CAPS_NOTEXINSTRUCTIONLIMIT */;
     c->DevCaps2 = D3DDEVCAPS2_STREAMOFFSET | D3DDEVCAPS2_VERTEXELEMENTSCANSHARESTREAMOFFSET |
-                 D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES | D3DDEVCAPS2_DMAPNPATCH | D3DDEVCAPS2_ADAPTIVETESSRTPATCH;
+                 D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES;
     c->MasterAdapterOrdinal = 0;
     c->AdapterOrdinalInGroup = 0;
     c->NumberOfAdaptersInGroup = 1;

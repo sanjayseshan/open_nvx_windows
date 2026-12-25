@@ -52,6 +52,37 @@ optional() {
     if [[ -s "$1" ]]; then mkdir -p "$(dirname "$2")"; cp "$1" "$2"; fi
 }
 
+
+# Windows 2000 (5.0) and XP x86 (5.1) refuse images whose subsystem version is
+# above their own with "not a valid Win32 application". MinGW defaults to 5.2, so
+# stamp 32-bit test programs to 5.0 (runs on both) and fail the build if any is
+# still too new. The programs only import APIs present on Windows 2000.
+stamp_xp_subsystem() {
+    python3 - "$@" <<'PY'
+import struct, sys
+bad = []
+for path in sys.argv[1:]:
+    with open(path, 'r+b') as f:
+        d = bytearray(f.read())
+        if d[:2] != b'MZ':
+            continue
+        pe = struct.unpack_from('<I', d, 0x3c)[0]
+        if d[pe:pe+4] != b'PE\0\0' or struct.unpack_from('<H', d, pe+24)[0] != 0x10b:
+            continue  # not a 32-bit PE
+        off = pe + 24 + 48  # MajorSubsystemVersion
+        major, minor = struct.unpack_from('<HH', d, off)
+        if (major, minor) > (5, 0):
+            struct.pack_into('<HH', d, off, 5, 0)
+            f.seek(0); f.write(d)
+            print("stamped %s: %d.%d -> 5.0" % (path, major, minor))
+        major, minor = struct.unpack_from('<HH', d, off)
+        if (major, minor) > (5, 0):
+            bad.append(path)
+if bad:
+    sys.exit("subsystem version above 5.0 in: " + ", ".join(bad))
+PY
+}
+
 build_3d_tests_zip() {
     local stage="$WORK/3d-tests"
     local zipfile="$OUT/NVX-3D-Test-Suites-v$VERSION.zip"
@@ -77,7 +108,6 @@ build_3d_tests_zip() {
         # WoW64 32-bit tests
         optional "$ROOT/vm/test_outputs/test_gpu_accel32.exe" "$stage/$d/x86/test_gpu_accel32.exe"
         optional "$ROOT/vm/test_outputs/3d_tests/wglgears32.exe" "$stage/$d/x86/wglgears32.exe"
-        optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x86.exe" "$stage/$d/x86/glxgears.x86.exe"
         optional "$ROOT/vm/test_outputs/test_d3d9_min32.exe" "$stage/$d/x86/test_d3d9_min32.exe"
         optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/x86/ucrtbase.dll"
     done
@@ -86,11 +116,14 @@ build_3d_tests_zip() {
     for d in xp-x86 vista-x86; do
         optional "$ROOT/vm/test_outputs/test_gpu_accel32.exe" "$stage/$d/test_gpu_accel32.exe"
         optional "$ROOT/vm/test_outputs/3d_tests/wglgears32.exe" "$stage/$d/wglgears32.exe"
-        optional "$ROOT/vm/test_outputs/3d_tests/glxgears.x86.exe" "$stage/$d/glxgears.x86.exe"
         optional "$ROOT/vm/test_outputs/test_d3d9_min32.exe" "$stage/$d/test_d3d9_min32.exe"
         optional "$ROOT/vm/test_outputs/test_3dmark_launch_diag32.exe" "$stage/$d/test_3dmark_launch_diag32.exe"
         optional "$ROOT/vm/test_outputs/ucrtbase32.dll" "$stage/$d/ucrtbase.dll"
     done
+
+    # Every 32-bit .exe in the XP/Vista x86 folders and the WoW64 x86 folders.
+    stamp_xp_subsystem "$stage"/xp-x86/*.exe "$stage"/vista-x86/*.exe \
+        "$stage"/xp-x64/x86/*.exe "$stage"/vista-x64/x86/*.exe
 
     # Windows NT 4.0 x86 3D tests (built with nvx_nt4_user_compat)
     for f in antigravity.exe wglgears.exe runner.exe legacy_ddraw.exe nine_d3d9.exe ddraw.dll wined3d.dll; do
@@ -112,6 +145,18 @@ Subfolders by target OS / architecture:
   nt4-x86/   - Windows NT 4.0 x86
   vista-x64/ - Windows Vista+ x64 (+ x86/ for WoW64 32-bit tests)
   vista-x86/ - Windows Vista+ x86
+
+Use only the folder that matches your Windows version and architecture. Programs from
+another folder can fail with "is not a valid Win32 application".
+
+These are console programs: run them from a Command Prompt (for example
+"test_gpu_accel32.exe > out.txt 2>&1"), not by double-clicking.
+
+Direct3D 9 tests (test_d3d9_min32.exe) need the NVX d3d9.dll and mesa99.dll from the
+driver package. On Windows XP, Windows File Protection restores the original
+System32\d3d9.dll, so copy both DLLs next to the test program instead.
+Step-by-step install and test instructions: docs/XP_X86_MANUAL_INSTALL.md in the
+source repository.
 EOF
 
     rm -f "$zipfile"

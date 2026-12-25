@@ -447,6 +447,14 @@ nvx.Firmware        = 12
 [nvx_Inst]
 CopyFiles = nvx.Miniport, nvx.Display, nvx.Firmware
 
+; Used by install.bat via rundll32 InstallHinfSection (no device exists there, so
+; the service must not use SPSVCINST_ASSOCSERVICE 0x2 as nvx_Inst.Services does).
+[nvx_CmdInstall]
+CopyFiles = nvx.Miniport, nvx.Display, nvx.Firmware
+
+[nvx_CmdInstall.Services]
+AddService = nvxmp, 0x00000000, nvxmp_Service_Inst, nvxmp_EventLog_Inst
+
 [nvx_Inst.Services]
 AddService = nvxmp, 0x00000002, nvxmp_Service_Inst, nvxmp_EventLog_Inst
 

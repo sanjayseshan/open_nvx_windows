@@ -65,8 +65,12 @@ DrvEnableDriver(
 {
     g_NvxEngineVersion = iEngineVersion;
 #ifndef NVX_DDI_NT4
-    if (!NvxXpD3d9Initialize())
+    NvxDispLogEvent(15,iEngineVersion,cj,0);
+    if (!NvxXpD3d9Initialize()) {
+        NvxDispLogEvent(18,FALSE,iEngineVersion,cj);
         return FALSE;
+    }
+    NvxDispLogEvent(18,TRUE,iEngineVersion,cj);
 #endif
     NvxDispLogEvent(0,iEngineVersion,cj,0);
     if (cj < sizeof(DRVENABLEDATA) || !pded)

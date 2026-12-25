@@ -1,4 +1,10 @@
 /* XP OS object policy for the OpenRM 535 NVOC core. */
+/* Scattered-page fallback when the contiguous DMA common buffer fails
+ * (fragmented Win9x pool). Off by default: A/B-ing it against a Win98
+ * 3DMark03 hang/crash. */
+#ifndef NVX_SCATTER_FALLBACK
+#define NVX_SCATTER_FALLBACK 0
+#endif
 #include "miniport.h"
 #include "nvx_gsp.h"
 
@@ -480,6 +486,11 @@ static NvBool nvx_openrm_process_exited(PVOID process)
 #endif
 }
 
+/* Live ring-3 mappings (diagnostics: a 32-bit process can run out of VA). */
+static volatile LONG g_NvxUserMapLiveCount;
+static volatile LONG g_NvxUserMapLiveBytes;
+static volatile LONG g_NvxUserMapFailLogged;
+
 void *NV_API_CALL os_map_user_space(NvU64 physicalAddress, NvU64 bytes,
                                     NvU32 mode, NvU32 protect, void **data)
 {
@@ -511,14 +522,27 @@ void *NV_API_CALL os_map_user_space(NvU64 physicalAddress, NvU64 bytes,
     physical.QuadPart = (LONGLONG)pageAddress;
     inIoSpace = VIDEO_MEMORY_SPACE_MEMORY | VIDEO_MEMORY_SPACE_USER_MODE |
                 mappingFlags;
-    if (VideoPortMapMemory(owner, physical, &mappedBytes, &inIoSpace,
-                           &userAddress) != NO_ERROR || !userAddress ||
+    {
+    LONG vpRc = (LONG)VideoPortMapMemory(owner, physical, &mappedBytes, &inIoSpace,
+                                         &userAddress);
+    if (vpRc != NO_ERROR || !userAddress ||
         userAddress == (PVOID)(LONG_PTR)-1 || mappedBytes <
             (ULONG)(bytes + offset)) {
+        if (g_NvxUserMapFailLogged < 32) {
+            g_NvxUserMapFailLogged++;
+            LogStr("NVX [MAP-USER]: VideoPortMapMemory failed rc=");
+            LogHex((ULONG)vpRc);LogStr(" phys=");LogHex(pageAddress);
+            LogStr(" bytes=");LogHex(bytes);LogStr(" mapped=");
+            LogHex(mappedBytes);LogStr(" va=");
+            LogHex((ULONG_PTR)userAddress);LogStr(" live=");
+            LogHex((ULONG)g_NvxUserMapLiveCount);LogStr(" liveBytes=");
+            LogHex((ULONG)g_NvxUserMapLiveBytes);LogStr("\n");
+        }
         if (userAddress && userAddress != (PVOID)(LONG_PTR)-1)
             (void)VideoPortUnmapMemory(owner, userAddress, NULL);
         VideoPortFreePool(owner, mapping);
         return NULL;
+    }
     }
 
     process = IoGetCurrentProcess();
@@ -533,6 +557,8 @@ void *NV_API_CALL os_map_user_space(NvU64 physicalAddress, NvU64 bytes,
     mapping->Base = userAddress;
     mapping->Bytes = mapBytes32;
     mapping->Magic = NVX_OPENRM_USER_MAP_MAGIC;
+    InterlockedIncrement(&g_NvxUserMapLiveCount);
+    InterlockedExchangeAdd(&g_NvxUserMapLiveBytes, (LONG)mapBytes32);
     *data = mapping;
     return (PUCHAR)userAddress + offset;
 }
@@ -574,6 +600,8 @@ void NV_API_CALL os_unmap_user_space(void *address, NvU64 bytes, void *data)
         KeUnstackDetachProcess(&apcState);
 mapping_done:
 
+    InterlockedDecrement(&g_NvxUserMapLiveCount);
+    InterlockedExchangeAdd(&g_NvxUserMapLiveBytes, -(LONG)mapping->Bytes);
     mapping->Magic = 0;
     (void)ObfDereferenceObject(mapping->Process);
     VideoPortFreePool(mapping->Owner, mapping);
@@ -2307,6 +2335,18 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
                 VideoPortFreePool(owner, backing);
                 return NV_ERR_NO_MEMORY;
             }
+        } else if (NVX_SCATTER_FALLBACK && !contiguous &&
+                   NvxMdlAllocateRmBacking((ULONG)bytes64, maxAddress,
+                                           NV_FALSE, wdmCacheType,
+                                           &backing->Mdl,
+                                           &backing->ContiguousVirtual,
+                                           (void **)&pfns)) {
+            /* The request does not need physical contiguity (the GPU maps it
+             * through its own page tables). The contiguous common buffer is
+             * only a preference: on a fragmented pool (Win9x, small guests)
+             * it fails for multi-MB buffers, which made every NVK sysmem BO
+             * and the zero-copy present staging buffer fail. Scatter it. */
+            backing->BackingBytes = (NvU32)bytes64;
         } else {
             VideoPortFreePool(owner, backing);
             return NV_ERR_NO_MEMORY;
@@ -2391,9 +2431,9 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
         LogStr(" lastDMA=");LogHex(pteArray[backing->PageCount - 1U]);
         LogStr("\n");
     }
-    if (memdescGetFlag(memDesc,
+    if (NVX_TRACE_ALLOCATIONS && (memdescGetFlag(memDesc,
                        MEMDESC_FLAGS_ALLOC_IN_UNPROTECTED_MEMORY) ||
-        memDesc->PageCount > 100U) {
+        memDesc->PageCount > 100U)) {
         NvU32 last = backing->PageCount - 1U;
         LogStr("NVX [OPENRM-DMA]: unprotected allocation bytes=");
         LogHex(bytes64);

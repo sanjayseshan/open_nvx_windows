@@ -7,6 +7,17 @@
 #include "driver.h"
 #include "opengl_icd.h"
 
+#if defined(NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI) && !defined(NVX_DDI_NT4)
+static volatile LONG g_NvxXpD3d9EscapeTraceCount;
+
+static VOID
+NvxXpD3d9EscapeTrace(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
+{
+    if (InterlockedIncrement(&g_NvxXpD3d9EscapeTraceCount) <= 48)
+        NvxDispLogEvent(stage, value0, value1, value2);
+}
+#endif
+
 #if NVX_DISP_PROFILE_ESCAPE
 /* Low-rate profiling for the DDI-to-miniport boundary. Aggregate every
  * batch escape so slow calls do not bias a periodic sample. */
@@ -89,6 +100,13 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
     ULONG returned=0,code=0,status;
     BOOLEAN registerBrokerWorker=FALSE;
     BOOLEAN unregisterBrokerWorker=FALSE;
+#if defined(NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI) && !defined(NVX_DDI_NT4)
+    BOOLEAN traceD3d9Escape=
+        iEsc==NVX_ESCAPE_3D_CLIENT_OPEN ||
+        iEsc==NVX_ESCAPE_XPDM_D3D9_BROKER_OPEN;
+    if(traceD3d9Escape)
+        NvxXpD3d9EscapeTrace(0xD308UL,iEsc,cjIn,cjOut);
+#endif
 #if NVX_DISP_PROFILE_ESCAPE
     BOOLEAN profileSample=FALSE,profileWait=FALSE;
     BOOLEAN profileQpcSample=FALSE;
@@ -113,7 +131,12 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
        DrvEscape queries. The ICD is selected by the `nvxdisp` registry key. */
     if(iEsc==QUERYESCSUPPORT) {
         ULONG requested;
-        if(!pvIn||cjIn<sizeof(requested)) return 0;
+        if(!pvIn||cjIn<sizeof(requested)) {
+#if defined(NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI) && !defined(NVX_DDI_NT4)
+            NvxDispLogEvent(0xD30AUL,0,cjIn,0);
+#endif
+            return 0;
+        }
         memcpy(&requested,pvIn,sizeof(requested));
         returned=requested==OPENGL_GETINFO ||
             requested==NVX_ESCAPE_3D_QUERY_CAPS ||
@@ -141,7 +164,15 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
             requested==NVX_ESCAPE_XPDM_D3D9_BROKER_SUBMIT ||
             requested==NVX_ESCAPE_XPDM_D3D9_BROKER_SIGNAL ||
             requested==NVX_ESCAPE_XPDM_D3D9_BROKER_ACK ||
+            requested==NVX_ESCAPE_3D_NVK_EXEC ||
+            requested==NVX_ESCAPE_3D_NVK_WAIT ||
+            requested==NVX_ESCAPE_3D_IMPORT_RM ||
             requested==NVX_ESCAPE_OPENRM_RMAPI;
+#if defined(NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI) && !defined(NVX_DDI_NT4)
+        if(requested==NVX_ESCAPE_3D_CLIENT_OPEN ||
+           requested==NVX_ESCAPE_XPDM_D3D9_BROKER_OPEN)
+            NvxDispLogEvent(0xD30AUL,requested,returned,cjIn);
+#endif
         return returned;
     }
     if(iEsc==OPENGL_GETINFO) {
@@ -179,7 +210,7 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
            signal.Version!=NVX_XPDM_D3D9_BROKER_IOCTL_VERSION||
            !signal.Sequence||signal.Reserved) return 0;
         return NvxXpD3d9SignalWorker(
-            (DWORD)(ULONG_PTR)EngGetCurrentProcessId(),pso->dhpdev)?1:0;
+            NvxDispCurrentProcessId(),pso->dhpdev)?1:0;
     }
     case NVX_ESCAPE_XPDM_D3D9_BROKER_SUBMIT: {
         NVX_XPDM_D3D9_BROKER_SUBMIT request;
@@ -308,6 +339,24 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
         if(cjIn!=sizeof(NVX_3D_MAP_BUFFER)||!pvIn||
            cjOut<sizeof(NVX_3D_MAP_BUFFER)||!pvOut) return 0;
         code=IOCTL_NVX_3D_MAP_BUFFER;break;
+    case NVX_ESCAPE_3D_NVK_EXEC: {
+        NVX_3D_NVK_EXEC header;
+        uint32_t expectedBytes;
+        if(!pvIn||cjIn<sizeof(header)||!pvOut||
+           cjOut<sizeof(NVX_3D_NVK_EXEC_RESULT)) return 0;
+        memcpy(&header,pvIn,sizeof(header));
+        if(!Nvx3dNvkExecRequiredBytes(&header,&expectedBytes)||
+           expectedBytes!=cjIn) return 0;
+        code=IOCTL_NVX_3D_NVK_EXEC;break;
+    }
+    case NVX_ESCAPE_3D_NVK_WAIT:
+        if(cjIn!=sizeof(NVX_3D_NVK_WAIT)||!pvIn||
+           cjOut<sizeof(NVX_3D_NVK_WAIT)||!pvOut) return 0;
+        code=IOCTL_NVX_3D_NVK_WAIT;break;
+    case NVX_ESCAPE_3D_IMPORT_RM:
+        if(cjIn!=sizeof(NVX_3D_IMPORT_RM)||!pvIn||
+           cjOut<sizeof(NVX_3D_IMPORT_RM)||!pvOut) return 0;
+        code=IOCTL_NVX_3D_IMPORT_RM;break;
     case NVX_ESCAPE_OPENRM_RMAPI: {
         NVX_OPENRM_RMAPI_REQUEST request;
         if(cjIn!=sizeof(request)||cjOut<sizeof(request)||!pvIn||!pvOut)
@@ -345,13 +394,17 @@ DrvEscape(SURFOBJ *pso,ULONG iEsc,ULONG cjIn,PVOID pvIn,
 #endif
     status=EngDeviceIoControl(ppdev->hDriver,code,pvIn,cjIn,pvOut,cjOut,
                               &returned);
+#if defined(NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI) && !defined(NVX_DDI_NT4)
+    if(traceD3d9Escape)
+        NvxXpD3d9EscapeTrace(0xD309UL,code,status,returned);
+#endif
     if(!status&&registerBrokerWorker&&
-       !NvxXpD3d9RegisterWorker((DWORD)(ULONG_PTR)EngGetCurrentProcessId(),
+       !NvxXpD3d9RegisterWorker(NvxDispCurrentProcessId(),
                                 pso->dhpdev))
         return 0;
     if(!status&&unregisterBrokerWorker)
         NvxXpD3d9UnregisterWorker(
-            (DWORD)(ULONG_PTR)EngGetCurrentProcessId(),pso->dhpdev);
+            NvxDispCurrentProcessId(),pso->dhpdev);
 #if NVX_DISP_PROFILE_ESCAPE
     if(profileSample||profileWait) {
         ULONG engCycles=NvxDispReadTscLow()-profileEngStartTsc;

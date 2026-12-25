@@ -31,9 +31,15 @@ fi
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" \
     -L"$ROOT/dist_win98/nine" -ld3d9 -lgdi32 -luser32 \
     -o "$OUT/nine_d3d9.exe"
+"$CC" "${COMMON[@]}" -mwindows -DNVX_D3D9_HAL_PROBE=1 \
+    -DNVX_WIN98_D3D9_HAL_PROBE=1 \
+    "$ROOT/test/win98/nine_d3d9.c" \
+    -L"$ROOT/dist_win98/nine" -ld3d9 -lddraw -lgdi32 -luser32 \
+    -o "$OUT/halprobe.exe"
 
 for binary in "$OUT/antigravity.exe" "$OUT/wglgears.exe" "$OUT/runner.exe" \
-              "$OUT/legacy_ddraw.exe" "$OUT/nine_d3d9.exe"; do
+              "$OUT/legacy_ddraw.exe" "$OUT/nine_d3d9.exe" \
+              "$OUT/halprobe.exe"; do
     info="$("$OBJDUMP" -p "$binary")"
     if ! grep -q $'MajorSubsystemVersion\t4' <<<"$info" ||
        ! grep -q $'MinorSubsystemVersion\t0' <<<"$info"; then

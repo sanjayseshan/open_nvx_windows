@@ -89,6 +89,12 @@ extern LONG NTAPI ZwCreateFile(PHANDLE, ACCESS_MASK, PNVX_OBJECT_ATTRIBUTES,
     PNVX_IO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 extern LONG NTAPI ZwWriteFile(HANDLE, HANDLE, PVOID, PVOID, PNVX_IO_STATUS_BLOCK,
     PVOID, ULONG, PLARGE_INTEGER, PULONG);
+extern LONG NTAPI ZwClose(HANDLE);
+extern LONG NTAPI KeDelayExecutionThread(ULONG, BOOLEAN, PLARGE_INTEGER);
+extern PVOID NTAPI MmGetSystemRoutineAddress(NVX_UNICODE_STRING *);
+extern LONG NTAPI PsCreateSystemThread(PHANDLE, ACCESS_MASK,
+    PNVX_OBJECT_ATTRIBUTES, HANDLE, PVOID, VOID (NTAPI *)(PVOID), PVOID);
+extern VOID NTAPI PsTerminateSystemThread(LONG);
 /* Always ask the HAL. On x86 APIC/ACPI multiprocessor HALs the IRQL lives in
  * the local APIC TPR and KPCR.Irql (fs:0x24) is not maintained, so reading the
  * PCR reported PASSIVE inside the RM ISR DPC; NvxLogFlush then called
@@ -374,6 +380,22 @@ static inline void outb(unsigned short port, unsigned char val) {
 /* A missing or stalled bare-metal UART must not consume the RM timeout on
  * every character. Keep the file/debugger sinks independent of COM1. */
 static volatile LONG g_LogSerialUnavailable;
+static volatile LONG g_LogSerialInitialized;
+
+static VOID NvxLogSerialInitialize(VOID) {
+    if (__sync_lock_test_and_set(&g_LogSerialInitialized, 1))
+        return;
+    /* QEMU's file-backed COM1 exposes a UART, but NT 3.1 does not guarantee
+     * that firmware left it configured. Set 9600 8N1 and enable the TX path
+     * before the first DriverEntry log line. */
+    outb(0x3F9, 0x00); /* disable UART interrupts */
+    outb(0x3FB, 0x80); /* divisor latch access */
+    outb(0x3F8, 0x01); /* 115200 baud */
+    outb(0x3F9, 0x00);
+    outb(0x3FB, 0x03); /* 8 data bits, no parity, one stop bit */
+    outb(0x3FA, 0xC7); /* enable and clear FIFOs */
+    outb(0x3FC, 0x0B); /* DTR, RTS, and OUT2 */
+}
 
 static BOOLEAN NvxLogSerialByte(unsigned char value) {
     ULONG poll;
@@ -465,6 +487,8 @@ static VOID NTAPI NvxHwVidDpcRoutine(PVOID HwDeviceExtension, PVOID Context)
 #if defined(NVX_NT31) && !defined(_WIN64)
 /* NT 3.1 VideoPort has no PCI bus-data helpers. Use PCI config mechanism #1
  * to identify the adapter, then claim legacy VGA ranges through VideoPort. */
+static ULONG g_NvxNt31PciConfigLock;
+
 static ULONG NvxNt31PciRead32(ULONG bus, ULONG slot, ULONG reg)
 {
     ULONG device = slot & 0x1F;
@@ -472,10 +496,15 @@ static ULONG NvxNt31PciRead32(ULONG bus, ULONG slot, ULONG reg)
     ULONG address = 0x80000000UL | ((bus & 0xFF) << 16) |
                     ((device & 0x1F) << 11) | (function << 8) | (reg & 0xFC);
     ULONG value, previousAddress;
+    UCHAR oldIrql;
+    extern VOID NTAPI KeAcquireSpinLock(PULONG, PUCHAR);
+    extern VOID NTAPI KeReleaseSpinLock(PULONG, UCHAR);
+    KeAcquireSpinLock(&g_NvxNt31PciConfigLock, &oldIrql);
     __asm__ __volatile__("inl %%dx, %0" : "=a"(previousAddress) : "d"(0xCF8));
     __asm__ __volatile__("outl %0, %%dx" : : "a"(address), "d"(0xCF8));
     __asm__ __volatile__("inl %%dx, %0" : "=a"(value) : "d"(0xCFC));
     __asm__ __volatile__("outl %0, %%dx" : : "a"(previousAddress), "d"(0xCF8));
+    KeReleaseSpinLock(&g_NvxNt31PciConfigLock, oldIrql);
     return value;
 }
 
@@ -513,14 +542,115 @@ ULONG NvxNt31ReadPciConfig(ULONG bus, ULONG slot, PVOID buffer,
 ULONG NvxNt31WritePciConfig(ULONG bus, ULONG slot, PVOID buffer,
                             ULONG offset, ULONG length)
 {
-    /* The NT31 target is VBE-only. Keep the OpenRM OS shim linkable, but
-     * never mutate PCI configuration space through the legacy CF8/CFC ports. */
-    (void)bus;
-    (void)slot;
-    (void)buffer;
-    (void)offset;
-    (void)length;
-    return 0;
+    ULONG done, previousAddress;
+    const UCHAR *bytes = (const UCHAR *)buffer;
+    UCHAR oldIrql;
+    extern VOID NTAPI KeAcquireSpinLock(PULONG, PUCHAR);
+    extern VOID NTAPI KeReleaseSpinLock(PULONG, UCHAR);
+    if (!buffer || offset > 256 || length > 256 - offset ||
+        (offset < 0x28 && offset + length > 0x10))
+        return 0;
+    KeAcquireSpinLock(&g_NvxNt31PciConfigLock, &oldIrql);
+    __asm__ __volatile__("inl %%dx, %0" : "=a"(previousAddress) : "d"(0xCF8));
+    for (done = 0; done < length; ++done) {
+        ULONG reg = offset + done;
+        ULONG address = 0x80000000UL | ((bus & 0xFF) << 16) |
+                        ((slot & 0x1F) << 11) |
+                        (((slot >> 5) & 7) << 8) | (reg & 0xFC);
+        __asm__ __volatile__("outl %0, %%dx" : : "a"(address), "d"(0xCF8));
+        __asm__ __volatile__("outb %0, %%dx" : : "a"(bytes[done]),
+                             "d"(0xCFC + (reg & 3)));
+    }
+    __asm__ __volatile__("outl %0, %%dx" : : "a"(previousAddress), "d"(0xCF8));
+    KeReleaseSpinLock(&g_NvxNt31PciConfigLock, oldIrql);
+    return length;
+}
+
+#ifndef NVX_NT31_BAR1_LENGTH
+/* The current VFIO platform presents the RTX 3070's BAR1 as 256 MiB. */
+#define NVX_NT31_BAR1_LENGTH 0x10000000UL
+#endif
+
+static BOOLEAN NvxNt31AttachOpenRm(PNVX_DEVICE_EXTENSION devExt)
+{
+    ULONG bar0[2] = {0, 0}, bar3[2] = {0, 0};
+    USHORT command = 0;
+    ULONG64 bar0Base, bar3Base;
+    NV_STATUS rmStatus;
+
+    if (!devExt || !devExt->PhysicalBar1.QuadPart)
+        return FALSE;
+    if (devExt->Nt31OpenRmAttempted)
+        return devExt->OpenRmGpuStateReady ? TRUE : FALSE;
+    devExt->Nt31OpenRmAttempted = TRUE;
+
+    if (NvxNt31ReadPciConfig(devExt->PciBusNumber, devExt->PciSlot,
+                             bar0, 0x10, sizeof(bar0)) != sizeof(bar0) ||
+        NvxNt31ReadPciConfig(devExt->PciBusNumber, devExt->PciSlot,
+                             bar3, 0x1c, sizeof(bar3)) != sizeof(bar3)) {
+        LogStr("NVX [OPENRM-NT31]: PCI BAR reads failed.\n");
+        return FALSE;
+    }
+    bar0Base = (ULONG64)(bar0[0] & ~0x0fUL);
+    if ((bar0[0] & 0x06UL) == 0x04UL)
+        bar0Base |= (ULONG64)bar0[1] << 32;
+    bar3Base = (ULONG64)(bar3[0] & ~0x0fUL);
+    if ((bar3[0] & 0x06UL) == 0x04UL)
+        bar3Base |= (ULONG64)bar3[1] << 32;
+    if (!bar0Base || bar0Base == 0xfffffff0ULL || (bar0[0] & 1UL) ||
+        !bar3Base || bar3Base == 0xfffffff0ULL) {
+        LogStr("NVX [OPENRM-NT31]: unusable BAR0/BAR3 values: ");
+        LogHex(bar0[0]); LogStr(" / "); LogHex(bar3[0]); LogStr("\n");
+        return FALSE;
+    }
+
+    /* These lengths match the BAR apertures exposed by the active VFIO GPU;
+     * only the existing bases are read, never rewritten or resized. */
+    devExt->PhysicalBar0.QuadPart = (LONGLONG)bar0Base;
+    devExt->Bar0Length = 0x01000000UL;
+    devExt->Bar1Length = NVX_NT31_BAR1_LENGTH;
+    devExt->PhysicalInstBar.QuadPart = (LONGLONG)bar3Base;
+    devExt->PhysicalInstBarLength = 0x02000000UL;
+    devExt->Bar0MmioVirtual = VideoPortGetDeviceBase(
+        devExt, devExt->PhysicalBar0, devExt->Bar0Length, FALSE);
+    LogStr("NVX [OPENRM-NT31]: BAR0 physical/virtual=");
+    LogHex(bar0Base); LogStr("/");
+    LogHex((NvU64)(NvUPtr)devExt->Bar0MmioVirtual);
+    LogStr(" BAR1 bytes="); LogHex(devExt->Bar1Length);
+    LogStr(" BAR3 physical="); LogHex(bar3Base); LogStr("\n");
+    if (!devExt->Bar0MmioVirtual) {
+        LogStr("NVX [OPENRM-NT31]: BAR0 mapping failed.\n");
+        return FALSE;
+    }
+
+    if (NvxNt31ReadPciConfig(devExt->PciBusNumber, devExt->PciSlot,
+                             &command, 0x04, sizeof(command)) != sizeof(command)) {
+        LogStr("NVX [OPENRM-NT31]: PCI command read failed.\n");
+        return FALSE;
+    }
+    if ((command & 0x0006U) != 0x0006U) {
+        USHORT enabled = (USHORT)(command | 0x0006U);
+        if (NvxNt31WritePciConfig(devExt->PciBusNumber, devExt->PciSlot,
+                                  &enabled, 0x04, sizeof(enabled)) != sizeof(enabled)) {
+            LogStr("NVX [OPENRM-NT31]: PCI MMIO/BUSMASTER enable failed.\n");
+            return FALSE;
+        }
+        LogStr("NVX [OPENRM-NT31]: PCI MMIO/BUSMASTER decode enabled: ");
+        LogHex(enabled); LogStr("\n");
+    }
+
+    nvx_rm_port_bind(devExt);
+    nvx_openrm_init_os_services(&devExt->OpenRmOsServices, devExt);
+    LogStr("NVX [OPENRM-NT31]: calling upstream adapter attach.\n");
+    rmStatus = nvx_openrm_attach_gpu(devExt);
+    LogStr("NVX [OPENRM-NT31]: upstream adapter status=");
+    LogHex(rmStatus); LogStr("\n");
+    if (rmStatus == NV_OK && !nvx_nvkms_attach(devExt))
+        LogStr("NVX [NVKMS-NT31]: upstream display attach unavailable.\n");
+    if (rmStatus == NV_OK)
+        NvxOpenRmDiscoverDisplays(devExt);
+    NvxLogFlush();
+    return rmStatus == NV_OK;
 }
 
 
@@ -1214,15 +1344,22 @@ VP_STATUS NTAPI HwVidFindAdapter(
                 if ((id & 0xFFFF) != NV_VENDOR_ID || (id >> 16) == 0xFFFF)
                     continue;
                 candidateClass = NvxNt31PciRead32(busNum, slot, 0x08);
+                LogStr("NVX [NT31-PCI]: NVIDIA bus/devfn/id/class=");
+                LogHex(busNum); LogStr("/"); LogHex(slot); LogStr("/");
+                LogHex(id); LogStr("/"); LogHex(candidateClass); LogStr("\n");
                 if (((candidateClass >> 24) & 0xFF) != 0x03)
                     continue;
                 if (candidateCount >= 16)
                     continue;
                 if (NvxNt31ReadPciConfig(busNum, slot, bar1, 0x14,
-                                         sizeof(bar1)) != sizeof(bar1))
+                                         sizeof(bar1)) != sizeof(bar1)) {
+                    LogStr("NVX [NT31-PCI]: BAR1 config read failed.\n");
                     continue;
+                }
                 bar1Low = bar1[0];
                 bar1High = bar1[1];
+                LogStr("NVX [NT31-PCI]: BAR1 raw low/high=");
+                LogHex(bar1Low); LogStr("/"); LogHex(bar1High); LogStr("\n");
                 if ((bar1Low & 1U) || bar1Low == 0 || bar1Low == 0xffffffffUL ||
                     ((bar1Low >> 1) & 3U) == 1U ||
                     ((bar1Low >> 1) & 3U) == 3U ||
@@ -1488,7 +1625,109 @@ VP_STATUS NTAPI HwVidFindAdapter(
 #endif /* !NVX_NT31 */
 }
 
+#if !defined(_WIN64) && !defined(NVX_NT31) && !defined(__VXDKERNEL__) && !defined(NVX_NT4)
+#define NVX_HWVID_STACK_WRAP 1
+/* 32-bit XP has a 12 KB kernel stack. When the adapter is started through PnP
+ * (INF-bound), HwVidInitialize runs deep in the PnP/IRP chain and the OpenRM +
+ * NVKMS display bring-up overflows it (0x7F double fault). Run the body on an
+ * expanded stack. */
+static BOOLEAN NTAPI HwVidInitializeBody(PVOID HwDeviceExtension);
+typedef struct {
+    PVOID ext;
+    BOOLEAN result;
+    volatile LONG done;
+} NVX_INIT_STACK_CTX;
+typedef LONG (NTAPI *NVX_PFN_EXPAND_KERNEL_STACK)(
+    VOID (NTAPI *)(PVOID), PVOID, SIZE_T);
+static VOID NTAPI HwVidInitializeStackThunk(PVOID p) {
+    NVX_INIT_STACK_CTX *c = (NVX_INIT_STACK_CTX *)p;
+    c->result = HwVidInitializeBody(c->ext);
+    InterlockedExchange(&c->done, 1);
+}
+static VOID NTAPI HwVidInitializeSystemThread(PVOID p) {
+    NVX_INIT_STACK_CTX *c = (NVX_INIT_STACK_CTX *)p;
+    c->result = HwVidInitializeBody(c->ext);
+    InterlockedExchange(&c->done, 1);
+    PsTerminateSystemThread(0);
+}
 BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
+    PNVX_DEVICE_EXTENSION devExt = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
+    static WCHAR expandNameBuffer[] = L"KeExpandKernelStackAndCallout";
+    NVX_UNICODE_STRING expandName;
+    NVX_PFN_EXPAND_KERNEL_STACK expand;
+    VP_DEVICE_DESCRIPTION dmaDescription;
+    NVX_INIT_STACK_CTX ctx;
+    NVX_OBJECT_ATTRIBUTES attributes;
+    LARGE_INTEGER pollInterval;
+    HANDLE thread = NULL;
+    LONG status;
+
+    ctx.ext = HwDeviceExtension;
+    ctx.result = FALSE;
+    ctx.done = 0;
+
+    /* VideoPortGetDmaAdapter can block when called from a helper thread while
+     * the PnP HwInitialize callback is still active. Acquire this adapter on
+     * the callback thread before moving the deep OpenRM work to a fresh stack. */
+    if (!devExt->IsSecondaryDisplay && !devExt->DmaAdapter) {
+        LogStr("NVX [OPENRM-INIT]: requesting VideoPort DMA adapter on callback thread.\n");
+        ZeroMemory(&dmaDescription, sizeof(dmaDescription));
+        dmaDescription.ScatterGather = TRUE;
+        dmaDescription.Dma32BitAddresses = TRUE;
+        dmaDescription.Dma64BitAddresses = FALSE;
+        dmaDescription.MaximumLength = 0x03000000UL;
+        devExt->DmaAdapter = VideoPortGetDmaAdapter(devExt, &dmaDescription);
+        LogStr("NVX [OPENRM-INIT]: callback-thread DMA adapter request returned.");
+        LogStr(devExt->DmaAdapter ? " success.\n" : " failure.\n");
+        if (!devExt->DmaAdapter)
+            return FALSE;
+    }
+
+    /* KeExpandKernelStackAndCallout is not exported by XP x86 or Windows
+     * 2000. Resolve it at runtime so those kernels can load this miniport. */
+    expandName.Length = (USHORT)(sizeof(expandNameBuffer) - sizeof(WCHAR));
+    expandName.MaximumLength = sizeof(expandNameBuffer);
+    expandName.Buffer = expandNameBuffer;
+    expand = (NVX_PFN_EXPAND_KERNEL_STACK)
+        MmGetSystemRoutineAddress(&expandName);
+    if (expand) {
+        status = expand(HwVidInitializeStackThunk, &ctx, 0xE000);
+        if (status >= 0)
+            return ctx.result;
+        LogStr("NVX: expanded kernel stack callout failed: ");
+        LogHex((ULONG)status);
+        LogStr("; retrying on a system thread\n");
+    } else {
+        LogStr("NVX: expanded kernel stack API unavailable; using system thread\n");
+    }
+
+    /* XP/2000 do not have the expanded-stack API. Start the same synchronous
+     * initialization body on a fresh system-thread stack, then wait for its
+     * result. This avoids a direct import that would prevent the miniport
+     * image from loading on those systems. */
+    ZeroMemory(&attributes, sizeof(attributes));
+    attributes.Length = sizeof(attributes);
+    attributes.Attributes = 0x200; /* OBJ_KERNEL_HANDLE */
+    status = PsCreateSystemThread(&thread, 0x00100000, &attributes,
+        NULL, NULL, HwVidInitializeSystemThread, &ctx);
+    if (status < 0) {
+        LogStr("NVX: HwVidInitialize system thread creation failed: ");
+        LogHex((ULONG)status);
+        LogStr("\n");
+        return FALSE;
+    }
+    pollInterval.QuadPart = -10000; /* one millisecond */
+    while (InterlockedCompareExchange(&ctx.done, 0, 0) == 0)
+        (void)KeDelayExecutionThread(0, FALSE, &pollInterval);
+    (void)ZwClose(thread);
+    return ctx.result;
+}
+#endif /* 32-bit XP stack wrapper */
+#ifdef NVX_HWVID_STACK_WRAP
+static BOOLEAN NTAPI HwVidInitializeBody(PVOID HwDeviceExtension) {
+#else
+BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
+#endif
     PNVX_DEVICE_EXTENSION devExt = (PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     VP_STATUS enumStatus;
 
@@ -1529,11 +1768,10 @@ BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
 
 #if defined(NVX_NT31)
     /* NT 3.1's BIOS low-memory mapping is available in CSRSS. Defer VBE
-     * discovery to the first mode-query IOCTL, as the WINVBE miniport does.
-     * This target deliberately does not enter the OpenRM attach path below:
-     * NT 3.1's VBE-only contract has no validated RM service/OS environment. */
+     * discovery and OpenRM attach to the first mode-query IOCTL, when VBE
+     * identifies the NVIDIA PCI function that owns scanout. */
     LogStr("NVX [NT31]: deferring VBE discovery until the display DDI queries modes.\n");
-    LogStr("NVX [OPENRM]: startup intentionally skipped on NT 3.1; VBE framebuffer-only path active.\n");
+    LogStr("NVX [OPENRM]: attach deferred until NT 3.1 VBE selects the scanout adapter.\n");
     NvxLogFlush();
     return TRUE;
 #elif defined(__VXDKERNEL__) || !defined(_WIN64)
@@ -2046,6 +2284,48 @@ static BOOLEAN Nvx3dMapOpenRmMemoryKernel(NVOS33_PARAMETERS *api)
 
 
 
+/* CPU-map an OpenRM-owned buffer for a kernel read. XP maps through the boot
+   client (see Nvx3dBufferRmHandles); a session-client allocation is not
+   visible there (NV_ERR_OBJECT_NOT_FOUND), so retry through its owner. */
+static BOOLEAN Nvx3dMapBufferForRead(PNVX_DEVICE_EXTENSION engine,
+    const NVX_3D_USER_BUFFER_ENTRY *saved, ULONG64 offset, ULONG64 length,
+    NVOS33_PARAMETERS *mapCpu)
+{
+    ULONG rmCli, rmSub;
+    VideoPortZeroMemory(mapCpu, sizeof(*mapCpu));
+    Nvx3dBufferRmHandles(engine, saved->ClientToken, &rmCli, &rmSub);
+    mapCpu->hClient = rmCli; mapCpu->hDevice = rmSub;
+    mapCpu->hMemory = saved->RmMemoryHandle;
+    mapCpu->offset = offset;
+    mapCpu->length = length;
+    (void)Nvx3dMapOpenRmMemoryKernel(mapCpu);
+    if (mapCpu->status == NV_ERR_OBJECT_NOT_FOUND) {
+        NVX_OPENRM_CLIENT_HANDLES h;
+        BOOLEAN haveSession = FALSE;
+        if (Nvx3dLockBuffers()) {
+            haveSession = Nvx3dGetOpenRmClientLocked(engine, saved->ClientToken, &h);
+            Nvx3dUnlockBuffers();
+        }
+        if (haveSession && h.Client) {
+            mapCpu->hClient = h.Client; mapCpu->hDevice = h.Subdevice;
+            mapCpu->status = 0; mapCpu->pLinearAddress = 0;
+            (void)Nvx3dMapOpenRmMemoryKernel(mapCpu);
+        }
+    }
+    return !mapCpu->status && mapCpu->pLinearAddress;
+}
+
+static VOID Nvx3dUnmapBufferForRead(const NVX_3D_USER_BUFFER_ENTRY *saved,
+    const NVOS33_PARAMETERS *mapCpu)
+{
+    NVOS34_PARAMETERS unmapCpu;
+    VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
+    unmapCpu.hClient = mapCpu->hClient; unmapCpu.hDevice = mapCpu->hDevice;
+    unmapCpu.hMemory = saved->RmMemoryHandle;
+    unmapCpu.pLinearAddress = mapCpu->pLinearAddress;
+    Nv04UnmapMemoryKernel(&unmapCpu);
+}
+
 BOOLEAN Nvx3dOpenRmMapKernelMemory(PVOID HwDeviceExtension, ULONG64 token,
     ULONG memoryHandle, ULONG length, PVOID *mapping)
 {
@@ -2197,6 +2477,13 @@ static BOOLEAN Nvx3dEnsureKernelGartAlias(PNVX_DEVICE_EXTENSION engine,
     }
     if (!haveClient || !rmClient.Client ||
         rmClient.Client == engine->GspClientHandle) {
+        static ULONG aliasSameLog;
+        if (aliasSameLog++ < 8U) {
+            LogStr("NVX [PRESENT-ALIAS]: no alias needed id="); LogHex(saved->Id);
+            LogStr(" haveClient="); LogHex(haveClient);
+            LogStr(" client="); LogHex(haveClient ? rmClient.Client : 0);
+            LogStr(" boot="); LogHex(engine->GspClientHandle); LogStr("\n");
+        }
         *kernelGpuVa = saved->GpuVa;
         return saved->GpuVa != 0;
     }
@@ -2221,7 +2508,9 @@ static BOOLEAN Nvx3dEnsureKernelGartAlias(PNVX_DEVICE_EXTENSION engine,
     virtAlloc.owner = HEAP_OWNER_RM_KERNEL_CLIENT;
     virtAlloc.type = NVOS32_TYPE_IMAGE;
     virtAlloc.size = saved->Bytes;
-    virtAlloc.alignment = saved->Alignment >= 0x1000U ? saved->Alignment : 0x1000U;
+    /* 64 KiB minimum: the boot-channel C797 clear needs a 64 KiB-aligned
+       color target, and larger alignment is harmless for CE copies. */
+    virtAlloc.alignment = saved->Alignment >= 0x10000U ? saved->Alignment : 0x10000U;
     virtAlloc.attr = (NVOS32_ATTR_PAGE_SIZE_4KB << 23) |
                      (NVOS32_ATTR_LOCATION_PCI << 25) |
                      (NVOS32_ATTR_PHYSICALITY_NONCONTIGUOUS << 27);
@@ -4122,6 +4411,18 @@ static BOOLEAN Nvx3dFreeBuffer(PNVX_DEVICE_EXTENSION engine,ULONG64 id,
                 saved.UserVirtual=NULL;
                 saved.UserMapMdl=NULL;
             }
+            if(saved.RmImported) {
+                /* The client owns the RM object: drop only our kernel CPU
+                   view of it (the CE alias is released below). */
+                if(!rmGone&&saved.SystemVirtual) {
+                    NVOS34_PARAMETERS unmap;
+                    VideoPortZeroMemory(&unmap,sizeof(unmap));
+                    unmap.hClient=rmClient.Client;unmap.hDevice=rmClient.Device;
+                    unmap.hMemory=saved.RmMemoryHandle;
+                    unmap.pLinearAddress=(NvP64)(ULONG_PTR)saved.SystemVirtual;
+                    Nv04UnmapMemoryKernel(&unmap);
+                }
+            } else
             if(!rmGone && saved.RmMemoryHandle) {
                 g_Nvx3dOpenRmLastStatus=0;
                 if(!Nvx3dOpenRmFreeHandle(rmClient.Client,rmClient.Device,
@@ -4434,6 +4735,25 @@ static BOOLEAN Nvx3dOpenGraphicsClient(PNVX_DEVICE_EXTENSION engine,
     __sync_lock_release(&Nvx3dClientLifecycleBusy);
     return ok;
 }
+/* A bounded diagnostic submit from a client that never leased a channel:
+   OpenRM work must run on the client's own channel, so open it exactly as a
+   CHANNEL_LEASE would. Session close retires it with the client. */
+static BOOLEAN Nvx3dEnsureClientGraphicsChannel(PNVX_DEVICE_EXTENSION engine,
+                                                ULONG64 token)
+{
+    NVX_3D_CHANNEL_LEASE lease;
+    if(!engine||!token) return FALSE;
+    if(NvxGspFindClientChannel(engine,token)) return TRUE;
+    VideoPortZeroMemory(&lease,sizeof(lease));
+    lease.Size=sizeof(lease);lease.Version=NVX_3D_ABI_VERSION;
+    lease.Operation=NVX_3D_CHANNEL_OPEN;lease.ClientToken=token;
+    if(!Nvx3dOpenGraphicsClient(engine,&lease)) {
+        LogStr("NVX [3D-SUBMIT]: on-demand GR channel open failed token=");
+        LogHex(token);LogStr("\n");
+        return FALSE;
+    }
+    return NvxGspFindClientChannel(engine,token)!=NULL;
+}
 static BOOLEAN Nvx3dCloseGraphicsClient(PNVX_DEVICE_EXTENSION engine,ULONG64 token)
 {
     BOOLEAN ok;
@@ -4470,6 +4790,69 @@ static BOOLEAN Nvx3dProcessIsGone(ULONG pid)
     exitStatus=PsGetProcessExitStatus(process);
     (void)ObfDereferenceObject(process);
     return exitStatus!=(LONG)0x103; /* STATUS_PENDING: still running */
+}
+
+/* User RM roots by owning process. Linux RM frees a process's clients when
+ * its device fd closes; XP has no such hook, so a killed or crashed program
+ * kept its RM client and every BAR1 mapping under it (later processes then
+ * got NV_ERR_NO_MEMORY from 2 MiB VRAM maps). Slots are claimed and released
+ * with atomic exchanges; the RMAPI escape runs concurrently per process. */
+#define NVX_USER_RM_ROOT_SLOTS 128
+static volatile LONG g_NvxUserRmRoot[NVX_USER_RM_ROOT_SLOTS];
+static volatile LONG g_NvxUserRmRootPid[NVX_USER_RM_ROOT_SLOTS];
+
+VOID Nvx3dTrackUserRmRoot(ULONG rootHandle, ULONG processId)
+{
+    ULONG i;
+    if(!rootHandle||!processId) return;
+    for(i=0;i<NVX_USER_RM_ROOT_SLOTS;i++) {
+        if(__sync_val_compare_and_swap(&g_NvxUserRmRootPid[i],0,
+                                       (LONG)processId)==0) {
+            g_NvxUserRmRoot[i]=(LONG)rootHandle;
+            return;
+        }
+    }
+    LogStr("NVX [RM-ROOT]: track table full root=");LogHex(rootHandle);
+    LogStr("\n");
+}
+
+VOID Nvx3dForgetUserRmRoot(ULONG rootHandle)
+{
+    ULONG i;
+    if(!rootHandle) return;
+    for(i=0;i<NVX_USER_RM_ROOT_SLOTS;i++)
+        if(g_NvxUserRmRoot[i]==(LONG)rootHandle&&
+           __sync_val_compare_and_swap(&g_NvxUserRmRoot[i],(LONG)rootHandle,
+                                       0)==(LONG)rootHandle) {
+            __sync_lock_test_and_set(&g_NvxUserRmRootPid[i],0);
+            return;
+        }
+}
+
+static void Nvx3dReapDeadRmRoots(void)
+{
+    ULONG i,checkedPid=0;
+    BOOLEAN checkedGone=FALSE;
+    ULONG current=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+    for(i=0;i<NVX_USER_RM_ROOT_SLOTS;i++) {
+        ULONG pid=(ULONG)g_NvxUserRmRootPid[i];
+        ULONG root=(ULONG)g_NvxUserRmRoot[i];
+        BOOLEAN freed;
+        if(!pid||!root||pid==current) continue;
+        if(pid!=checkedPid) {
+            checkedPid=pid;
+            checkedGone=Nvx3dProcessIsGone(pid);
+        }
+        if(!checkedGone) continue;
+        if(__sync_val_compare_and_swap(&g_NvxUserRmRoot[i],(LONG)root,0)!=
+           (LONG)root)
+            continue;
+        __sync_lock_test_and_set(&g_NvxUserRmRootPid[i],0);
+        freed=Nvx3dOpenRmFreeHandle(root,root,root);
+        LogStr("NVX [RM-ROOT]: freed root of exited pid=");LogHex(pid);
+        LogStr(" root=");LogHex(root);LogStr(" ok=");LogHex(freed);
+        LogStr("\n");
+    }
 }
 
 /* Programs that exit or crash without IOCTL_NVX_3D_CLIENT_CLOSE would pin
@@ -4543,9 +4926,15 @@ static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine)
                 sizeof(engine->Nvx3dClientSessions[i]));
         Nvx3dUnlockBuffers();
     }
+    /* After the sessions: their channels/buffers are gone, so the RM roots
+     * (and their BAR1/user mappings) can be torn down last. */
+    Nvx3dReapDeadRmRoots();
 }
 #else
 static void Nvx3dReapDeadClients(PNVX_DEVICE_EXTENSION engine){(void)engine;}
+VOID Nvx3dTrackUserRmRoot(ULONG rootHandle, ULONG processId)
+{ (void)rootHandle; (void)processId; }
+VOID Nvx3dForgetUserRmRoot(ULONG rootHandle) { (void)rootHandle; }
 #endif
 
 #if defined(NVX_NT31)
@@ -4581,6 +4970,7 @@ BOOLEAN NTAPI HwVidStartIO(
 
     if (RequestPacket->IoControlCode == IOCTL_NVX_3D_SUBMIT ||
         RequestPacket->IoControlCode == IOCTL_NVX_3D_WAIT_FENCE ||
+        RequestPacket->IoControlCode == IOCTL_NVX_3D_NVK_WAIT ||
         RequestPacket->IoControlCode == 0x00230810UL) {
         return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
     }
@@ -4613,6 +5003,7 @@ BOOLEAN NTAPI HwVidStartIO(
         : "ecx", "edx", "esi", "memory", "cc");
     if (RequestPacket->IoControlCode == IOCTL_NVX_3D_SUBMIT ||
         RequestPacket->IoControlCode == IOCTL_NVX_3D_WAIT_FENCE ||
+        RequestPacket->IoControlCode == IOCTL_NVX_3D_NVK_WAIT ||
         RequestPacket->IoControlCode == 0x00230810UL) {
         return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
     }
@@ -4671,7 +5062,17 @@ BOOLEAN NTAPI HwVidStartIO(
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_UPLOAD_BUFFER &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_DOWNLOAD_BUFFER &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_WAIT_FENCE &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_3D_NVK_EXEC &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_3D_NVK_WAIT &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_3D_IMPORT_RM &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_MAP_BUFFER &&
+       /* OpenRM RM-API calls (~8 per frame under NVK) and cursor move/shape:
+          one serial line each cost ~80% of a Win98 guest's CPU (the 16550
+          THRE poll), and 3DMark03 ran at 44 FPS instead of >100. */
+       (NVX_TRACE_HOTPATH ||
+        (RequestPacket->IoControlCode!=0x0023086CUL &&
+         RequestPacket->IoControlCode!=0x00230880UL &&
+         RequestPacket->IoControlCode!=0x00230884UL)) &&
        (NVX_TRACE_HOTPATH ||
         RequestPacket->IoControlCode!=IOCTL_NVX_3D_FREE_BUFFER)) {
         LogStr("NVX: HwVidStartIO IoControlCode: ");
@@ -5165,11 +5566,28 @@ BOOLEAN NTAPI HwVidStartIO(
                    engine->Nvx3dBuffers[j].ClientToken==request.ClientToken)
                     busy=TRUE;
         }
+#if defined(NVX_OPENRM_OS_WIN98)
+        /* Win98 has no process-exit RM teardown: a killed program's RM
+         * client (and every ring-3 shared-arena mapping under it) would
+         * outlive it. Free the bound client with the session; the user
+         * side tolerates the client already being gone. */
+        ULONG rmRootToFree=0;
+        if(found&&!busy)
+            rmRootToFree=engine->Nvx3dClientSessions[i].OpenRmClientHandle;
+#endif
         if(found&&!busy) {
             VideoPortZeroMemory(&engine->Nvx3dClientSessions[i],
                                 sizeof(engine->Nvx3dClientSessions[i]));
         }
         Nvx3dUnlockBuffers();
+#if defined(NVX_OPENRM_OS_WIN98)
+        if(rmRootToFree) {
+            BOOLEAN freed=Nvx3dOpenRmFreeHandle(rmRootToFree,rmRootToFree,
+                                                rmRootToFree);
+            LogStr("NVX [3D-SESSION]: freed RM client ");LogHex(rmRootToFree);
+            LogStr(" ok=");LogHex(freed);LogStr("\n");
+        }
+#endif
         (void)closeFailed;
         status=found&&!busy?NO_ERROR:ERROR_BUSY;
         if(status==NO_ERROR)
@@ -5245,6 +5663,7 @@ BOOLEAN NTAPI HwVidStartIO(
             status = ERROR_DEV_NOT_EXIST;
             break;
         }
+        (void)NvxNt31AttachOpenRm(devExt);
 #endif
 #if !defined(NVX_NT31)
         if (devExt->IsSecondaryDisplay && devExt->NumModes == 0) {
@@ -5273,6 +5692,7 @@ BOOLEAN NTAPI HwVidStartIO(
             status = ERROR_DEV_NOT_EXIST;
             break;
         }
+        (void)NvxNt31AttachOpenRm(devExt);
 #endif
 #if !defined(NVX_NT31)
         if (devExt->IsSecondaryDisplay && devExt->NumModes == 0) {
@@ -5504,6 +5924,20 @@ BOOLEAN NTAPI HwVidStartIO(
                 if (modeBytes > maxSurfaceBytes)
                     maxSurfaceBytes = modeBytes;
             }
+#if NVX_ENABLE_EXPERIMENTAL_XP_D3D9_HEAP
+            if (maxSurfaceBytes > 0xffffffffULL -
+                    NVX_XP_D3D9_OFFSCREEN_HEAP_BYTES) {
+                status = ERROR_INSUFFICIENT_BUFFER;
+                break;
+            }
+            maxSurfaceBytes += NVX_XP_D3D9_OFFSCREEN_HEAP_BYTES;
+            if (maxSurfaceBytes > 0xffffffffULL) {
+                status = ERROR_INSUFFICIENT_BUFFER;
+                break;
+            }
+            length = (ULONG)maxSurfaceBytes;
+            requestedLength = length;
+#endif
             /* A slot created earlier (e.g. by the modeset) only has to hold
                the current mode. */
             if (!nvx_openrm_alloc_scanout(rmOwner, slot, maxSurfaceBytes,
@@ -5557,7 +5991,11 @@ BOOLEAN NTAPI HwVidStartIO(
             memInfo->VideoRamBase = mappedVirtual;
             memInfo->VideoRamLength = length;
             memInfo->FrameBufferBase = mappedVirtual;
+#if NVX_ENABLE_EXPERIMENTAL_XP_D3D9_HEAP
+            memInfo->FrameBufferLength = length;
+#else
             memInfo->FrameBufferLength = requestedLength;
+#endif
             devExt->FramebufferVirtual = mappedVirtual;
             if (!devExt->IsSecondaryDisplay) {
                 LogStr("NVX [NVKMS]: primary framebuffer mapped to registered RM surface.\n");
@@ -5946,6 +6384,20 @@ BOOLEAN NTAPI HwVidStartIO(
             /* WDDM reuses its staging band right away: finish the copy first. */
             if(isWddm&&!Nvx3dWaitBufferCopy(engine,saved.Id,saved.ClientToken))
                 status=ERROR_DEVICE_NOT_READY;
+            if(!isWddm) {
+                /* Zink/nouveau present ring buffers: the GPU renders the next
+                   frame into a staging slot while this copy is in flight, and
+                   reuses a slot two frames later. The copy engine retires in
+                   order, so waiting for the previous present's copy here
+                   guarantees a slot is idle before it is overwritten (torn,
+                   partly rendered frames otherwise). Usually already done. */
+                static ULONG64 s_prevPresentId,s_prevPresentToken;
+                if(s_prevPresentId&&s_prevPresentId!=saved.Id)
+                    (void)Nvx3dWaitBufferCopy(engine,s_prevPresentId,
+                                              s_prevPresentToken);
+                s_prevPresentId=saved.Id;
+                s_prevPresentToken=saved.ClientToken;
+            }
             if(samplePixels) {
                 ULONG scanoutHash=0;
                 BOOLEAN completed=Nvx3dWaitBufferCopy(engine,saved.Id,saved.ClientToken);
@@ -7381,17 +7833,29 @@ BOOLEAN NTAPI HwVidStartIO(
         if(entry) readbackOwner=entry->ClientToken;
         Nvx3dUnlockBuffers();
         if(!readbackOwner||!Nvx3dLockBuffers()) {
+            LogStr("NVX [3D-READBACK]: no owner id=");LogHex(request.BufferId);
+            LogStr("\n");
             status=ERROR_DEVICE_NOT_READY;break;
         }
         entry=Nvx3dFindBuffer(engine,request.BufferId);
         if(!entry||entry->Busy||
            !Nvx3dValidateReadback(&request,
                RequestPacket->OutputBufferLength,entry->Bytes)) {
+            LogStr("NVX [3D-READBACK]: rejected id=");LogHex(request.BufferId);
+            LogStr(" found=");LogHex(entry!=NULL);
+            LogStr(" busy=");LogHex(entry?entry->Busy:0);
+            LogStr(" bytes=");LogHex(entry?entry->Bytes:0);
+            LogStr(" out=");LogHex(RequestPacket->OutputBufferLength);
+            LogStr(" req=");LogHex(request.Width);LogStr("x");LogHex(request.Height);
+            LogStr("\n");
             Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
         }
         if(entry->Usage&NVX_3D_USAGE_COLOR_TARGET) {
             if(request.Reserved[0]>=entry->Width||
                request.Reserved[1]>=entry->Height) {
+                LogStr("NVX [3D-READBACK]: tile origin out of range x=");
+                LogHex(request.Reserved[0]);LogStr(" y=");LogHex(request.Reserved[1]);
+                LogStr("\n");
                 Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
             }
         } else if(request.Reserved[0]||request.Reserved[1]) {
@@ -7408,18 +7872,37 @@ BOOLEAN NTAPI HwVidStartIO(
                         mapCpu.hMemory = saved.RmMemoryHandle;
             mapCpu.length = saved.Bytes;
             (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
+            if (mapCpu.status == NV_ERR_OBJECT_NOT_FOUND) {
+                /* Session-client allocation (not visible to the boot client):
+                   map it through the owning session client instead. */
+                NVX_OPENRM_CLIENT_HANDLES h;
+                BOOLEAN haveSession = FALSE;
+                if (Nvx3dLockBuffers()) {
+                    haveSession = Nvx3dGetOpenRmClientLocked(engine,
+                        saved.ClientToken, &h);
+                    Nvx3dUnlockBuffers();
+                }
+                if (haveSession && h.Client) {
+                    mapCpu.hClient = h.Client; mapCpu.hDevice = h.Subdevice;
+                    mapCpu.status = 0; mapCpu.pLinearAddress = 0;
+                    (void)Nvx3dMapOpenRmMemoryKernel(&mapCpu);
+                }
+            }
             if (!mapCpu.status && mapCpu.pLinearAddress) {
                 VideoPortMoveMemory(RequestPacket->OutputBuffer,
                     (PVOID)(ULONG_PTR)mapCpu.pLinearAddress, NVX_3D_READBACK_BYTES);
                 VideoPortZeroMemory(&unmapCpu, sizeof(unmapCpu));
-                {ULONG rmCli,rmSub;Nvx3dBufferRmHandles(engine,saved.ClientToken,&rmCli,&rmSub);
-            unmapCpu.hClient = rmCli; unmapCpu.hDevice = rmSub;}
+                unmapCpu.hClient = mapCpu.hClient; unmapCpu.hDevice = mapCpu.hDevice;
                 unmapCpu.hMemory = saved.RmMemoryHandle;
                 unmapCpu.pLinearAddress = mapCpu.pLinearAddress;
                 Nv04UnmapMemoryKernel(&unmapCpu);
                 status = NO_ERROR;
                 statusBlock->Information = NVX_3D_READBACK_BYTES;
             } else {
+                LogStr("NVX [3D-READBACK]: RM CPU map failed st=");
+                LogHex(mapCpu.status);LogStr(" id=");LogHex(saved.Id);
+                LogStr(" mem=");LogHex(saved.RmMemoryHandle);
+                LogStr(" bytes=");LogHex(saved.Bytes);LogStr("\n");
                 status = ERROR_DEVICE_NOT_READY;
             }
         } else
@@ -8233,6 +8716,20 @@ submit_batch_done:
                 statusBlock->Information=sizeof(request);status=NO_ERROR;
                 engine->GspGraphicsUserSubmitReady=TRUE;
             }
+        } else if(request.Operation==NVX_3D_SUBMIT_CLEAR_COLOR_TARGET&&
+                  engine->OpenRmLifecycleState&&saved.RmMemoryHandle&&
+                  request.ClientToken&&
+                  Nvx3dEnsureClientGraphicsChannel(engine,request.ClientToken)&&
+                  NvxGspSubmitClientColorTargetClear(engine,request.ClientToken,
+                      saved.GpuVa,saved.Bytes,saved.Width,saved.Height,
+                      saved.TileMode,request.Color,fenceValue)) {
+            /* OpenRM: clear on the client's own channel so the fence is
+               owned by that channel and the target is in its VA space. */
+            request.Reserved[0]=0;
+            request.FenceValue=fenceValue;
+            VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
+            statusBlock->Information=sizeof(request);status=NO_ERROR;
+            engine->GspGraphicsUserSubmitReady=TRUE;
         } else if(request.Operation==NVX_3D_SUBMIT_CLEAR_COLOR_TARGET) {
             ULONG matchingSamples=0;
             if(!NvxGspSubmitUserColorTargetClear(engine,saved.GpuVa,
@@ -8246,9 +8743,47 @@ submit_batch_done:
                 statusBlock->Information=sizeof(request);status=NO_ERROR;
                 engine->GspGraphicsUserSubmitReady=TRUE;
             }
+        } else if(engine->OpenRmLifecycleState&&saved.RmMemoryHandle&&
+                  request.ClientToken&&
+                  Nvx3dEnsureClientGraphicsChannel(engine,request.ClientToken)&&
+                  NvxGspSubmitClientUserClear(engine,request.ClientToken,
+                      saved.GpuVa,saved.Bytes,request.Color,fenceValue)) {
+            /* Executed on the client's own channel (its VA space); verify
+               through a CPU map of the RM allocation. */
+            NVOS33_PARAMETERS mapCpu;
+            ULONG matchingPixels=0;
+            if(Nvx3dMapBufferForRead(engine,&saved,0,saved.Bytes<0x1000U?
+                                     saved.Bytes:0x1000U,&mapCpu)) {
+                matchingPixels=NvxGspCountUserClearPixels(
+                    (const volatile UCHAR *)(ULONG_PTR)mapCpu.pLinearAddress,
+                    request.Color);
+                Nvx3dUnmapBufferForRead(&saved,&mapCpu);
+            } else {
+                LogStr("NVX [3D-SUBMIT]: clear verify map failed st=");
+                LogHex(mapCpu.status);LogStr("\n");
+            }
+            if(matchingPixels!=1024U) {
+                LogStr("NVX [3D-SUBMIT]: client-channel clear matched=");
+                LogHex(matchingPixels);LogStr("\n");
+            }
+            request.Reserved[0]=matchingPixels;
+            request.FenceValue=fenceValue;
+            VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
+            statusBlock->Information=sizeof(request);status=NO_ERROR;
+            engine->GspGraphicsUserSubmitReady=TRUE;
         } else {
             ULONG matchingPixels=0;
-            if(!NvxGspSubmitUserClear(engine,saved.GpuVa,request.Color,
+            ULONG64 clearVa=saved.GpuVa;
+            /* The OpenRM clear runs on the kernel boot channel, whose VA space
+               is not the client's: address the buffer through its kernel
+               alias (as PRESENT_COPY does), or the clear lands elsewhere. */
+            if(engine->OpenRmLifecycleState&&saved.RmApiOwned&&
+               !Nvx3dEnsureKernelGartAlias(engine,&saved,&clearVa)) {
+                LogStr("NVX [3D-SUBMIT]: no kernel alias for clear id=");
+                LogHex(saved.Id);LogStr("\n");
+                clearVa=0;
+            }
+            if(!clearVa||!NvxGspSubmitUserClear(engine,clearVa,request.Color,
                                       fenceValue,&matchingPixels)) {
                 status=ERROR_DEVICE_NOT_READY;
             } else {
@@ -8311,6 +8846,228 @@ submit_batch_done:
             status=ERROR_DEVICE_NOT_READY;break;
         }
         Nvx3dReapPendingBatches(engine);
+        request.Status=0;
+        VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
+        statusBlock->Information=sizeof(request);status=NO_ERROR;
+        break;
+    }
+
+    /* NVK-style raw submit. Pushbuffers are already in the client's GPU VA
+     * space, so this only validates framing/ranges and appends GPFIFO entries;
+     * the validated NVC0 batch path above is unchanged. */
+    case IOCTL_NVX_3D_IMPORT_RM: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_3D_IMPORT_RM request;
+        NVX_OPENRM_CLIENT_HANDLES rmClient;
+        NVOS33_PARAMETERS mapCpu;
+        PNVX_3D_USER_BUFFER_ENTRY entry;
+        ULONG i,slot=NVX_3D_USER_BUFFER_SLOTS;
+        ULONG64 id;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(request)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!engine||!engine->OpenRmLifecycleState||
+           !Nvx3dValidateImportRm(&request)||!Nvx3dLockBuffers()) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        if(!Nvx3dClientAcceptsWorkLocked(engine,request.ClientToken)||
+           !Nvx3dGetOpenRmClientLocked(engine,request.ClientToken,&rmClient)) {
+            Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
+        }
+        for(i=0;i<NVX_3D_USER_BUFFER_SLOTS;i++)
+            if(!engine->Nvx3dBuffers[i].Id) {slot=i;break;}
+        if(slot==NVX_3D_USER_BUFFER_SLOTS) {
+            Nvx3dUnlockBuffers();status=ERROR_NOT_ENOUGH_MEMORY;break;
+        }
+        id=++engine->Nvx3dNextBufferId;
+        if(!id) id=++engine->Nvx3dNextBufferId;
+        entry=&engine->Nvx3dBuffers[slot];
+        VideoPortZeroMemory(entry,sizeof(*entry));
+        entry->Id=id;entry->Busy=TRUE; /* reserve the slot */
+        Nvx3dUnlockBuffers();
+
+        /* Kernel CPU view through the owning session client: the present
+           path samples pixels from SystemVirtual. The RM object stays the
+           client's; the CE alias is made lazily by PRESENT_BATCH. */
+        VideoPortZeroMemory(&mapCpu,sizeof(mapCpu));
+        mapCpu.hClient=rmClient.Client;mapCpu.hDevice=rmClient.Device;
+        mapCpu.hMemory=request.RmMemory;mapCpu.length=request.Bytes;
+        if(!Nvx3dMapOpenRmMemoryKernel(&mapCpu)) {
+            LogStr("NVX [3D-IMPORT]: CPU map failed st=");LogHex(mapCpu.status);
+            LogStr(" mem=");LogHex(request.RmMemory);LogStr("\n");
+            if(Nvx3dLockBuffers()) {
+                entry=Nvx3dFindBuffer(engine,id);
+                if(entry) VideoPortZeroMemory(entry,sizeof(*entry));
+                Nvx3dUnlockBuffers();
+            }
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        if(!Nvx3dLockBuffers()) {status=ERROR_DEVICE_NOT_READY;break;}
+        entry=Nvx3dFindBuffer(engine,id);
+        if(!entry) {Nvx3dUnlockBuffers();status=ERROR_DEVICE_NOT_READY;break;}
+        entry->Bytes=request.Bytes;
+        entry->Usage=NVX_3D_USAGE_GART_BUFFER;
+        entry->RequestUsage=NVX_3D_USAGE_GART_BUFFER;
+        entry->Alignment=0x10000U;
+        entry->RmMemoryHandle=request.RmMemory;
+        entry->RmApiOwned=TRUE;
+        entry->RmImported=TRUE;
+        entry->RmMemoryRegistered=TRUE;
+        entry->GpuVa=request.GpuVa?request.GpuVa:0x1000ULL; /* client VA, informational */
+        entry->RmGpuVa=request.GpuVa;
+        entry->SystemVirtual=(PVOID)(ULONG_PTR)mapCpu.pLinearAddress;
+        entry->ClientToken=request.ClientToken;
+        entry->Busy=FALSE;
+        Nvx3dUnlockBuffers();
+        {
+            static ULONG s_importLog;
+            if(s_importLog++<8U) {
+                LogStr("NVX [3D-IMPORT]: id=");LogHex(id);
+                LogStr(" mem=");LogHex(request.RmMemory);
+                LogStr(" bytes=");LogHex(request.Bytes);LogStr("\n");
+            }
+        }
+        request.BufferId=id;
+        VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
+        statusBlock->Information=sizeof(request);status=NO_ERROR;
+        break;
+    }
+
+    case IOCTL_NVX_3D_NVK_EXEC: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_3D_NVK_EXEC header;
+        NVX_3D_NVK_EXEC_RESULT result;
+        NVX_3D_NVK_EXEC_ENTRY entries[NVX_3D_NVK_MAX_ENTRIES];
+        NVX_GR_CLIENT_CHANNEL *channel=NULL;
+        uint32_t requiredBytes;
+        ULONG64 fenceValue=0;
+        ULONG retry;
+        BOOLEAN reserved=FALSE,submitted;
+        status=ERROR_DEVICE_NOT_READY;
+        if(engine&&engine->OpenRmLifecycleState&&!engine->OpenRmGpuStateReady) {
+            LogStr("NVX [NVK-EXEC]: OpenRM GPU state is not loaded.\n");
+            break;
+        }
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength<sizeof(header)||
+           RequestPacket->InputBufferLength>sizeof(header)+
+               NVX_3D_NVK_MAX_ENTRIES*sizeof(NVX_3D_NVK_EXEC_ENTRY)||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(result)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&header,RequestPacket->InputBuffer,sizeof(header));
+        if(!Nvx3dNvkExecRequiredBytes(&header,&requiredBytes)||
+           requiredBytes!=RequestPacket->InputBufferLength) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(entries,
+            (PUCHAR)RequestPacket->InputBuffer+sizeof(header),
+            header.Count*sizeof(NVX_3D_NVK_EXEC_ENTRY));
+        if(!Nvx3dValidateNvkExecEntries(entries,header.Count)||!engine) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        /* Same client-reservation protocol as SUBMIT_BATCH; concurrent NVK
+         * queues share one channel, so wait (bounded) instead of failing. */
+        for(retry=0;retry<2000U;retry++) {
+            if(!Nvx3dLockBuffers()) {status=ERROR_INVALID_PARAMETER;break;}
+            channel=NvxGspFindClientChannel(engine,header.ClientToken);
+            if(!Nvx3dClientAcceptsWorkLocked(engine,header.ClientToken)||
+               !channel||!channel->Ready||channel->Faulted||
+               !channel->OpenRmObjects) {
+                LogStr("NVX [NVK-EXEC]: client rejected accepts=");
+                LogHex(Nvx3dClientAcceptsWorkLocked(engine,header.ClientToken));
+                LogStr(" ch=");LogHex(channel?1U:0U);
+                LogStr(" ready=");LogHex(channel?channel->Ready:0U);
+                LogStr(" faulted=");LogHex(channel?channel->Faulted:0U);
+                LogStr(" openrm=");LogHex(channel?channel->OpenRmObjects:0U);
+                LogStr("\n");
+                Nvx3dUnlockBuffers();status=ERROR_DEVICE_NOT_READY;channel=NULL;
+                break;
+            }
+            if(!channel->Submitting) {
+                channel->Submitting=TRUE;reserved=TRUE;
+                Nvx3dUnlockBuffers();
+                break;
+            }
+            Nvx3dUnlockBuffers();
+            status=ERROR_BUSY;
+            VideoPortStallExecution(50U);
+        }
+        if(!reserved) {LogStr("NVX [NVK-EXEC]: not reserved status=");LogHex(status);LogStr("\n");break;}
+        submitted=NvxGspSubmitNvkExec(engine,header.ClientToken,entries,
+                                      header.Count,&fenceValue);
+        if(Nvx3dLockBuffers()) {
+            channel->Submitting=FALSE;
+            Nvx3dUnlockBuffers();
+        }
+        if(!submitted) {status=ERROR_DEVICE_NOT_READY;break;}
+        result.Size=sizeof(result);
+        result.Version=NVX_3D_ABI_VERSION;
+        result.FenceValue=fenceValue;
+        result.CompletedFence=channel->CompletedFence;
+        VideoPortMoveMemory(RequestPacket->OutputBuffer,&result,sizeof(result));
+        statusBlock->Information=sizeof(result);status=NO_ERROR;
+        break;
+    }
+
+    case IOCTL_NVX_3D_NVK_WAIT: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_3D_NVK_WAIT request;
+        NVX_GR_CLIENT_CHANNEL *channel;
+        ULONG fenceSlot;
+        BOOLEAN retired=FALSE,tracked=FALSE;
+        if(!RequestPacket->InputBuffer||
+           RequestPacket->InputBufferLength!=sizeof(request)||
+           !RequestPacket->OutputBuffer||
+           RequestPacket->OutputBufferLength<sizeof(request)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!engine||!Nvx3dValidateNvkWait(&request)||!Nvx3dLockBuffers()) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        fenceSlot=(ULONG)(request.FenceValue%NVX_3D_FENCE_TRACK_SLOTS);
+        channel=NvxGspFindClientChannel(engine,request.ClientToken);
+        if(Nvx3dClientSessionActiveLocked(engine,request.ClientToken)&&channel) {
+            /* A fence the channel already retired may have lost its tracking
+             * slot to a newer fence; per-channel completion is monotonic. */
+            retired=channel->CompletedFence>=request.FenceValue;
+            tracked=engine->Nvx3dFenceSequence[fenceSlot]==request.FenceValue&&
+                    engine->Nvx3dFenceOwner[fenceSlot]==request.ClientToken;
+        }
+        Nvx3dUnlockBuffers();
+        if(!retired&&!tracked) {status=ERROR_INVALID_PARAMETER;break;}
+        if(!retired&&
+           !NvxGspWaitUserFence(engine,request.FenceValue,request.TimeoutMs)) {
+            static ULONG s_nvkWaitFailLogs;
+            /* Timed waits only: TimeoutMs=0 is a completion poll. */
+            if(request.TimeoutMs&&s_nvkWaitFailLogs<24U&&channel&&
+               channel->Virtual&&channel->UserdOffset) {
+                volatile ULONG *userd=(volatile ULONG *)
+                    (channel->UserdMapping?channel->UserdMapping:
+                     ((PUCHAR)channel->Virtual+channel->UserdOffset));
+                s_nvkWaitFailLogs++;
+                LogStr("NVX [NVK-WAIT]: timeout fence=");LogHex(request.FenceValue);
+                LogStr(" ms=");LogHex(request.TimeoutMs);
+                LogStr(" observed=");LogHex(((volatile ULONG *)((PUCHAR)
+                    channel->Virtual+0x5000+fenceSlot*sizeof(ULONG)))[0]);
+                LogStr(" completed=");LogHex(channel->CompletedFence);
+                LogStr(" last=");LogHex(channel->LastFence);
+                LogStr(" put=");LogHex(channel->Put);
+                LogStr(" gpGet=");LogHex(userd[NVX_RM_USERD_GP_GET_OFFSET/4]);
+                LogStr(" gpPut=");LogHex(userd[NVX_RM_USERD_GP_PUT_OFFSET/4]);
+                LogStr(" faulted=");LogHex(channel->Faulted);LogStr("\n");
+            }
+            status=ERROR_DEVICE_NOT_READY;break;
+        }
         request.Status=0;
         VideoPortMoveMemory(RequestPacket->OutputBuffer,&request,sizeof(request));
         statusBlock->Information=sizeof(request);status=NO_ERROR;
@@ -8441,7 +9198,8 @@ submit_batch_done:
     }
 #endif
 #ifdef NVX_OPENRM_OS_WIN98
-    if (status != NO_ERROR && RequestPacket->IoControlCode != IOCTL_NVX_3D_WAIT_FENCE) {
+    if (status != NO_ERROR && RequestPacket->IoControlCode != IOCTL_NVX_3D_WAIT_FENCE &&
+        RequestPacket->IoControlCode != IOCTL_NVX_3D_NVK_WAIT) {
         static ULONG ioFailLog=0;
         if (ioFailLog++ < 80U) {
             LogStr("NVX [IOCTL-FAIL]: code=");LogHex(RequestPacket->IoControlCode);
@@ -8565,6 +9323,7 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
     ULONG status;
 #if defined(NVX_NT31)
     static ULONG nt31VideoPortLevel = 31;
+    NvxLogSerialInitialize();
 #endif
 
     LogStr("\n========================================\n");

@@ -2,7 +2,7 @@
 
 The diagrams and tables below describe the architecture across all driver targets, including the legacy framebuffer-only NT 3.1 path:
 
-- **XDDM** (`Windows XP x64` with WoW64, and native `Windows XP x86`)
+- **XDDM** (`Windows 2000/XP/2003 x64` with WoW64, and native `x86`)
 - **Windows 98 SE** (`9x`, experimental single-monitor OpenRM VxD)
 - **Windows NT 3.1** (`nt31`, ages2001 WINVBE framebuffer driver, with a separate experimental NVX miniport using NT4/NT31 shims)
 - **Windows NT 4.0** (`nt4`, early-stage XDDM compatibility shim)
@@ -14,8 +14,8 @@ OpenRM-backed targets share the OpenRM 535.113.01 core and GSP firmware (`gsp_ga
 
 | Target | Driver Model | Kernel Binary | Display / UMD Binary | 3D User-Mode Stack | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **XP x64** (+ WoW64) | XDDM | `nvxmp.sys` (64-bit) | `nvxdisp.dll` (64-bit), `nvxdisp32.dll` (32-bit WoW64) | `nvxogl64.dll` / `nvxogl32.dll` (Mesa), `mesa99.dll` (x86 Nine), WineD3D (x64 & x86 fallback) | Primary; RTX 3070 WGL/3DMark05 passed, GTX 1660 `.509` 3D under diagnosis |
-| **XP x86** (native) | XDDM | `nvxmp.sys` (`nvxmp32.sys`) | `nvxdisp.dll` (`nvxdisp32.dll`) | `nvxogl32.dll` (Mesa), `mesa99.dll` (Nine), Wine9x D3D8/DDraw | RTX 3070 3DMark05 reported |
+| **Windows 2000/XP/2003 x64** (+ WoW64) | XDDM | `nvxmp.sys` (64-bit) | `nvxdisp.dll` (64-bit), `nvxdisp32.dll` (32-bit WoW64) | `nvxogl64.dll` / `nvxogl32.dll` (Mesa), `mesa99.dll` (x86 Nine), WineD3D (x64 & x86 fallback) | Primary; RTX 3070 XP x64 WGL/3DMark05 passed, GTX 1660 `.509` 3D under diagnosis |
+| **Windows 2000/XP/2003 x86** (native) | XDDM | `nvxmp.sys` (`nvxmp32.sys`) | `nvxdisp.dll` (`nvxdisp32.dll`) | `nvxogl32.dll` (Mesa), `mesa99.dll` (Nine), Wine9x D3D8/DDraw | RTX 3070 XP x86 3DMark05 reported |
 | **Windows 98 SE** | 9x (VxD + DIB) | `nvx.vxd` (32-bit LE, OpenRM 535) | `nvx.drv` (16-bit DIB, `DibEngine=0`) | `nvxogl32.dll` (Mesa, opt-in), `mesa99.dll` (Nine, `dist_win98/nine/`) | Experimental; boots OpenRM 535 + GDI shadow, NVKMS modeset & 3D incomplete (`softpipe` / `0x51`) |
 | **Windows NT 3.1** | Legacy VideoPort miniport + CSRSS display DDI | Default: ages2001 `WINVBE.SYS`; experimental: NVX miniport staged as `dist_nt31/NVX/WINVBE.SYS`, NT4 shim + NT31 compatibility shims | ages2001 `WINVBE.DLL` (NT3X CSRSS DDI) | — (VBE framebuffer only) | Experimental NVX path; build and NT 3.1 import audit passed, runtime unverified |
 | **Windows NT 4.0** | NT4 (XDDM + shim) | `nvxmp.sys` (`nvxmp32.sys`) + `nvx_nt4_shim.o` | `nvxdisp.dll` (`nvxdisp32.dll`) | — (no packaged 3D stack) | Early-stage; `videoprt.sys` export shims compile, runtime unvalidated |
@@ -150,7 +150,7 @@ flowchart TB
 
 Every application and user-mode DLL is 32-bit, and the kernel miniport is 32-bit. The build outputs `nvxmp32.sys` and `nvxdisp32.dll` are staged under the standard names `nvxmp.sys` and `nvxdisp.dll`; all user-mode graphics DLLs install in `Windows\System32`.
 
-The Microsoft-runtime XP D3D9 HAL prototype is separate from the application-facing Nine path shown above. Only the XP XDDM target can use Microsoft's supported D3D9 runtime: Microsoft's [DirectX 9.0b platform list](https://learn.microsoft.com/en-us/security-updates/SecurityBulletins/2003/ms03-030) excludes Windows NT 4.0, so NT4 stays on its existing older DirectX/OpenGL path rather than a D3D9 HAL. NT4's packaged `d3d9.dll` is the project's Wine/Nine application path, not Microsoft's D3D9 runtime. Both XP and NT4 display builds compile `src_disp/xddm_d3d9/xp_ddi.c`; the default path remains inert. An explicit `NVX_ENABLE_EXPERIMENTAL_XP_D3D9_DDI` build enables only XP context create/destroy callbacks, which use the separate, unbundled Nine worker. The worker and callback define are outside normal packaging. XP target transfer, draw callbacks, full D3D global capability data, and guest validation remain incomplete, so this slice is not yet a usable Microsoft D3D9 HAL.
+The Microsoft-runtime D3D9 HAL prototypes are separate from the application-facing Nine paths shown above. Windows 2000/XP XDDM uses Microsoft's supported D3D9 runtime; Win98 uses its DDI 8 Direct3D HAL, which is forward compatible with the DX9 runtime. Microsoft's [DirectX 9.0b platform list](https://learn.microsoft.com/en-us/security-updates/SecurityBulletins/2003/ms03-030) excludes Windows NT 4.0, and NT 3.1 has no Microsoft D3D9 runtime target, so both retain their existing older DirectX/OpenGL or framebuffer paths. NT4's packaged `d3d9.dll` is the project's Wine/Nine application path, not Microsoft's D3D9 runtime. The opt-in XP/2000 XDDM path in `src_disp/xddm_d3d9/` tracks `CreateSurfaceEx` handles, creates PID/PDEV-scoped contexts, and forwards bounded DP2 state, material/light, clear, texture upload, transform, and primitive commands through a separate user-mode Nine worker. Win98's `src_win98/nvx_d3d9/` helper implements its D3DHAL callbacks and calls Nine directly. Both advertise bounded fixed-function hardware transform and lighting. These paths remain experimental, outside the standard package path, and guest runtime behavior and scanout/readback are unverified. Their DDI/resource adapters stay separate from WDDM and from one another; only Nine-facing operations are shared.
 
 ---
 

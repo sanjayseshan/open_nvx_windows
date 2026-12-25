@@ -2486,13 +2486,26 @@ static BOOLEAN NvxOpenRmSubmitUserClear(PNVX_DEVICE_EXTENSION dev,ULONG64 dstVa,
        !dev->GspGpfifoVirtual||!dev->GspGpfifoGpuVa||
        !dev->GspChannelUserdVirtual||!dev->GspUserdVirtual||
        !dev->GspSubmitToken||!dev->GspGraphicsClassId||
-       !fenceValue||fenceValue>0xffffffffULL||(dstVa&0xffffULL))
+       !fenceValue||fenceValue>0xffffffffULL||(dstVa&0xffffULL)) {
+        LogStr("NVX [RM-CLEAR]: precondition failed chan=");
+        LogHex(dev?dev->GspChannelHandle:0);LogStr(" gpfifo=");
+        LogHex(dev&&dev->GspGpfifoVirtual?1:0);LogStr(" gpfifoVa=");
+        LogHex(dev?dev->GspGpfifoGpuVa:0);LogStr(" userd=");
+        LogHex(dev&&dev->GspChannelUserdVirtual?1:0);LogStr(" um=");
+        LogHex(dev&&dev->GspUserdVirtual?1:0);LogStr(" tok=");
+        LogHex(dev?dev->GspSubmitToken:0);LogStr(" class=");
+        LogHex(dev?dev->GspGraphicsClassId:0);LogStr(" dst=");
+        LogHex(dstVa);LogStr(" fence=");LogHex(fenceValue);LogStr("\n");
         return FALSE;
+    }
     for(wait=0;wait<20000;wait++) {
         if(!__sync_lock_test_and_set(&NvxGrUserSubmitBusy,1)) break;
         VideoPortStallExecution(10);
     }
-    if(wait==20000) return FALSE;
+    if(wait==20000) {
+        LogStr("NVX [RM-CLEAR]: submit lock timed out.\n");
+        return FALSE;
+    }
     base=(PUCHAR)dev->GspGpfifoVirtual;
     push=(PULONG)(base+0x4000UL);
     fence=(volatile ULONG *)(base+0x4F00UL);
@@ -2552,6 +2565,11 @@ static BOOLEAN NvxOpenRmSubmitUserClear(PNVX_DEVICE_EXTENSION dev,ULONG64 dstVa,
         VideoPortStallExecution(10);
     }
     if(fence[0]<(ULONG)fenceValue) {
+        LogStr("NVX [RM-CLEAR]: boot-channel clear fence timeout fence=");
+        LogHex(fenceValue);LogStr(" observed=");LogHex(fence[0]);
+        LogStr(" dst=");LogHex(dstVa);LogStr(" put=");
+        LogHex(dev->GspChannelPut);LogStr(" gpGet=");
+        LogHex(userd[NVX_RM_USERD_GP_GET_OFFSET/4]);LogStr("\n");
         __sync_lock_release(&NvxGrUserSubmitBusy);
         return FALSE;
     }
@@ -2564,6 +2582,11 @@ static BOOLEAN NvxOpenRmSubmitUserClear(PNVX_DEVICE_EXTENSION dev,ULONG64 dstVa,
         }
     }
     if(matchingPixels) *matchingPixels=matched;
+    if(matched!=1024U) {
+        LogStr("NVX [RM-CLEAR]: readback mismatch matched=");LogHex(matched);
+        LogStr(" color=");LogHex(color);LogStr(" first=");
+        LogHex(NvxGspReadBlockLinearPixel(readback,0,0,64));LogStr("\n");
+    }
     __sync_lock_release(&NvxGrUserSubmitBusy);
     return matched==1024U;
 }
@@ -2640,8 +2663,71 @@ BOOLEAN NvxGspSubmitNvc0ColorTargetClear(PVOID HwDeviceExtension,
  * profile against an owned BO. The kernel adds SET_OBJECT, idle, and release
  * semaphore methods; no caller-supplied method outside that profile reaches
  * the channel. */
+static BOOLEAN NvxGspSubmitClientGrStream(PVOID HwDeviceExtension,
+    ULONG64 clientToken,const uint32_t *nvc0Dwords,ULONG dwordCount,
+    ULONG64 fenceValue);
+
 BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
     const uint32_t *nvc0Dwords,ULONG64 fenceValue)
+{
+    return NvxGspSubmitClientGrStream(HwDeviceExtension,clientToken,
+        nvc0Dwords,NVX_3D_NVC0_CLEAR_DWORDS,fenceValue);
+}
+
+/* Bounded CLEAR_SURFACE of a 64x16 A8R8G8B8 block-linear target on the
+   requesting client's own OpenRM channel. The kernel boot channel lives in
+   another VA space, so it cannot address a session client's buffer. */
+BOOLEAN NvxGspSubmitClientUserClear(PVOID HwDeviceExtension,ULONG64 clientToken,
+    ULONG64 dstVa,ULONG bytes,ULONG color,ULONG64 fenceValue)
+{
+    return NvxGspSubmitClientColorTargetClear(HwDeviceExtension,clientToken,
+        dstVa,bytes,64U,16U,0U,color,fenceValue);
+}
+
+BOOLEAN NvxGspSubmitClientColorTargetClear(PVOID HwDeviceExtension,
+    ULONG64 clientToken,ULONG64 dstVa,ULONG bytes,ULONG width,ULONG height,
+    ULONG tileMode,ULONG color,ULONG64 fenceValue)
+{
+    /* Same validated 28-dword stream as the NVC0_CLEAR ABI test packet:
+       a fresh client channel has no color-target state, so set MEMORY
+       (one-GOB block linear), THIRD_DIMENSION and ARRAY_PITCH explicitly. */
+    uint32_t d[NVX_3D_NVC0_CLEAR_DWORDS];
+    if(!dstVa||(dstVa&0xffffULL)||bytes<0x1000U||!width||!height||
+       width>0x4000U||height>0x4000U||tileMode>0x70U) return FALSE;
+    d[0]=Nvx3dNvc0SeqHeader(0x0d80U,4U);
+    d[1]=NvxUnorm8ToFloatBits((color>>16)&0xffU);
+    d[2]=NvxUnorm8ToFloatBits((color>>8)&0xffU);
+    d[3]=NvxUnorm8ToFloatBits(color&0xffU);
+    d[4]=NvxUnorm8ToFloatBits((color>>24)&0xffU);
+    d[5]=Nvx3dNvc0SeqHeader(0x0ff4U,2U);d[6]=width<<16;d[7]=height<<16;
+    d[8]=Nvx3dNvc0SeqHeader(0x0d6cU,2U);d[9]=width<<16;d[10]=height<<16;
+    d[11]=Nvx3dNvc0SeqHeader(0x10f8U,1U);d[12]=0x10U;
+    d[13]=Nvx3dNvc0SeqHeader(0x121cU,1U);d[14]=1U;
+    d[15]=Nvx3dNvc0SeqHeader(0x0800U,9U);
+    d[16]=(uint32_t)(dstVa>>32);d[17]=(uint32_t)dstVa;
+    d[18]=width;d[19]=height;
+    d[20]=0xcfU;          /* A8R8G8B8 */
+    d[21]=tileMode;       /* block-linear block dimensions */
+    d[22]=1U;d[23]=bytes/4U;d[24]=0U;
+    d[25]=Nvx3dNvc0ImmediateHeader(0x15d0U,0U);
+    d[26]=Nvx3dNvc0NonIncHeader(0x19d0U,1U);
+    d[27]=0x3cU;          /* CLEAR_SURFACE RGBA, target 0 */
+    return NvxGspSubmitClientGrStream(HwDeviceExtension,clientToken,d,
+                                      NVX_3D_NVC0_CLEAR_DWORDS,fenceValue);
+}
+
+ULONG NvxGspCountUserClearPixels(const volatile UCHAR *bytes,ULONG color)
+{
+    ULONG i,matched=0;
+    if(!bytes) return 0;
+    for(i=0;i<1024U;i++)
+        if(NvxGspReadBlockLinearPixel(bytes,i%64U,i/64U,64)==color) matched++;
+    return matched;
+}
+
+static BOOLEAN NvxGspSubmitClientGrStream(PVOID HwDeviceExtension,
+    ULONG64 clientToken,const uint32_t *nvc0Dwords,ULONG dwordCount,
+    ULONG64 fenceValue)
 {
     PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)HwDeviceExtension;
     NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS faultInfo={0};
@@ -2657,17 +2743,20 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
     ULONG runlistBase,channelId,submitToken;
     ULONG *pPut;
 
-    if(!dev||!nvc0Dwords||!dev->GspInitialized||
-       dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued||
-       !dev->GspDmaVirtual||
-       !fenceValue||fenceValue>0xffffffffULL)
+    if(!dev||!nvc0Dwords||!fenceValue||fenceValue>0xffffffffULL) {
+        LogStr("NVX [NVC0-CLEAR]: invalid request fence=");
+        LogHex(fenceValue);LogStr("\n");
         return FALSE;
+    }
 
     for(wait=0;wait<20000;wait++) {
         if(!__sync_lock_test_and_set(&NvxGrUserSubmitBusy,1)) break;
         VideoPortStallExecution(10);
     }
-    if(wait==20000) return FALSE;
+    if(wait==20000) {
+        LogStr("NVX [NVC0-CLEAR]: submit lock timed out.\n");
+        return FALSE;
+    }
 
     /* OpenRM submits through the channel owned by the requesting client.
        Never borrow another application's channel for a diagnostic clear. */
@@ -2680,6 +2769,21 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
         LogStr("NVX [NVC0-CLEAR]: refusing non-owned channel token=");
         LogHex(clientToken);
         LogStr(channel?" not-ready\n":" no-channel\n");
+        __sync_lock_release(&NvxGrUserSubmitBusy);
+        return FALSE;
+    }
+    /* Legacy direct-GSP state only gates the legacy channel model. OpenRM
+       client channels submit through their own USERD/doorbell (as the batch
+       path does), so the hosted lifecycle must not require GspDmaVirtual. */
+    if(!channel->Virtual||!channel->GpuVa||
+       (!channel->OpenRmObjects&&(!dev->GspInitialized||
+        dev->GspGraphicsDeviceFaulted||dev->GspMmuFaultQueued||
+        !dev->GspDmaVirtual))) {
+        LogStr("NVX [NVC0-CLEAR]: channel unavailable openRm=");
+        LogHex(channel->OpenRmObjects);LogStr(" gspInit=");
+        LogHex(dev->GspInitialized);LogStr(" deviceFault=");
+        LogHex(dev->GspGraphicsDeviceFaulted);LogStr(" mmuFault=");
+        LogHex(dev->GspMmuFaultQueued);LogStr("\n");
         __sync_lock_release(&NvxGrUserSubmitBusy);
         return FALSE;
     }
@@ -2734,7 +2838,12 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
     (push[n++]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|((_c)<<16)|((_m)>>2))
     NVX_NATIVE_INCR(NVC56F_SET_OBJECT,1);
     push[n++]=channel->ObjectClasses[0];
-    for(i=0;i<NVX_3D_NVC0_CLEAR_DWORDS;i++)
+    if(dwordCount+16U>NVX_3D_MAX_PUSH_DWORDS) {
+        LogStr("NVX [NVC0-CLEAR]: stream too large.\n");
+        __sync_lock_release(&NvxGrUserSubmitBusy);
+        return FALSE;
+    }
+    for(i=0;i<dwordCount;i++)
         push[n++]=nvc0Dwords[i];
     NVX_NATIVE_INCR(waitForIdleMethod,1);
     push[n++]=0;
@@ -2746,6 +2855,7 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
 #undef NVX_NATIVE_INCR
 
     if(n>NVX_3D_MAX_PUSH_DWORDS) {
+        LogStr("NVX [NVC0-CLEAR]: push too large.\n");
         __sync_lock_release(&NvxGrUserSubmitBusy);
         return FALSE;
     }
@@ -2816,7 +2926,8 @@ BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
             LogStr(" type=");LogHex(reply->faultType);
             LogStr(" shaderVA0=");LogHex(reply->shaderProgramVA[0]);
             LogStr("\n");
-            if((((ULONG64)reply->addrHi<<32)|reply->addrLo)==0x10009000ULL) {
+            if((((ULONG64)reply->addrHi<<32)|reply->addrLo)==0x10009000ULL&&
+               dev->GspDmaVirtual) {
                 PULONG64 tables=(PULONG64)((PUCHAR)dev->GspDmaVirtual+
                                            GSP_PAGE_TABLES_OFFSET);
                 ULONG64 expected=(dev->GspDmaPhysical.QuadPart+
@@ -3174,6 +3285,164 @@ BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     __sync_lock_release(&NvxGrUserSubmitBusy);
     return TRUE;
 
+}
+
+/* NVK-style raw submit (NVX_3D_FEATURE_NVK_EXEC, IOCTL_NVX_3D_NVK_EXEC).
+ *
+ * Unlike NvxGspSubmitNvc0Batch() the pushbuffers already live in the client's
+ * own GPU VA space; nothing is copied, relocated or method-validated here.
+ * Each entry becomes one GPFIFO entry. The miniport appends one kernel-owned
+ * tail push (SET_OBJECT for subchannel 0 + the same per-batch semaphore
+ * release the NVC0 path uses) so that fences reuse the existing owner/slot
+ * tracking and NvxGspWaitUserFence().
+ *
+ * Contract with the client (NVK):
+ *  - its pushbuffers must bind the 3D object on subchannel 0 using the
+ *    class-engine ID from the channel lease (the miniport only rewrites
+ *    SET_OBJECT for the validated NVC0 path), and
+ *  - it must not rely on subchannel 0 staying bound to anything else after an
+ *    exec, because the tail re-binds the 3D object there.
+ *
+ * Tail pushes live in the channel backing at NVX_NVK_TAIL_OFFSET, one 32-byte
+ * slot per GPFIFO index, so a slot is never rewritten before the GPU has
+ * fetched the GPFIFO entry that points at it (ring-full check below).
+ *
+ * TODO(hw): untested on hardware. Open points: (1) the 0xa000..0xe000 backing
+ * range is unused on OpenRM client channels by inspection of
+ * NvxGrOpenRmChannelBacking(), not by measurement; (2) PB prefetch behaviour
+ * of the NO_PREFETCH flag (mapped to GP_ENTRY1_SYNC_WAIT as nouveau does);
+ * (3) confirm the client channel's VA space is private to the RM client so
+ * unvalidated pushes cannot reach other clients' memory. */
+#define NVX_NVK_TAIL_OFFSET     0xa000U
+#define NVX_NVK_TAIL_SLOT_BYTES 32U
+#define NVX_NVK_TAIL_SLOTS      512U
+#define NVX_NVK_TAIL_DWORDS     7U
+
+BOOLEAN NvxGspSubmitNvkExec(PVOID HwDeviceExtension,ULONG64 clientToken,
+    const NVX_3D_NVK_EXEC_ENTRY *entries,ULONG count,ULONG64 *completedFence)
+{
+    PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)HwDeviceExtension;
+    NVX_GR_CLIENT_CHANNEL *channel;
+    ULONG64 fenceValue,fenceVa,tailVa;
+    volatile ULONG *userd,*fence;
+    volatile ULONG64 *fifo;
+    volatile ULONG *doorbell;
+    PULONG tail;
+    PUCHAR scratch;
+    ULONG wait,put,entriesTotal,tailSlot,fenceSlot,i,spins;
+    ULONG semaphoreMethod,semaphoreRelease;
+    ULONG64 retiredSlotFence;
+    if(!dev||!clientToken||!entries||!count||!completedFence||
+       !Nvx3dValidateNvkExecEntries(entries,count))
+        return FALSE;
+    for(wait=0;wait<20000U;wait++) {
+        if(!__sync_lock_test_and_set(&NvxGrUserSubmitBusy,1)) break;
+        VideoPortStallExecution(10U);
+    }
+    if(wait==20000U) {
+        LogStr("NVX [NVK-EXEC]: submit lock timed out.\n");
+        return FALSE;
+    }
+    channel=NvxGspFindClientChannel(dev,clientToken);
+    if(!channel||!channel->Virtual||!channel->GpuVa||!channel->Ready||
+       channel->Faulted||!channel->OpenRmObjects||!channel->UsermodeMapping||
+       !channel->SubmitToken||!channel->UserdOffset||
+       channel->UserdOffset>NVX_GR_CLIENT_BACKING_BYTES-
+           NVX_RM_USERD_GP_PUT_OFFSET-sizeof(ULONG)||
+       !channel->GpfifoEntries||channel->GpfifoEntries>NVX_NVK_TAIL_SLOTS||
+       count+1U>=channel->GpfifoEntries||!channel->ClassIds[0]||
+       dev->Nvx3dLastFence>=0xffffffffULL||
+       !NvxGspGetGraphicsSemaphoreRelease(channel->ObjectClasses[0],
+            &semaphoreMethod,&semaphoreRelease)) {
+        LogStr("NVX [NVK-EXEC]: channel unavailable ready=");
+        LogHex(channel?channel->Ready:0U);LogStr(" faulted=");
+        LogHex(channel?channel->Faulted:0U);LogStr(" openRm=");
+        LogHex(channel?channel->OpenRmObjects:0U);LogStr(" entries=");
+        LogHex(channel?channel->GpfifoEntries:0U);LogStr("\n");
+        __sync_lock_release(&NvxGrUserSubmitBusy);return FALSE;
+    }
+    fenceValue=dev->Nvx3dLastFence+1U;
+    fenceSlot=(ULONG)(fenceValue%NVX_3D_FENCE_TRACK_SLOTS);
+    /* Same fence-slot retirement rule as the NVC0 path: never recycle a slot
+       whose previous semaphore write may still be in flight. */
+    retiredSlotFence=dev->Nvx3dFenceSequence[fenceSlot];
+    if(retiredSlotFence&&retiredSlotFence!=fenceValue) {
+        ULONG64 prevOwner=dev->Nvx3dFenceOwner[fenceSlot];
+        NVX_GR_CLIENT_CHANNEL *prevChannel=NvxGspFindClientChannel(dev,prevOwner);
+        BOOLEAN prevDead=!prevChannel||!prevChannel->Virtual||
+                         prevChannel->Faulted||prevOwner!=clientToken;
+        if(prevDead) {
+            dev->Nvx3dFenceOwner[fenceSlot]=0;
+            dev->Nvx3dFenceSequence[fenceSlot]=0;
+        } else if(retiredSlotFence>=fenceValue||
+                  !NvxGspWaitUserFence(dev,retiredSlotFence,5000U)) {
+            LogStr("NVX [NVK-EXEC]: refusing fence-slot reuse before retirement\n");
+            __sync_lock_release(&NvxGrUserSubmitBusy);
+            return FALSE;
+        }
+    }
+    scratch=(PUCHAR)channel->Virtual;
+    userd=(volatile ULONG *)(channel->UserdMapping?channel->UserdMapping:
+                             (scratch+channel->UserdOffset));
+    fence=(volatile ULONG *)(scratch+0x5000+fenceSlot*sizeof(ULONG));
+    fifo=(volatile ULONG64 *)(scratch+0x9000);
+    fenceVa=channel->GpuVa+0x5000+fenceSlot*sizeof(ULONG);
+    entriesTotal=channel->GpfifoEntries;
+    /* The client entries plus the tail must fit without passing GP_GET. */
+    for(spins=0;;spins++) {
+        ULONG gpGet=userd[NVX_RM_USERD_GP_GET_OFFSET/4]%entriesTotal;
+        ULONG freeSlots=(gpGet+entriesTotal-(channel->Put%entriesTotal)-1U)%
+                        entriesTotal;
+        if(freeSlots>=count+1U) break;
+        if(spins>=3000U) {
+            LogStr("NVX [NVK-EXEC]: GPFIFO ring full put=");
+            LogHex(channel->Put);LogStr(" get=");LogHex(gpGet);LogStr("\n");
+            __sync_lock_release(&NvxGrUserSubmitBusy);
+            return FALSE;
+        }
+        VideoPortStallExecution(100U);
+    }
+    put=channel->Put%entriesTotal;
+    tailSlot=(put+count)%entriesTotal;
+    tail=(PULONG)(scratch+NVX_NVK_TAIL_OFFSET+
+                  tailSlot*NVX_NVK_TAIL_SLOT_BYTES);
+    tailVa=channel->GpuVa+NVX_NVK_TAIL_OFFSET+
+           (ULONG64)tailSlot*NVX_NVK_TAIL_SLOT_BYTES;
+    VideoPortZeroMemory((PVOID)fence,sizeof(ULONG));
+    /* SET_OBJECT(subchannel 0) = 3D class-engine ID, then semaphore release. */
+    tail[0]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(1U<<16);
+    tail[1]=channel->ClassIds[0];
+    tail[2]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(4U<<16)|(semaphoreMethod>>2);
+    tail[3]=(ULONG)(fenceVa>>32);
+    tail[4]=(ULONG)fenceVa;
+    tail[5]=(ULONG)fenceValue;
+    tail[6]=semaphoreRelease;
+    tail[7]=0;
+    for(i=0;i<NVX_NVK_TAIL_SLOT_BYTES;i+=32U)
+        __asm__ __volatile__("clflush %0" : : "m"(*((PUCHAR)tail+i)) : "memory");
+    __sync_synchronize();
+    for(i=0;i<count;i++)
+        fifo[(put+i)%entriesTotal]=Nvx3dNvkGpEntry(entries[i].GpuVa,
+            entries[i].Bytes/4U,
+            (entries[i].Flags&NVX_3D_NVK_ENTRY_NO_PREFETCH)!=0);
+    fifo[tailSlot]=Nvx3dNvkGpEntry(tailVa,NVX_NVK_TAIL_DWORDS,0);
+    __sync_synchronize();
+    channel->LastFence=fenceValue;
+    *completedFence=fenceValue;
+    channel->Put=(put+count+1U)%entriesTotal;
+    dev->Nvx3dLastFence=fenceValue;
+    userd[NVX_RM_USERD_GP_PUT_OFFSET/4]=channel->Put;
+    __sync_synchronize();
+    doorbell=(volatile ULONG *)((PUCHAR)channel->UsermodeMapping+
+                                NVX_RM_USERMODE_DOORBELL_OFFSET);
+    *doorbell=channel->SubmitToken;
+    NVX_DOORBELL_FLUSH(doorbell);
+    __sync_synchronize();
+    dev->Nvx3dFenceOwner[fenceSlot]=clientToken;
+    __sync_synchronize();
+    dev->Nvx3dFenceSequence[fenceSlot]=fenceValue;
+    __sync_lock_release(&NvxGrUserSubmitBusy);
+    return TRUE;
 }
 
 BOOLEAN NvxGspSubmitUserColorTargetTriangles(PVOID HwDeviceExtension,

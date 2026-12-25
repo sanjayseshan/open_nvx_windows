@@ -7,6 +7,7 @@
  */
 #include <windows.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pipe/p_defines.h"
@@ -26,6 +27,9 @@
 
 int nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
                              uint32_t width, uint32_t height);
+int nvx_wgl_present_gpu_buffer(HDC hdc, uint64_t buffer_id,
+                               uint64_t client_token, uint32_t stride,
+                               uint32_t width, uint32_t height);
 void NvxWglRecordMesaInitStage(const char *stage);
 void NvxWglRecordNouveauFenceError(const char *stage, int error);
 uint64_t nvx_wgl_present_timer(void);
@@ -551,8 +555,12 @@ nvx_wgl_xf86drm_fd(void)
    return InterlockedCompareExchange(&nvx_bridge_drm_fd, 0, 0);
 }
 
-int
-nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
+/* handle != 0: an nvc0 xf86drm GEM handle owned by this bridge's client.
+ * handle == 0: a buffer imported with NVX_ESCAPE_3D_IMPORT_RM (Zink/NVK
+ * zero-copy present); buffer_id/client_token name it directly. */
+static int
+nvx_wgl_present_gpu_core(HDC hdc, uint32_t handle, uint64_t buffer_id,
+                         uint64_t client_token, uint32_t stride,
                          uint32_t width, uint32_t height)
 {
    NVX_3D_ALLOC_BUFFER allocation;
@@ -598,21 +606,32 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
 #define NVX_PRESENT_COPY_RETURN(_value) return (_value)
 #endif
 
-   if (!hdc || !handle || !stride || !width || !height ||
+   if (!hdc || (!handle && (!buffer_id || !client_token)) ||
+       !stride || !width || !height ||
        width > NVX_3D_MAX_SURFACE_DIMENSION ||
        height > NVX_3D_MAX_SURFACE_DIMENSION ||
        stride < width * 4U || (stride & 3U) ||
        (uint64_t)stride * height > NVX_3D_MAX_BUFFER_BYTES)
       { NVX_PRESENT_COPY_FAIL("invalid arguments"); NVX_PRESENT_COPY_RETURN(0); }
-   fd = nvx_wgl_xf86drm_fd();
-   if (fd <= 0 ||
-       !NvxXf86DrmGetBufferAllocation(fd, handle, &allocation) ||
-       allocation.Usage != NVX_3D_USAGE_GART_BUFFER ||
-       allocation.TileMode || allocation.MemoryKind ||
-       allocation.Bytes < stride * height ||
-       allocation.ClientToken != nvx_bridge_winsys.ClientToken ||
-       GetClipBox(hdc, &clip) == ERROR || !GetDCOrgEx(hdc, &origin))
-      { NVX_PRESENT_COPY_FAIL("buffer/clip validation failed"); NVX_PRESENT_COPY_RETURN(0); }
+   memset(&allocation, 0, sizeof(allocation));
+   if (handle) {
+      fd = nvx_wgl_xf86drm_fd();
+      if (fd <= 0 ||
+          !NvxXf86DrmGetBufferAllocation(fd, handle, &allocation) ||
+          allocation.Usage != NVX_3D_USAGE_GART_BUFFER ||
+          allocation.TileMode || allocation.MemoryKind ||
+          allocation.Bytes < stride * height ||
+          allocation.ClientToken != nvx_bridge_winsys.ClientToken)
+         { NVX_PRESENT_COPY_FAIL("buffer validation failed"); NVX_PRESENT_COPY_RETURN(0); }
+   } else {
+      /* The kernel validates ownership, size and usage of imported buffers. */
+      if (!InterlockedCompareExchange(&nvx_bridge_winsys_ready, 0, 0))
+         { NVX_PRESENT_COPY_FAIL("bridge winsys not ready"); NVX_PRESENT_COPY_RETURN(0); }
+      allocation.BufferId = buffer_id;
+      allocation.ClientToken = client_token;
+   }
+   if (GetClipBox(hdc, &clip) == ERROR || !GetDCOrgEx(hdc, &origin))
+      { NVX_PRESENT_COPY_FAIL("clip validation failed"); NVX_PRESENT_COPY_RETURN(0); }
 
    NVX_3D_PRESENT_BATCH batch;
    memset(&batch, 0, sizeof(batch));
@@ -770,6 +789,23 @@ nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
    return result;
 }
 
+int
+nvx_wgl_present_gpu_copy(HDC hdc, uint32_t handle, uint32_t stride,
+                         uint32_t width, uint32_t height)
+{
+   if (!handle)
+      return 0;
+   return nvx_wgl_present_gpu_core(hdc, handle, 0, 0, stride, width, height);
+}
+
+int
+nvx_wgl_present_gpu_buffer(HDC hdc, uint64_t buffer_id, uint64_t client_token,
+                           uint32_t stride, uint32_t width, uint32_t height)
+{
+   return nvx_wgl_present_gpu_core(hdc, 0, buffer_id, client_token, stride,
+                                   width, height);
+}
+
 uint64_t
 nvx_wgl_present_timer(void)
 {
@@ -887,12 +923,223 @@ nvx_wgl_nvx_adapter_create(void)
    return 1;
 }
 
+/* Renderer selection: NVX_RENDERER=nvc0 (default) | zink | auto (zink, then nvc0).
+ * Zink (Gallium over the statically linked NVK ICD) exists only in builds
+ * compiled with NVX_ENABLE_ZINK; nvc0 remains the fallback everywhere. */
+#ifdef NVX_ENABLE_ZINK
+#include "zink/zink_public.h"
+static void nvx_wgl_zlog(const char *msg, long v)
+{
+   FILE *f = fopen("C:\\nvx_zink.log", "a");
+   if (!f)
+      return;
+   fprintf(f, "[wgl] %s %ld\n", msg, v);
+   fclose(f);
+}
+
+/* Crash logger for Zink bring-up: C:\nvx_crash.log gets the faulting
+ * module+offset and stack words that point into nvxogl/nvx_nvk images
+ * (resolve on the host with addr2line against the unstripped DLLs).  Uses a
+ * vectored handler where kernel32 has one (XP+), else the unhandled filter. */
+static int nvx_crash_logged;
+
+static int nvx_addr_module(ULONG_PTR a, char *name, size_t n, ULONG_PTR *base)
+{
+   MEMORY_BASIC_INFORMATION mbi;
+   /* Win9x does not report MEM_IMAGE: let GetModuleFileName decide. */
+   if (!VirtualQuery((LPCVOID)a, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+       !mbi.AllocationBase)
+      return 0;
+   if (!GetModuleFileNameA((HMODULE)mbi.AllocationBase, name, (DWORD)n))
+      return 0;
+   *base = (ULONG_PTR)mbi.AllocationBase;
+   return 1;
+}
+
+static int nvx_ours(const char *path)
+{
+   const char *b = strrchr(path, '\\');
+   b = b ? b + 1 : path;
+   return !_stricmp(b, "nvxogl64.dll") || !_stricmp(b, "nvxogl32.dll") ||
+          !_stricmp(b, "nvx_nvk.dll") || !_stricmp(b, "mesa99.dll") ||
+          !_stricmp(b, "d3d9.dll");
+}
+
+static void nvx_log_exception(EXCEPTION_POINTERS *ep)
+{
+   char mod[MAX_PATH];
+   ULONG_PTR base = 0, pc = (ULONG_PTR)ep->ExceptionRecord->ExceptionAddress, sp;
+   FILE *f = fopen("C:\\nvx_crash.log", "a");
+   if (!f)
+      return;
+#ifdef _WIN64
+   sp = (ULONG_PTR)ep->ContextRecord->Rsp;
+#else
+   sp = (ULONG_PTR)ep->ContextRecord->Esp;
+#endif
+   fprintf(f, "exception 0x%08lx at %p pid %lu", (unsigned long)ep->ExceptionRecord->ExceptionCode,
+           (void *)pc, (unsigned long)GetCurrentProcessId());
+   if (ep->ExceptionRecord->ExceptionCode == 0xC0000005 && ep->ExceptionRecord->NumberParameters >= 2)
+      fprintf(f, " (%s %p)", ep->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
+              (void *)ep->ExceptionRecord->ExceptionInformation[1]);
+   if (nvx_addr_module(pc, mod, sizeof(mod), &base))
+      fprintf(f, " = %s+0x%lx", mod, (unsigned long)(pc - base));
+   fputc('\n', f);
+#ifndef _WIN64
+   fprintf(f, "  eax=%08lx ebx=%08lx ecx=%08lx edx=%08lx esi=%08lx edi=%08lx ebp=%08lx esp=%08lx\n",
+           (unsigned long)ep->ContextRecord->Eax, (unsigned long)ep->ContextRecord->Ebx,
+           (unsigned long)ep->ContextRecord->Ecx, (unsigned long)ep->ContextRecord->Edx,
+           (unsigned long)ep->ContextRecord->Esi, (unsigned long)ep->ContextRecord->Edi,
+           (unsigned long)ep->ContextRecord->Ebp, (unsigned long)sp);
+#endif
+   /* raw top of stack: a bad indirect call leaves its return address at [esp] */
+   for (unsigned i = 0; i < 8; i++) {
+      MEMORY_BASIC_INFORMATION mbi;
+      ULONG_PTR *slot = (ULONG_PTR *)sp + i, v;
+      if (!VirtualQuery(slot, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+         break;
+      v = *slot;
+      if (nvx_addr_module(v, mod, sizeof(mod), &base))
+         fprintf(f, "  [sp+0x%x]=%p %s+0x%lx\n", i * (unsigned)sizeof(ULONG_PTR), (void *)v,
+                 strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod, (unsigned long)(v - base));
+      else
+         fprintf(f, "  [sp+0x%x]=%p\n", i * (unsigned)sizeof(ULONG_PTR), (void *)v);
+   }
+   for (unsigned i = 0; i < 2048; i++) {
+      ULONG_PTR *slot = (ULONG_PTR *)sp + i, v;
+      MEMORY_BASIC_INFORMATION mbi;
+      if (!VirtualQuery(slot, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+          (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+         break;
+      v = *slot;
+      if (nvx_addr_module(v, mod, sizeof(mod), &base) && nvx_ours(mod))
+         fprintf(f, "  sp+0x%x: %s+0x%lx\n", i * (unsigned)sizeof(ULONG_PTR),
+                 strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod, (unsigned long)(v - base));
+   }
+   fclose(f);
+}
+
+static LONG WINAPI nvx_crash_veh(EXCEPTION_POINTERS *ep)
+{
+   DWORD c = ep->ExceptionRecord->ExceptionCode;
+   if ((c == 0xC0000005 || c == 0xC000001D || c == 0xC0000094 || c == 0xC0000096 ||
+        c == 0xC00000FD || c == 0x80000003) && nvx_crash_logged < 3) {
+      char mod[MAX_PATH];
+      ULONG_PTR base;
+      /* first-chance: only faults inside our images (others may be handled) */
+      if (nvx_addr_module((ULONG_PTR)ep->ExceptionRecord->ExceptionAddress, mod, sizeof(mod), &base) &&
+          nvx_ours(mod)) {
+         nvx_crash_logged++;
+         nvx_log_exception(ep);
+      }
+   }
+   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI nvx_crash_filter(EXCEPTION_POINTERS *ep)
+{
+   if (nvx_crash_logged < 3) {
+      nvx_crash_logged++;
+      nvx_log_exception(ep);
+   }
+   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void nvx_install_crash_logger(void)
+{
+   static int done;
+   typedef PVOID (WINAPI *AddVeh)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+   AddVeh add;
+   if (done)
+      return;
+   done = 1;
+   add = (AddVeh)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"),
+                                        "AddVectoredExceptionHandler");
+   if (add)
+      add(1, nvx_crash_veh);
+   SetUnhandledExceptionFilter(nvx_crash_filter);
+}
+
+static struct pipe_screen *nvx_try_zink_screen(const char *tag)
+{
+   const char *r = getenv("NVX_RENDERER");
+   char fbuf[16];
+   struct pipe_screen *s;
+   if (!r) {
+      /* Processes without the variable (services, GUI apps) read C:\nvx_renderer.txt. */
+      FILE *f = fopen("C:\\nvx_renderer.txt", "r");
+      if (f) {
+         if (fgets(fbuf, sizeof(fbuf), f)) {
+            char *e = fbuf;
+            while ((*e >= 'a' && *e <= 'z') || (*e >= '0' && *e <= '9'))
+               e++;
+            *e = 0;
+            r = fbuf;
+         }
+         fclose(f);
+      }
+   }
+   if (!r || (strcmp(r, "zink") && strcmp(r, "auto")))
+      return NULL;
+   nvx_wgl_zlog("zink requested; creating screen", 0);
+   {
+      /* Nine always asks for a threaded context. With one CPU (Win98, NT4,
+       * 1-vCPU guests) the util_queue worker only adds cross-thread sync
+       * (a livelock was seen in futex_wake/cnd_wait in Win98 3DMark03) and
+       * no parallelism, so run the driver single-threaded. An explicit
+       * GALLIUM_THREAD from the user wins. */
+      SYSTEM_INFO si;
+      GetSystemInfo(&si);
+      if (si.dwNumberOfProcessors <= 1 && !getenv("GALLIUM_THREAD"))
+         _putenv("GALLIUM_THREAD=0");
+   }
+   nvx_install_crash_logger();
+   {
+      HMODULE nvk = LoadLibraryA("nvx_nvk.dll");
+      nvx_wgl_zlog(nvk ? "nvx_nvk.dll load OK" : "nvx_nvk.dll LOAD FAILED, GetLastError", nvk ? 0 : (long)GetLastError());
+      if (nvk) {
+         void *gipa = (void *)GetProcAddress(nvk, "vk_icdGetInstanceProcAddr");
+         nvx_wgl_zlog(gipa ? "vk_icdGetInstanceProcAddr found" : "vk_icdGetInstanceProcAddr MISSING", 0);
+      }
+   }
+   _putenv("MESA_LOG_FILE=C:\\nvx_mesa.log");
+   s = zink_create_screen(NULL, NULL);
+   nvx_wgl_zlog(s ? "zink_create_screen OK" : "zink_create_screen NULL (nvc0 fallback)", 0);
+   if (s) {
+      /* Pin this ICD (nvx_nvk.dll keeps the reference taken above). Zink and
+       * NVK start worker threads; an app that FreeLibrary()s d3d9/opengl32
+       * mid-process (3DMark05 probes D3D9 then unloads it) would run Mesa's
+       * DLL atexit handlers under the loader lock, which join those threads
+       * while they wait for that lock to exit: a permanent deadlock. At
+       * process exit the threads are already terminated. */
+      static int pinned;
+      MEMORY_BASIC_INFORMATION mbi;
+      char self[MAX_PATH];
+      if (!pinned && VirtualQuery((LPCVOID)nvx_try_zink_screen, &mbi, sizeof(mbi)) &&
+          GetModuleFileNameA((HMODULE)mbi.AllocationBase, self, sizeof(self)) &&
+          LoadLibraryA(self))
+         pinned = 1;
+   }
+   fprintf(stderr, "[%s] zink_create_screen -> %p%s\n", tag, (void *)s,
+           s ? "" : " (falling back to nvc0)");
+   return s;
+}
+#else
+#define nvx_try_zink_screen(tag) ((struct pipe_screen *)0)
+#endif
+
 struct pipe_screen *
 nvx_wgl_create_native_nouveau_screen(void)
 {
    int fd = nvx_wgl_xf86drm_fd();
    int registered;
    struct pipe_screen *screen;
+
+   if (!nvx_bridge_cached_nouveau_screen &&
+       (screen = nvx_try_zink_screen("NVX_WGL")) != NULL) {
+      nvx_bridge_cached_nouveau_screen = screen;
+      return screen;
+   }
 
    if (nvx_bridge_cached_nouveau_screen) {
       nvx_bridge_nouveau_trace("Returning cached native Nouveau Gallium pipe_screen");

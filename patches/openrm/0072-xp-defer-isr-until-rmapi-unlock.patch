@@ -4,6 +4,7 @@
  #include "resource_desc.h"
 +extern void NvxOpenRmGpuLockReleased(void);
 +
-@@ -618,1 +620,2 @@
+@@ -641,2 +643,3 @@
      tlsEntryRelease(g_RmApiLock.tlsEntryId);
 +    NvxOpenRmGpuLockReleased();
+ }

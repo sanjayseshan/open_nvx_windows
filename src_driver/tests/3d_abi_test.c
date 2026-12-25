@@ -776,7 +776,8 @@ int main(void)
         caps.Features==(NVX_3D_FEATURE_OPENRM_CLIENT|
                         NVX_3D_FEATURE_USER_ALLOC|
                         NVX_3D_FEATURE_DIRECT_MAP|
-                        NVX_3D_FEATURE_NVC0_BATCH_SUBMIT));
+                        NVX_3D_FEATURE_NVC0_BATCH_SUBMIT|
+                        NVX_3D_FEATURE_NVK_EXEC));
     assert(caps.MaxPushDwords==NVX_3D_MAX_PUSH_DWORDS&&
         caps.PageBytes==NVX_3D_PAGE_BYTES&&
         caps.MaxBufferBytes==NVX_3D_MAX_BUFFER_BYTES);
@@ -1048,6 +1049,87 @@ int main(void)
     readback.Reserved[0]=1;
     assert(!Nvx3dValidateReadback(&readback,NVX_3D_READBACK_BYTES,
                                   NVX_3D_TRIANGLE_TARGET_BYTES));
+
+    /* NVK_EXEC / NVK_WAIT framing, range policy and GPFIFO encoding. */
+    {
+        NVX_3D_NVK_EXEC nvk;
+        NVX_3D_NVK_EXEC_ENTRY e[2];
+        NVX_3D_NVK_WAIT nw;
+        NVX_3D_QUERY_CAPS nvkCaps;
+        uint32_t nvkBytes=0;
+        assert(sizeof(NVX_3D_NVK_EXEC_ENTRY)==16U);
+        assert(sizeof(NVX_3D_NVK_EXEC)==24U);
+        assert(sizeof(NVX_3D_NVK_EXEC_RESULT)==24U);
+        assert(sizeof(NVX_3D_NVK_WAIT)==32U);
+        memset(&nvk,0,sizeof(nvk));
+        nvk.Size=sizeof(nvk);nvk.Version=NVX_3D_ABI_VERSION;
+        nvk.ClientToken=7;nvk.Count=2;
+        assert(Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        assert(nvkBytes==sizeof(nvk)+2U*sizeof(e[0]));
+        nvk.Count=0;assert(!Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.Count=NVX_3D_NVK_MAX_ENTRIES+1U;
+        assert(!Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.Count=NVX_3D_NVK_MAX_ENTRIES;
+        assert(Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.Count=1;nvk.ClientToken=0;
+        assert(!Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.ClientToken=7;nvk.Reserved=1;
+        assert(!Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.Reserved=0;nvk.Version++;
+        assert(!Nvx3dNvkExecRequiredBytes(&nvk,&nvkBytes));
+        nvk.Version--;
+
+        memset(e,0,sizeof(e));
+        e[0].GpuVa=0x100000;e[0].Bytes=64;
+        e[1].GpuVa=0x200004;e[1].Bytes=4;e[1].Flags=NVX_3D_NVK_ENTRY_NO_PREFETCH;
+        assert(Nvx3dValidateNvkExecEntries(e,2));
+        e[0].Flags=NVX_3D_NVK_ENTRY_INCOMPLETE;
+        assert(Nvx3dValidateNvkExecEntries(e,2));
+        assert(!Nvx3dValidateNvkExecEntries(e,1)); /* incomplete w/o successor */
+        e[0].Flags=0x4;assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].Flags=0;e[0].GpuVa=2;assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=0;assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=NVX_3D_NVK_VA_LIMIT;assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=NVX_3D_NVK_VA_LIMIT-64U; /* last 64 bytes still fit */
+        assert(Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=NVX_3D_NVK_VA_LIMIT-60U; /* misaligned + overruns */
+        assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=NVX_3D_NVK_VA_LIMIT-32U;e[0].Bytes=64; /* overruns */
+        assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].GpuVa=0x100000;e[0].Bytes=0;
+        assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].Bytes=6;assert(!Nvx3dValidateNvkExecEntries(e,2));
+        e[0].Bytes=NVX_3D_NVK_MAX_ENTRY_BYTES;
+        assert(Nvx3dValidateNvkExecEntries(e,2));
+        e[0].Bytes=NVX_3D_NVK_MAX_ENTRY_BYTES+4U;
+        assert(!Nvx3dValidateNvkExecEntries(e,2));
+        assert(!Nvx3dValidateNvkExecEntries(NULL,1));
+
+        /* GP_ENTRY: GET[31:2], GET_HI[39:32], LENGTH[62:42], SYNC[63]; the
+         * PRIV bit (40) and LEVEL (41) are never set. */
+        assert(Nvx3dNvkGpEntry(0x12345678ULL,10U,0)==
+               (0x12345678ULL|(10ULL<<42)));
+        assert(Nvx3dNvkGpEntry(0xab00001000ULL,1U,1)==
+               (0x1000ULL|(0xabULL<<32)|(1ULL<<42)|(1ULL<<63)));
+        assert(!(Nvx3dNvkGpEntry(NVX_3D_NVK_VA_LIMIT-4U,
+                 (1U<<21)-1U,0)&((1ULL<<40)|(1ULL<<41))));
+
+        memset(&nw,0,sizeof(nw));
+        nw.Size=sizeof(nw);nw.Version=NVX_3D_ABI_VERSION;
+        nw.ClientToken=7;nw.FenceValue=1;nw.TimeoutMs=100;
+        assert(Nvx3dValidateNvkWait(&nw));
+        nw.ClientToken=0;assert(!Nvx3dValidateNvkWait(&nw));
+        nw.ClientToken=7;nw.FenceValue=0;assert(!Nvx3dValidateNvkWait(&nw));
+        nw.FenceValue=1;nw.TimeoutMs=30001U;assert(!Nvx3dValidateNvkWait(&nw));
+        nw.TimeoutMs=0;nw.Status=1;assert(!Nvx3dValidateNvkWait(&nw));
+
+        /* The new escapes must not collide with any existing code. */
+        assert(NVX_ESCAPE_3D_NVK_EXEC!=NVX_ESCAPE_3D_NVK_WAIT);
+        assert(NVX_ESCAPE_3D_NVK_EXEC>0x801aU&&NVX_ESCAPE_3D_NVK_WAIT>0x801aU);
+        Nvx3dBuildOpenRmCaps(&nvkCaps);
+        assert(nvkCaps.Features&NVX_3D_FEATURE_NVK_EXEC);
+        assert(nvkCaps.Features&NVX_3D_FEATURE_NVC0_BATCH_SUBMIT);
+    }
 
     puts("3D ABI layout, capabilities, ownership and command checks passed");
     return 0;

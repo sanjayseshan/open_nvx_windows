@@ -13,3 +13,6 @@
 [submodule "submodules/wine9x"]
 	path = submodules/wine9x
 	url = https://github.com/JHRobotics/wine9x.git
+[submodule "submodules/vmhal9x"]
+	path = submodules/vmhal9x
+	url = https://github.com/JHRobotics/vmhal9x.git

@@ -1,0 +1,17 @@
+nine: zero the dummy sampler view template.
+
+NineDevice9_ctor left struct pipe_sampler_view uninitialized for the
+dummy texture view; is_tex2d_from_buf could be garbage, which sends Zink
+into rebind_buffer_as_image() -> resource_get_handle() and a NULL
+vkGetMemoryWin32HandleKHR call (nvc0 ignores the bit).
+
+--- a/mesa-25.1.x/src/gallium/frontends/nine/device9.c	2026-12-23 23:19:53.918607410 -0500
++++ b/mesa-25.1.x/src/gallium/frontends/nine/device9.c	2026-12-23 23:19:59.938626322 -0500
+@@ -503,6 +503,7 @@
+         struct pipe_sampler_view templ;
+         struct pipe_sampler_state samp;
+         memset(&tmplt, 0, sizeof(tmplt));
++        memset(&templ, 0, sizeof(templ));
+         memset(&samp, 0, sizeof(samp));
+ 
+         tmplt.target = PIPE_TEXTURE_2D;

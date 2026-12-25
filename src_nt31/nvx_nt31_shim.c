@@ -17,13 +17,33 @@ extern LONG __stdcall ObReferenceObjectByPointer(PVOID Object,
 extern PVOID __stdcall ObDereferenceObject(PVOID Object);
 extern PVOID __stdcall MmMapLockedPages(PVOID Mdl, UCHAR AccessMode);
 extern VOID __stdcall ExReleaseResource(PVOID Resource);
+extern VOID LogStr(const char *Text);
+extern VOID LogHex(unsigned long long Value);
+
+static volatile LONG g_NvxNt31PoolTraceCount;
 
 PVOID __stdcall NvxNt31AllocatePoolWithTag(ULONG PoolType,
                                            SIZE_T NumberOfBytes,
                                            ULONG Tag)
 {
+    LONG trace = __sync_fetch_and_add(&g_NvxNt31PoolTraceCount, 1);
+    PVOID allocation;
+
     (void)Tag;
-    return ExAllocatePool(PoolType, NumberOfBytes);
+    if (trace < 32) {
+        LogStr("NVX [NT31-POOL]: ExAllocatePool enter type=");
+        LogHex(PoolType);
+        LogStr(" bytes=");
+        LogHex(NumberOfBytes);
+        LogStr("\n");
+    }
+    allocation = ExAllocatePool(PoolType, NumberOfBytes);
+    if (trace < 32) {
+        LogStr("NVX [NT31-POOL]: ExAllocatePool returned=");
+        LogHex((unsigned long long)(ULONG_PTR)allocation);
+        LogStr("\n");
+    }
+    return allocation;
 }
 
 /* NT 3.1 has KeInitializeTimer but predates the TimerEx entrypoint. The only

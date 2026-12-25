@@ -47,6 +47,12 @@ struct mock_state {
    uint32_t client_open_calls;
    int openrm_caps;
    int fail_rmapi;
+   uint32_t nvk_exec_calls;
+   uint32_t nvk_wait_calls;
+   uint32_t nvk_last_count;
+   uint64_t nvk_last_va[2];
+   uint32_t nvk_last_flags[2];
+   int fail_nvk_exec;
    struct mock_buffer buffers[MOCK_MAX_BUFFERS];
 };
 
@@ -396,6 +402,49 @@ mock_escape(void *opaque, uint32_t escape, uint32_t input_bytes,
       result->FenceValue = ++mock->submitted_fence;
       record_event(mock, MOCK_EVENT_SUBMIT);
       return 1;
+   }
+   case NVX_ESCAPE_3D_NVK_EXEC: {
+      NVX_3D_NVK_EXEC header;
+      const NVX_3D_NVK_EXEC_ENTRY *entries;
+      NVX_3D_NVK_EXEC_RESULT *result = output;
+      uint32_t expected;
+      assert(input && input_bytes >= sizeof(header));
+      assert(output && output_bytes == sizeof(*result));
+      memcpy(&header, input, sizeof(header));
+      assert(Nvx3dNvkExecRequiredBytes(&header, &expected));
+      assert(expected == input_bytes);
+      assert(header.ClientToken == mock->client_token);
+      entries = (const NVX_3D_NVK_EXEC_ENTRY *)((const uint8_t *)input +
+                                                 sizeof(header));
+      assert(Nvx3dValidateNvkExecEntries(entries, header.Count));
+      mock->nvk_exec_calls++;
+      mock->nvk_last_count = header.Count;
+      mock->nvk_last_va[0] = entries[0].GpuVa;
+      mock->nvk_last_flags[0] = entries[0].Flags;
+      if (header.Count > 1) {
+         mock->nvk_last_va[1] = entries[1].GpuVa;
+         mock->nvk_last_flags[1] = entries[1].Flags;
+      }
+      if (mock->fail_nvk_exec)
+         return 0;
+      memset(result, 0, sizeof(*result));
+      result->Size = sizeof(*result);
+      result->Version = NVX_3D_ABI_VERSION;
+      result->FenceValue = ++mock->submitted_fence;
+      return 1;
+   }
+   case NVX_ESCAPE_3D_NVK_WAIT: {
+      const NVX_3D_NVK_WAIT *request = input;
+      NVX_3D_NVK_WAIT *result = output;
+      assert(input_bytes == sizeof(*request));
+      assert(output_bytes >= sizeof(*result));
+      assert(Nvx3dValidateNvkWait(request));
+      assert(request->ClientToken == mock->client_token);
+      mock->nvk_wait_calls++;
+      *result = *request;
+      result->Status = mock->fail_wait ? NVX_3D_STATUS_INVALID_PARAMETER :
+                                        NVX_3D_STATUS_SUCCESS;
+      return !mock->fail_wait;
    }
    default:
       assert(!"unexpected escape");
@@ -1053,6 +1102,81 @@ main(void)
       assert(NvxWinsysCloseNouveauChannel(&nouveau_device.winsys));
       nouveau_device.winsys.caps.Features|=
          NVX_3D_FEATURE_FIXED_PROFILE_SUBMIT;
+   }
+
+   /* NVK_EXEC / NVK_WAIT user-mode marshaling. */
+   {
+      struct nvx_nvk_exec_entry entries[2] = {
+         { 0x100000ULL, 64U, 0U },
+         { 0x200004ULL, 8U, 2U },
+      };
+      uint64_t fence = 0, fence2 = 0;
+      uint32_t features = device.caps.Features;
+      uint64_t saved_completed = device.CompletedFence;
+
+      mock.nvk_exec_calls = mock.nvk_wait_calls = 0;
+      /* Gated on the capability bit: nothing reaches the transport. */
+      device.caps.Features &= ~NVX_3D_FEATURE_NVK_EXEC;
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      assert(!NvxWinsysNvkWait(&device, 0, 1, 10));
+      assert(mock.nvk_exec_calls == 0U && mock.nvk_wait_calls == 0U);
+      device.caps.Features |= NVX_3D_FEATURE_NVK_EXEC;
+
+      /* Bad arguments are rejected locally. */
+      assert(!NvxWinsysNvkExec(&device, 0, 0, entries, &fence));
+      assert(!NvxWinsysNvkExec(&device, 0, NVX_3D_NVK_MAX_ENTRIES + 1U,
+                               entries, &fence));
+      assert(!NvxWinsysNvkExec(&device, 0, 1, NULL, &fence));
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, NULL));
+      entries[0].addr = 0x102;          /* misaligned */
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      entries[0].addr = NVX_3D_NVK_VA_LIMIT; /* beyond GPFIFO VA range */
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      entries[0].addr = 0x100000ULL;
+      entries[0].flags = 4U;            /* unknown flag */
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      entries[0].flags = 0U;
+      assert(!NvxWinsysNvkWait(&device, 0, 0, 10));
+      assert(!NvxWinsysNvkWait(&device, 0, 1, 30001U));
+      assert(mock.nvk_exec_calls == 0U && mock.nvk_wait_calls == 0U);
+
+      /* An incomplete push may not be the last entry of an exec. */
+      entries[0].flags = 1U;
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      assert(mock.nvk_exec_calls == 0U);
+
+      /* Marshaling: all entries and flags arrive intact, fence is returned. */
+      assert(NvxWinsysNvkExec(&device, 0, 2, entries, &fence));
+      assert(fence != 0 && mock.nvk_exec_calls == 1U);
+      assert(mock.nvk_last_count == 2U);
+      assert(mock.nvk_last_va[0] == 0x100000ULL &&
+             mock.nvk_last_va[1] == 0x200004ULL);
+      assert(mock.nvk_last_flags[0] == 1U && mock.nvk_last_flags[1] == 2U);
+      entries[0].flags = 0U;
+      assert(NvxWinsysNvkExec(&device, 0, 1, entries, &fence2));
+      assert(fence2 == fence + 1U);
+
+      /* Transport failure leaves *fence_out zero. */
+      mock.fail_nvk_exec = 1;
+      fence = 99;
+      assert(!NvxWinsysNvkExec(&device, 0, 1, entries, &fence));
+      assert(fence == 0);
+      mock.fail_nvk_exec = 0;
+
+      /* Wait: reaches the kernel for an unretired fence, then is cached. */
+      device.CompletedFence = 0;
+      assert(NvxWinsysNvkWait(&device, 0, fence2, 100));
+      assert(mock.nvk_wait_calls == 1U && device.CompletedFence == fence2);
+      assert(NvxWinsysNvkWait(&device, 0, fence2, 100));
+      assert(NvxWinsysNvkWait(&device, 0, fence2 - 1U, 100));
+      assert(mock.nvk_wait_calls == 1U);
+      mock.fail_wait = 1;
+      assert(!NvxWinsysNvkWait(&device, 0, fence2 + 5U, 100));
+      assert(device.CompletedFence == fence2);
+      mock.fail_wait = 0;
+
+      device.CompletedFence = saved_completed;
+      device.caps.Features = features;
    }
 
    assert(NvxWinsysCloseClient(&device));

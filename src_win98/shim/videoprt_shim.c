@@ -315,9 +315,17 @@ void NvxShimLogRingOnlyImpl(const char *str) {
 /* Append pending ring bytes to C:\NVXLOG.TXT. Only from thread context with
  * interrupts enabled and outside RM critical sections; elsewhere it is a no-op
  * and the bytes wait for the next safe point. */
+#ifndef NVX_WIN98_LOGFILE
+#define NVX_WIN98_LOGFILE 0   /* IFS file I/O from DIOC context; serial is the log */
+#endif
 static void NvxShimLogFlush(void) {
     static const char path[] = "C:\\NVXLOG.TXT";
     uint32_t flags, pending, hFile = 0;
+    if (!NVX_WIN98_LOGFILE) {
+        /* Serial already carried the bytes; just recycle the ring. */
+        g_NvxLogFlushed = g_NvxLogWrite;
+        return;
+    }
     if (g_NvxLogFileFailures > 8) {
         /* Never give up for good: retry now and then so a transient IFSMgr
          * failure (file busy, Win16 lock) does not end the disk log. */
@@ -433,12 +441,19 @@ static void NvxShimLogHex(uint32_t val) {
  * allocations of growing size, then counts how many 64-page chunks it can
  * still lock (all released immediately). Runs for the first few failures. */
 static void *g_NvxProbeChunks[4096];
+extern volatile uint32_t g_NvxGartLiveBytes, g_NvxGartLiveCount;
+extern uint32_t __attribute__((stdcall)) _PageReserve(uint32_t page, uint32_t npages, uint32_t flags);
+#define _NvxProbePageReserve _PageReserve
 void NvxWin98VmmProbe(uint32_t failedPages) {
     static uint32_t runs;
     static const uint32_t sizes[] = {64, 256, 512, 1024, 2048, 4096};
     uint32_t phys, i, n = 0;
     if (runs++ >= 3) return;
-    NvxShimLog("NVX [VMM-PROBE]: failed pages=");
+    NvxShimLog("NVX [VMM-PROBE]: gartLiveBytes=");
+    NvxShimLogHex(g_NvxGartLiveBytes);
+    NvxShimLog(" gartLiveCount=");
+    NvxShimLogHex(g_NvxGartLiveCount);
+    NvxShimLog(" failed pages=");
     NvxShimLogHex(failedPages);
     NvxShimLog(" single-alloc ok:");
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
@@ -455,9 +470,30 @@ void NvxWin98VmmProbe(uint32_t failedPages) {
     }
     NvxShimLog(" chunks64-lockable=");
     NvxShimLogHex(n);
-    NvxShimLog("\n");
     while (n) _PageFree(g_NvxProbeChunks[--n], 0);
+    {
+        /* Linear-only reservations: if these succeed while the fixed
+         * allocations above fail, the limit is lockable physical pages,
+         * not system-arena address space. */
+        static const uint32_t rs[] = {0x200, 0x1000, 0x4000};
+        static const uint32_t arenas[] = {0x80080000U /* PR_SYSTEM */, 0x80060000U /* PR_SHARED */};
+        uint32_t a;
+        for (a = 0; a < 2; ++a) {
+            NvxShimLog(a ? " reserve-shared:" : " reserve-system:");
+            for (i = 0; i < 3; ++i) {
+                uint32_t r = _NvxProbePageReserve(arenas[a], rs[i], 0);
+                NvxShimLog(" ");
+                NvxShimLogHex(rs[i]);
+                NvxShimLog((r && r != 0xffffffffU) ? "=Y" : "=N");
+                if (r && r != 0xffffffffU) _PageFree((void *)(uintptr_t)r, 0);
+            }
+        }
+    }
+    NvxShimLog("\n");
 }
+
+void NvxShimLogPublic(const char *str) { NvxShimLog(str); }
+void NvxShimLogHexPublic(uint32_t val) { NvxShimLogHex(val); }
 
 static void NvxShimLogPoolStats(void) {
     NvxShimLog("NVX [WIN98-POOL]: current=");
@@ -702,14 +738,32 @@ VOID VPAPI VideoPortFreeDeviceBase(PVOID HwDeviceExtension, PVOID MappedAddress)
     (void)HwDeviceExtension; (void)MappedAddress;
 }
 
+extern void *NvxWin98MapPagesUser(const ULONG_PTR *pfns, uint32_t firstPfn,
+                                  uint32_t pages);
+extern int NvxWin98UnmapPagesUser(void *address);
+
 VP_STATUS VPAPI VideoPortMapMemory(PVOID HwDeviceExtension, PHYSICAL_ADDRESS PhysicalAddress, PULONG Length, PULONG InIoSpace, PVOID *VirtualAddress) {
     (void)HwDeviceExtension;
     if (!VirtualAddress || !Length) return ERROR_INVALID_PARAMETER;
-    /* _MapPhysToLinear yields ring-0 only addresses. A user-mode mapping
-     * request must fail rather than hand ring 3 a pointer it cannot use. */
+    /* _MapPhysToLinear yields ring-0 only addresses. A user-mode request
+     * gets a shared-arena alias with ring-3 PTEs instead (nvx_mdl_win98.c). */
     if (InIoSpace && (*InIoSpace & 0x2UL /* VIDEO_MEMORY_SPACE_USER_MODE */)) {
-        *VirtualAddress = NULL;
-        return ERROR_NOT_SUPPORTED;
+        uint32_t physUser = PhysicalAddress.LowPart;
+        uint32_t offsetUser = physUser & 0xfffU;
+        uint32_t pagesUser = (offsetUser + *Length + 0xfffU) >> 12;
+        void *userVa;
+        if (PhysicalAddress.HighPart || !*Length) {
+            *VirtualAddress = NULL;
+            return ERROR_NOT_SUPPORTED;
+        }
+        userVa = NvxWin98MapPagesUser(NULL, physUser >> 12, pagesUser);
+        if (!userVa) {
+            *VirtualAddress = NULL;
+            return ERROR_INVALID_PARAMETER;
+        }
+        *VirtualAddress = (uint8_t *)userVa + offsetUser;
+        *Length = pagesUser << 12;
+        return NO_ERROR;
     }
     uint32_t phys = PhysicalAddress.LowPart;
     *VirtualAddress = NvxMapPhysCached(phys, *Length);
@@ -717,15 +771,97 @@ VP_STATUS VPAPI VideoPortMapMemory(PVOID HwDeviceExtension, PHYSICAL_ADDRESS Phy
 }
 
 VP_STATUS VPAPI VideoPortUnmapMemory(PVOID HwDeviceExtension, PVOID VirtualAddress, HANDLE ProcessHandle) {
-    (void)HwDeviceExtension; (void)VirtualAddress; (void)ProcessHandle;
+    (void)HwDeviceExtension; (void)ProcessHandle;
+    /* Ring-0 windows are permanent; ring-3 aliases are released. */
+    if (VirtualAddress)
+        (void)NvxWin98UnmapPagesUser(VirtualAddress);
     return NO_ERROR;
 }
 
 /* VideoPort DMA Common Buffer Allocation using VMM _PageAllocate */
+/* Contiguous arena for multi-MB common buffers. _PageAllocate(PAGECONTIG)
+ * fails for 2-4 MB once the Win98 pool is fragmented, which broke NVK buffer
+ * allocation mid-benchmark (NULL map -> crash in the 3D app). The arena is
+ * reserved at the first request, while memory is still unfragmented, and
+ * sub-allocated with a page bitmap. */
+#define NVX_ARENA_MIN_BYTES   (256U * 1024U)
+#define NVX_ARENA_MAX_BYTES   (16U * 1024U * 1024U)
+#define NVX_ARENA_MAX_PAGES   32768U
+static uint8_t *g_NvxArena;
+static uint32_t g_NvxArenaPhys, g_NvxArenaPages, g_NvxArenaTried;
+static uint32_t g_NvxArenaBitmap[NVX_ARENA_MAX_PAGES / 32];
+
+static void NvxArenaInit(void) {
+    static const uint32_t sizesMb[] = { 32, 24, 16 };
+    uint32_t i;
+    if (g_NvxArenaTried) return;
+    g_NvxArenaTried = 1;
+    for (i = 0; i < 3 && !g_NvxArena; ++i) {
+        uint32_t pages = sizesMb[i] * 256U, phys = 0;
+        void *v = _PageAllocate(pages, 1 /* PG_SYS */, 0, 0, 0, 0x000FFFFF, &phys, 0x0000000F);
+        if (!v) continue;
+        if (phys && phys < 0x100000) phys <<= 12;
+        if (!phys) {
+            uint32_t pte = 0;
+            if (_CopyPageTable(((uint32_t)v) >> 12, 1, &pte, 0) > 0)
+                phys = pte & 0xFFFFF000;
+        }
+        if (!phys) { _PageFree(v, 0); continue; }
+        g_NvxArena = (uint8_t *)v; g_NvxArenaPhys = phys; g_NvxArenaPages = pages;
+    }
+    NvxShimLog("NVX [SHIM]: contiguous arena pages=0x");
+    NvxShimLogHex(g_NvxArenaPages);
+    NvxShimLog(" phys=0x");
+    NvxShimLogHex(g_NvxArenaPhys);
+    NvxShimLog("\n");
+}
+
+static void *NvxArenaAlloc(uint32_t pages, uint32_t *physOut) {
+    uint32_t start = 0, run = 0, p;
+    if (!g_NvxArena || pages == 0 || pages > g_NvxArenaPages) return NULL;
+    for (p = 0; p < g_NvxArenaPages; ++p) {
+        if (g_NvxArenaBitmap[p >> 5] & (1U << (p & 31))) { run = 0; start = p + 1; continue; }
+        if (++run == pages) {
+            uint32_t q;
+            for (q = start; q < start + pages; ++q) g_NvxArenaBitmap[q >> 5] |= 1U << (q & 31);
+            *physOut = g_NvxArenaPhys + start * 4096U;
+            {   /* RM expects zeroed common buffers */
+                uint8_t *v = g_NvxArena + (size_t)start * 4096U;
+                uint32_t n = pages * 4096U / 4U, *d = (uint32_t *)v;
+                while (n--) *d++ = 0;
+                return v;
+            }
+        }
+    }
+    return NULL;
+}
+
+static int NvxArenaFree(void *virt, uint32_t bytes) {
+    uint32_t start, pages, q;
+    if (!g_NvxArena || (uint8_t *)virt < g_NvxArena ||
+        (uint8_t *)virt >= g_NvxArena + (size_t)g_NvxArenaPages * 4096U)
+        return 0;
+    start = (uint32_t)(((uint8_t *)virt - g_NvxArena) / 4096U);
+    pages = (bytes + 4095U) / 4096U;
+    for (q = start; q < start + pages && q < g_NvxArenaPages; ++q)
+        g_NvxArenaBitmap[q >> 5] &= ~(1U << (q & 31));
+    return 1;
+}
+
 PVOID VPAPI VideoPortAllocateCommonBuffer(PVOID HwDeviceExtension, PVOID DmaAdapter, ULONG DesiredLength, PPHYSICAL_ADDRESS LogicalAddress, BOOLEAN CacheEnabled, PVOID Reserved) {
     (void)HwDeviceExtension; (void)DmaAdapter; (void)CacheEnabled; (void)Reserved;
     uint32_t pages = (DesiredLength + 4095) / 4096;
     uint32_t phys = 0;
+    if (DesiredLength >= NVX_ARENA_MIN_BYTES && DesiredLength <= NVX_ARENA_MAX_BYTES) {
+        uint32_t ap = 0;
+        void *av;
+        NvxArenaInit();
+        av = NvxArenaAlloc(pages, &ap);
+        if (av) {
+            if (LogicalAddress) { LogicalAddress->LowPart = ap; LogicalAddress->HighPart = 0; }
+            return av;
+        }
+    }
 
     /* VMM _PageAllocate flags:
      * PAGEZEROINIT (0x0001) | PAGEUSEALIGN (0x0002) | PAGECONTIG (0x0004) | PAGEFIXED (0x0008) = 0x000F
@@ -776,6 +912,8 @@ PVOID VPAPI VideoPortAllocateCommonBuffer(PVOID HwDeviceExtension, PVOID DmaAdap
 
 VOID VPAPI VideoPortFreeCommonBuffer(PVOID HwDeviceExtension, ULONG Length, PVOID VirtualAddress, PHYSICAL_ADDRESS LogicalAddress, BOOLEAN CacheEnabled) {
     (void)HwDeviceExtension; (void)Length; (void)LogicalAddress; (void)CacheEnabled;
+    if (VirtualAddress && NvxArenaFree(VirtualAddress, Length))
+        return;
     if (VirtualAddress) {
         _PageFree(VirtualAddress, 0);
     }
@@ -2510,8 +2648,17 @@ static int NvxShimDispatchMiniportIoctlForProcess(uint32_t ioctlCode,
     BOOLEAN started;
 
     if (!g_NvxMiniportStartIo || (inBytes && !inBuffer) ||
-        (outBytes && !outBuffer))
+        (outBytes && !outBuffer)) {
+        static uint32_t preLogs;
+        if (preLogs++ < 20U) {
+            NvxShimLog("NVX [DISPATCH-PRE]: code=");
+            NvxShimLogHex(ioctlCode);
+            NvxShimLog(" in=");NvxShimLogHex((uint32_t)(uintptr_t)inBuffer);
+            NvxShimLog(" out=");NvxShimLogHex((uint32_t)(uintptr_t)outBuffer);
+            NvxShimLog("\n");
+        }
         return -1;
+    }
 
     /* The miniport's client/BO tables are keyed by the current process
        context. Win9x DIOC calls can arrive from different applications, so
@@ -2532,6 +2679,18 @@ static int NvxShimDispatchMiniportIoctlForProcess(uint32_t ioctlCode,
     if (bytesReturned)
         *bytesReturned = (uint32_t)statusBlock.Information;
     __sync_lock_release(&g_NvxMiniportDispatchBusy);
+    if (!(started && statusBlock.Status == NO_ERROR)) {
+        static uint32_t failLogs;
+        if (failLogs++ < 40U && ioctlCode != 0x00230984UL) {
+            NvxShimLog("NVX [DISPATCH-FAIL]: code=");
+            NvxShimLogHex(ioctlCode);
+            NvxShimLog(" started=");
+            NvxShimLogHex((uint32_t)started);
+            NvxShimLog(" status=");
+            NvxShimLogHex((uint32_t)statusBlock.Status);
+            NvxShimLog("\n");
+        }
+    }
     return started && statusBlock.Status == NO_ERROR ? 0 : -1;
 }
 
@@ -2546,8 +2705,8 @@ int NvxShimDispatchMiniportIoctl(uint32_t ioctlCode,
 
 /* The VxD DIOC boundary is not an I/O-manager METHOD_BUFFERED boundary.
  * Accept only known fixed ABI packets and bound all variable payloads before
- * exposing caller buffers to HwStartIO. BO mapping stays disabled until a
- * real Win9x per-process mapping implementation exists. */
+ * exposing caller buffers to HwStartIO. Buffer mappings are tied to the
+ * DIOC caller's process context by the miniport's client token. */
 static int NvxVxDValidate3dDio(uint32_t code, uint32_t inBytes,
                                uint32_t outBytes) {
     switch (code) {
@@ -2562,6 +2721,9 @@ static int NvxVxDValidate3dDio(uint32_t code, uint32_t inBytes,
     case IOCTL_NVX_3D_ALLOC_BUFFER:
         return inBytes == sizeof(NVX_3D_ALLOC_BUFFER) &&
                outBytes >= sizeof(NVX_3D_ALLOC_BUFFER);
+    case IOCTL_NVX_3D_MAP_BUFFER:
+        return inBytes == sizeof(NVX_3D_MAP_BUFFER) &&
+               outBytes >= sizeof(NVX_3D_MAP_BUFFER);
     case IOCTL_NVX_3D_SUBMIT:
         return inBytes == sizeof(NVX_3D_SUBMIT) &&
                outBytes >= sizeof(NVX_3D_SUBMIT);
@@ -2603,6 +2765,17 @@ static int NvxVxDValidate3dDio(uint32_t code, uint32_t inBytes,
         return inBytes >= sizeof(NVX_3D_BATCH_HEADER) &&
                inBytes <= NVX_3D_MAX_BATCH_BYTES &&
                outBytes >= sizeof(NVX_3D_BATCH_RESULT);
+    case IOCTL_NVX_3D_NVK_EXEC:
+        return inBytes >= sizeof(NVX_3D_NVK_EXEC) &&
+               inBytes <= sizeof(NVX_3D_NVK_EXEC) +
+                   NVX_3D_NVK_MAX_ENTRIES * sizeof(NVX_3D_NVK_EXEC_ENTRY) &&
+               outBytes >= sizeof(NVX_3D_NVK_EXEC_RESULT);
+    case IOCTL_NVX_3D_NVK_WAIT:
+        return inBytes == sizeof(NVX_3D_NVK_WAIT) &&
+               outBytes >= sizeof(NVX_3D_NVK_WAIT);
+    case IOCTL_NVX_3D_IMPORT_RM:
+        return inBytes == sizeof(NVX_3D_IMPORT_RM) &&
+               outBytes >= sizeof(NVX_3D_IMPORT_RM);
     case IOCTL_NVX_3D_PRESENT_COPY:
         return inBytes == sizeof(NVX_3D_PRESENT_COPY) && outBytes == 0;
     case IOCTL_NVX_3D_UPLOAD_SPANS:
@@ -3110,7 +3283,7 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
        reject the VxD open before we can acknowledge the required probe. */
     if ((params->dwIoControlCode == 0 ||
          params->dwIoControlCode == 0xFFFFFFFFUL) &&
-        g_diocOpenTraceCount < 8) {
+        g_diocOpenTraceCount < 400) {
         ++g_diocOpenTraceCount;
         NvxShimLog("NVX [DIOC]: open/close code=");
         NvxShimLogHex(params->dwIoControlCode);
@@ -3120,10 +3293,22 @@ static uint32_t __cdecl NvxVxDDeviceIoControlBody(uint32_t paramsArg, uint32_t u
         NvxShimLogHex(params->cbInBuffer);
         NvxShimLog(" output=");
         NvxShimLogHex(params->cbOutBuffer);
+        NvxShimLog(" pid=");
+        NvxShimLogHex(NvxShimDiocProcessId(params));
         NvxShimLog("\n");
     }
     if (params->lpoOverlapped && params->dwIoControlCode != 0 &&
-        params->dwIoControlCode != 0xFFFFFFFFUL) return -1;
+        params->dwIoControlCode != 0xFFFFFFFFUL) {
+        static uint32_t ovLogs;
+        if (ovLogs++ < 20U) {
+            NvxShimLog("NVX [DIOC]: overlapped reject code=");
+            NvxShimLogHex(params->dwIoControlCode);
+            NvxShimLog(" ov=");
+            NvxShimLogHex((uint32_t)(uintptr_t)params->lpoOverlapped);
+            NvxShimLog("\n");
+        }
+        return -1;
+    }
     switch (params->dwIoControlCode) {
         case 0: /* DIOC_OPEN */
             NvxShimDiocOpenCount(params, 1);
@@ -3252,6 +3437,16 @@ int NvxVxDDeviceIoControl(DIOCParams *params) {
     {
         int rc = (int)_NvxCallOnLargeStack((void *)NvxVxDDeviceIoControlBody,
                                            (uint32_t)(uintptr_t)params, 0);
+        if (rc != 0 && params->dwIoControlCode != 0x00230984UL) {
+            static uint32_t rcLogs;
+            if (rcLogs++ < 30U) {
+                NvxShimLog("NVX [DIOC-RC]: code=");
+                NvxShimLogHex(params->dwIoControlCode);
+                NvxShimLog(" rc=");
+                NvxShimLogHex((uint32_t)rc);
+                NvxShimLog("\n");
+            }
+        }
         NvxShimLogFlush();
         return rc;
     }

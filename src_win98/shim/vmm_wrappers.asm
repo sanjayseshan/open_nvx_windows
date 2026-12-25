@@ -6,6 +6,10 @@ global __MapPhysToLinear@12
 global __PageAllocate@32
 global __PageFree@8
 global __CopyPageTable@16
+global __PageReserve@12
+global __PageCommit@20
+global __PageCommitPhys@16
+global __PageDecommit@12
 global _Out_Debug_String@4
 global __NvxVmmCreateSemaphore@4
 global __NvxVmmDestroySemaphore@4
@@ -115,6 +119,85 @@ __PageFree@8:
     pop ebx
     pop ebp
     ret 8
+
+; uint32_t stdcall _PageReserve(page, nPages, flags): linear address or -1
+__PageReserve@12:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push dword [ebp + 16]  ; flags
+    push dword [ebp + 12]  ; nPages
+    push dword [ebp + 8]  ; page
+    int 0x20
+    dd 0x0001011D          ; VMM Service 0x11D
+    add esp, 12
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 12
+
+; uint32_t stdcall _PageCommit(page, nPages, hpd, pagerdata, flags): nonzero on success
+__PageCommit@20:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push dword [ebp + 24]  ; flags
+    push dword [ebp + 20]  ; pagerdata
+    push dword [ebp + 16]  ; hpd
+    push dword [ebp + 12]  ; nPages
+    push dword [ebp + 8]  ; page
+    int 0x20
+    dd 0x0001011E          ; VMM Service 0x11E
+    add esp, 20
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 20
+
+; uint32_t stdcall _PageCommitPhys(page, nPages, physPage, flags): nonzero on success
+__PageCommitPhys@16:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push dword [ebp + 20]  ; flags
+    push dword [ebp + 16]  ; physPage
+    push dword [ebp + 12]  ; nPages
+    push dword [ebp + 8]  ; page
+    int 0x20
+    dd 0x00010128          ; VMM Service 0x128
+    add esp, 16
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 16
+
+; uint32_t stdcall _PageDecommit(page, nPages, flags): nonzero on success
+__PageDecommit@12:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    push dword [ebp + 16]  ; flags
+    push dword [ebp + 12]  ; nPages
+    push dword [ebp + 8]  ; page
+    int 0x20
+    dd 0x0001011F          ; VMM Service 0x11F
+    add esp, 12
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret 12
 
 ; uint32_t __attribute__((stdcall)) _CopyPageTable(uint32_t LinPgNum, uint32_t nPages, void *Buffer, uint32_t Flags);
 __CopyPageTable@16:

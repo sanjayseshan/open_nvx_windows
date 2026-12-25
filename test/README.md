@@ -53,6 +53,27 @@ inspect the `[NVX_3D_STAGE]` lines in the generated `vm/test_logs` file. These
 tests exercise the existing NVX boundary and fixed C797 clear profile; they do
 not test a native Gallium Nouveau screen or arbitrary NVC0 batches.
 
+### Experimental XP Microsoft-runtime D3D9 HAL probe
+
+The opt-in XDDM bundle includes Windows 2000 x86, Windows XP x86, and Windows
+XP x64 `halprobe.exe` binaries. The Windows 2000 DDI uses kernel process-ID
+and wait services instead of the XP-only Eng variants; its shared worker and
+Mesa runtime still need guest validation. Stage the bundle and use
+`vm/install_xp_d3d9_experimental.sh` for the target image. The helper installs
+the matching DDI. Windows 2000/XP x86 uses the D9Switcher wrapper and a
+per-application `system` override; native XP x64 loads an app-local copy of the
+preserved Microsoft runtime because its system D3D9 entry point is WineD3D.
+Reboot and start the interactive Nine worker before launching the probe.
+The probe requires `msd3d9.dll`, reports display modes, HAL `CheckDeviceType`,
+and caps for every enumerated adapter, then requests a HAL device, checks
+fixed-function render-state calls, and runs clear, draw, and present calls.
+Its `XDDM-D3D9` output goes to COM1. A complete pass still
+needs a guest run; the host build only checks that the binaries compile.
+
+```sh
+src_disp/xddm_d3d9/stage_xp_d3d9_experimental.sh
+```
+
 ### Optional 3DMark05 game-test run
 
 The XP image contains 3DMark05 under `Program Files (x86)`. Set
@@ -91,6 +112,32 @@ NVX_WIN98_3DMARK03_ONCE=1 NVX_WIN98_DEBUG_3DMARK03=1 \
   ./vm/install_win98_graphics_tests.sh
 NVX_AUTO_RETRY=1 ./vm/run_vfio_win98_autoretry.sh
 ```
+
+To exercise the experimental Direct3D HAL through the preserved Microsoft
+runtime, build the opt-in DDI and deploy it to the Win98 image first:
+
+```sh
+source src_win98/owenv.sh && WIN98_D3D9_HAL=1 src_win98/build.sh
+./vm/update_win98_driver.sh
+```
+
+The updater installs `nvxdd9.dll` alongside the Nine runtime. Then install the
+one-shot probe while the guest disk is offline. It refuses to proceed unless
+both `C:\WINDOWS\SYSTEM\nvxdd9.dll` and the preserved
+`C:\WINDOWS\SYSTEM\msd3d9.dll` are present, and the guest DDI and display
+driver match the current build byte-for-byte:
+
+```sh
+NVX_WIN98_MS_D3D9_ONCE=1 ./vm/install_win98_graphics_tests.sh
+NVX_AUTO_RETRY=1 ./vm/run_vfio_win98_autoretry.sh
+```
+
+This routes only `halprobe.exe` to D9Switcher's `system` backend. The regular
+`nine_d3d9.exe` test continues to use Gallium Nine. The probe reports each
+adapter's display mode, HAL format check, caps, device creation, clear, draw,
+and present results; it must not be counted
+as a passing HAL test unless the Win98 serial log or `runner.log` shows the
+Microsoft runtime route and the complete frame sequence.
 
 The debug runner uses Win98's debug-event APIs and writes exception code,
 address, access type/address, thread registers, stack bytes, faulting bytes,

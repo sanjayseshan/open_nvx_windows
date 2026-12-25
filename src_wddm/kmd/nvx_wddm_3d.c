@@ -88,6 +88,20 @@ static uint32_t NvxXddmCode(uint32_t esc, const void *pvIn, uint32_t cjIn, uint3
         if (!Nvx3dBatchRequiredBytes(&hdr, &expected) || expected != cjIn) return 0;
         return esc == NVX_ESCAPE_3D_VALIDATE_BATCH ? NVX_VIDEO_CTL(0x210) : NVX_VIDEO_CTL(0x215);
     }
+    case NVX_ESCAPE_3D_NVK_EXEC: {
+        NVX_3D_NVK_EXEC hdr;
+        uint32_t expected;
+        if (cjIn < sizeof(hdr) || cjOut < sizeof(NVX_3D_NVK_EXEC_RESULT)) return 0;
+        memcpy(&hdr, pvIn, sizeof(hdr));
+        if (!Nvx3dNvkExecRequiredBytes(&hdr, &expected) || expected != cjIn) return 0;
+        return NVX_VIDEO_CTL(0x260);
+    }
+    case NVX_ESCAPE_3D_NVK_WAIT:
+        if (cjIn != sizeof(NVX_3D_NVK_WAIT) || cjOut < sizeof(NVX_3D_NVK_WAIT)) return 0;
+        return NVX_VIDEO_CTL(0x261);
+    case NVX_ESCAPE_3D_IMPORT_RM:
+        if (cjIn != sizeof(NVX_3D_IMPORT_RM) || cjOut < sizeof(NVX_3D_IMPORT_RM)) return 0;
+        return NVX_VIDEO_CTL(0x262);
     case NVX_ESCAPE_3D_UPLOAD_SPANS:
         if (cjIn < sizeof(NVX_3D_UPLOAD_SPANS) || cjIn > sizeof(NVX_3D_UPLOAD_SPANS) + NVX_3D_MAX_UPLOAD_BYTES || cjOut)
             return 0;

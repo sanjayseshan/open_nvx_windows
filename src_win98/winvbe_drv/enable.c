@@ -1313,6 +1313,8 @@ typedef struct {
    in 386 enhanced mode only: the surface is a 16:32 selector over it.    */
 #define DCICOMMAND              3075
 #define DCI_VERSION             0x0100
+#define DDHAL_DD_COMMAND_FIRST  10
+#define DDHAL_DD_COMMAND_LAST   13
 #define DCICREATEPRIMARYSURFACE 1
 #define DCI_OK                  0
 #define DCI_FAIL_GENERIC        (-1)
@@ -1469,7 +1471,14 @@ SHORT EXPORT Control(LPVOID lpDev, WORD func, LPVOID lpIn, LPVOID lpOut)
         WORD esc = *(LPWORD)lpIn;
 #ifndef OLDWIN
         /* DCI_VERSION and DD_HAL_VERSION are both 100h */
-        if (esc == DCICOMMAND) return dci_possible() || dd_possible() ? DCI_VERSION : 0;
+        if (esc == DCICOMMAND) {
+            int dci = dci_possible();
+            int dd = dd_possible();
+            SHORT supported = dci || dd ? DCI_VERSION : 0;
+            DBG("DD HAL: QueryEscSupport DCI=%u DirectDraw=%u result=%04x\n",
+                dci, dd, (WORD)supported);
+            return supported;
+        }
 #else
         if (esc == DCICOMMAND) return dci_possible() ? DCI_VERSION : 0;
 #endif
@@ -1495,8 +1504,17 @@ SHORT EXPORT Control(LPVOID lpDev, WORD func, LPVOID lpIn, LPVOID lpOut)
 #endif
     case DCICOMMAND:
 #ifndef OLDWIN
-        /* DirectDraw's HAL requests (ddhal.c) */
-        if (lpIn && ((DCICMD FAR *)lpIn)->dwVersion == 0x0200) return dd_command(lpIn, lpOut);
+        /* DirectDraw's HAL subcommands share DCI's escape number. Dispatch
+         * by the reserved DD command range: some Win9x runtimes issue these
+         * with DD_HAL_VERSION in dwVersion, while others use DD_VERSION. */
+        if (lpIn) {
+            DCICMD FAR *cmd = (DCICMD FAR *)lpIn;
+            DBG("DCICOMMAND version=%04lx command=%lu param1=%08lx param2=%08lx\n",
+                cmd->dwVersion, cmd->dwCommand, cmd->dwParam1, cmd->dwParam2);
+            if (cmd->dwCommand >= DDHAL_DD_COMMAND_FIRST &&
+                cmd->dwCommand <= DDHAL_DD_COMMAND_LAST)
+                return dd_command(lpIn, lpOut);
+        }
 #endif
         return dci_command((DCICMD FAR *)lpIn, lpOut);
     case WINVBE_COLOR: {

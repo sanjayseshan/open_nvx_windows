@@ -12,10 +12,11 @@
 #include <stddef.h>
 
 #define NVX_XPDM_D3D9_BROKER_MAGIC 0x3944584eU /* "NXD9" */
-#define NVX_XPDM_D3D9_BROKER_VERSION 1U
+#define NVX_XPDM_D3D9_BROKER_VERSION 3U
 #define NVX_XPDM_D3D9_BROKER_SLOT_COUNT 8U
 #define NVX_XPDM_D3D9_BROKER_PAYLOAD_BYTES 65536U
-#define NVX_XPDM_D3D9_BROKER_IOCTL_VERSION 1U
+#define NVX_XPDM_D3D9_BROKER_MAX_TRIANGLES 3000U
+#define NVX_XPDM_D3D9_BROKER_IOCTL_VERSION 2U
 #define NVX_XPDM_D3D9_BROKER_IOCTL_SUBMIT_MAX_BYTES \
     (NVX_XPDM_D3D9_BROKER_PAYLOAD_BYTES + 48U)
 
@@ -32,6 +33,23 @@
 #define NVX_XPDM_D3D9_OP_SET_TARGET 3U
 #define NVX_XPDM_D3D9_OP_DP2 4U
 #define NVX_XPDM_D3D9_OP_FLUSH 5U
+#define NVX_XPDM_D3D9_OP_CLEAR 6U
+#define NVX_XPDM_D3D9_OP_READBACK 7U
+#define NVX_XPDM_D3D9_OP_SET_RENDER_STATE 8U
+#define NVX_XPDM_D3D9_OP_SET_TEXTURE_STAGE_STATE 9U
+#define NVX_XPDM_D3D9_OP_SET_VIEWPORT 10U
+#define NVX_XPDM_D3D9_OP_UNBIND_TEXTURE 11U
+#define NVX_XPDM_D3D9_OP_UPLOAD_TEXTURE 12U
+#define NVX_XPDM_D3D9_OP_BIND_TEXTURE 13U
+#define NVX_XPDM_D3D9_OP_DESTROY_TEXTURE 14U
+#define NVX_XPDM_D3D9_OP_VALIDATE_DEVICE 15U
+#define NVX_XPDM_D3D9_OP_SET_TRANSFORM 16U
+#define NVX_XPDM_D3D9_OP_SET_MATERIAL 17U
+#define NVX_XPDM_D3D9_OP_SET_LIGHT 18U
+#define NVX_XPDM_D3D9_OP_MULTIPLY_TRANSFORM 19U
+#define NVX_XPDM_D3D9_OP_SET_CLIP_PLANE 20U
+#define NVX_XPDM_D3D9_OP_SET_DEPTH_RANGE 21U
+#define NVX_XPDM_D3D9_OP_SET_SCISSOR_RECT 22U
 
 #define NVX_XPDM_D3D9_STATUS_PENDING 0U
 #define NVX_XPDM_D3D9_STATUS_OK 1U
@@ -172,6 +190,7 @@ typedef struct NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT {
     uint32_t Height;
     uint32_t Format;
     uint32_t TargetToken;
+    uint32_t EnableDepth;
 } NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT;
 
 typedef struct NVX_XPDM_D3D9_BROKER_SET_TARGET {
@@ -182,6 +201,99 @@ typedef struct NVX_XPDM_D3D9_BROKER_SET_TARGET {
     uint32_t Format;
     uint32_t Reserved[3];
 } NVX_XPDM_D3D9_BROKER_SET_TARGET;
+
+typedef struct NVX_XPDM_D3D9_BROKER_CLEAR {
+    uint32_t Flags;
+    uint32_t Color;
+    uint32_t DepthBits;
+    uint32_t Stencil;
+    uint32_t RectCount;
+} NVX_XPDM_D3D9_BROKER_CLEAR;
+
+typedef struct NVX_XPDM_D3D9_BROKER_RECT {
+    int32_t Left;
+    int32_t Top;
+    int32_t Right;
+    int32_t Bottom;
+} NVX_XPDM_D3D9_BROKER_RECT;
+
+typedef struct NVX_XPDM_D3D9_BROKER_READBACK {
+    uint32_t Offset;
+    uint32_t Bytes;
+} NVX_XPDM_D3D9_BROKER_READBACK;
+
+typedef struct NVX_XPDM_D3D9_BROKER_RENDER_STATE {
+    uint32_t State;
+    uint32_t Value;
+} NVX_XPDM_D3D9_BROKER_RENDER_STATE;
+
+typedef struct NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE {
+    uint32_t Stage;
+    uint32_t State;
+    uint32_t Value;
+} NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE;
+
+typedef struct NVX_XPDM_D3D9_BROKER_VIEWPORT {
+    uint32_t X;
+    uint32_t Y;
+    uint32_t Width;
+    uint32_t Height;
+} NVX_XPDM_D3D9_BROKER_VIEWPORT;
+
+typedef struct NVX_XPDM_D3D9_BROKER_TRANSFORM {
+    uint32_t State;
+    float Matrix[16];
+} NVX_XPDM_D3D9_BROKER_TRANSFORM;
+
+typedef struct NVX_XPDM_D3D9_BROKER_CLIP_PLANE {
+    uint32_t Index;
+    float Plane[4];
+} NVX_XPDM_D3D9_BROKER_CLIP_PLANE;
+
+typedef struct NVX_XPDM_D3D9_BROKER_DEPTH_RANGE {
+    float MinZ;
+    float MaxZ;
+} NVX_XPDM_D3D9_BROKER_DEPTH_RANGE;
+typedef struct NVX_XPDM_D3D9_BROKER_SCISSOR_RECT {
+    int32_t Left, Top, Right, Bottom;
+} NVX_XPDM_D3D9_BROKER_SCISSOR_RECT;
+
+typedef struct NVX_XPDM_D3D9_BROKER_MATERIAL {
+    float Diffuse[4];
+    float Ambient[4];
+    float Specular[4];
+    float Emissive[4];
+    float Power;
+} NVX_XPDM_D3D9_BROKER_MATERIAL;
+
+typedef struct NVX_XPDM_D3D9_BROKER_LIGHT {
+    uint32_t Index;
+    uint32_t Operation;
+    uint8_t Light[104];
+} NVX_XPDM_D3D9_BROKER_LIGHT;
+
+typedef struct NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING {
+    uint32_t Stage;
+    uint32_t TextureToken;
+} NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING;
+
+typedef struct NVX_XPDM_D3D9_BROKER_TEXTURE_UPLOAD {
+    uint32_t TextureToken;
+    uint32_t Width;
+    uint32_t Height;
+    uint32_t PitchBytes;
+    uint32_t Format;
+    uint32_t DataBytes;
+} NVX_XPDM_D3D9_BROKER_TEXTURE_UPLOAD;
+
+typedef struct NVX_XPDM_D3D9_BROKER_TEXTURE_TOKEN {
+    uint32_t TextureToken;
+} NVX_XPDM_D3D9_BROKER_TEXTURE_TOKEN;
+
+typedef struct NVX_XPDM_D3D9_BROKER_VALIDATE_RESULT {
+    uint32_t PassCount;
+    int32_t Result;
+} NVX_XPDM_D3D9_BROKER_VALIDATE_RESULT;
 
 /* The DP2 payload begins with this header, followed by CommandBytes copied
  * from the runtime and then VertexBytes copied from its vertex input. The
@@ -418,11 +530,153 @@ NvxXpdmD3d9BrokerRequestValid(const NVX_XPDM_D3D9_BROKER_SLOT *slot)
 
     switch (slot->Operation) {
     case NVX_XPDM_D3D9_OP_CREATE_CONTEXT:
-        return slot->PayloadBytes == sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) &&
-            slot->Width && slot->Height && slot->Format && slot->TargetToken;
+        if (slot->PayloadBytes != sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) ||
+            !slot->Width || !slot->Height || !slot->Format || !slot->TargetToken)
+            return 0;
+        {
+            const NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT *create =
+                (const NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT *)slot->Payload;
+            return create->Width == slot->Width &&
+                create->Height == slot->Height &&
+                create->Format == slot->Format &&
+                create->TargetToken == slot->TargetToken &&
+                create->EnableDepth <= 1U;
+        }
     case NVX_XPDM_D3D9_OP_DESTROY_CONTEXT:
     case NVX_XPDM_D3D9_OP_FLUSH:
         return slot->ContextId && slot->PayloadBytes == 0;
+    case NVX_XPDM_D3D9_OP_CLEAR:
+        if (!slot->ContextId || !slot->TargetToken || !slot->Width ||
+            !slot->Height || !slot->Format ||
+            slot->PayloadBytes < sizeof(NVX_XPDM_D3D9_BROKER_CLEAR))
+            return 0;
+        {
+            const NVX_XPDM_D3D9_BROKER_CLEAR *clear =
+                (const NVX_XPDM_D3D9_BROKER_CLEAR *)slot->Payload;
+            uint32_t rectBytes;
+            if (clear->RectCount >
+                (NVX_XPDM_D3D9_BROKER_PAYLOAD_BYTES - sizeof(*clear)) /
+                    sizeof(NVX_XPDM_D3D9_BROKER_RECT))
+                return 0;
+            rectBytes = clear->RectCount *
+                (uint32_t)sizeof(NVX_XPDM_D3D9_BROKER_RECT);
+            return slot->PayloadBytes == sizeof(*clear) + rectBytes;
+        }
+    case NVX_XPDM_D3D9_OP_SET_RENDER_STATE:
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(NVX_XPDM_D3D9_BROKER_RENDER_STATE);
+    case NVX_XPDM_D3D9_OP_SET_TEXTURE_STAGE_STATE:
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes ==
+                sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE) &&
+            ((const NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE *)slot->Payload)->Stage == 0U;
+    case NVX_XPDM_D3D9_OP_SET_VIEWPORT: {
+        const NVX_XPDM_D3D9_BROKER_VIEWPORT *viewport =
+            (const NVX_XPDM_D3D9_BROKER_VIEWPORT *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*viewport) && viewport->Width &&
+            viewport->Height && viewport->X <= slot->Width &&
+            viewport->Y <= slot->Height &&
+            viewport->Width <= slot->Width - viewport->X &&
+            viewport->Height <= slot->Height - viewport->Y;
+    }
+    case NVX_XPDM_D3D9_OP_SET_TRANSFORM: {
+        const NVX_XPDM_D3D9_BROKER_TRANSFORM *transform =
+            (const NVX_XPDM_D3D9_BROKER_TRANSFORM *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*transform) &&
+            (transform->State == 2U || transform->State == 3U ||
+             transform->State == 256U);
+    }
+    case NVX_XPDM_D3D9_OP_MULTIPLY_TRANSFORM: {
+        const NVX_XPDM_D3D9_BROKER_TRANSFORM *transform =
+            (const NVX_XPDM_D3D9_BROKER_TRANSFORM *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*transform) &&
+            (transform->State == 2U || transform->State == 3U ||
+             transform->State == 256U);
+    }
+    case NVX_XPDM_D3D9_OP_SET_CLIP_PLANE: {
+        const NVX_XPDM_D3D9_BROKER_CLIP_PLANE *plane =
+            (const NVX_XPDM_D3D9_BROKER_CLIP_PLANE *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*plane) && plane->Index < 8U;
+    }
+    case NVX_XPDM_D3D9_OP_SET_DEPTH_RANGE: {
+        const NVX_XPDM_D3D9_BROKER_DEPTH_RANGE *range =
+            (const NVX_XPDM_D3D9_BROKER_DEPTH_RANGE *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*range) && range->MinZ == range->MinZ &&
+            range->MaxZ == range->MaxZ && range->MinZ >= 0.0f &&
+            range->MaxZ <= 1.0f && range->MinZ <= range->MaxZ;
+    }
+    case NVX_XPDM_D3D9_OP_SET_SCISSOR_RECT: {
+        const NVX_XPDM_D3D9_BROKER_SCISSOR_RECT *rect =
+            (const NVX_XPDM_D3D9_BROKER_SCISSOR_RECT *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*rect) &&
+            rect->Left <= rect->Right && rect->Top <= rect->Bottom;
+    }
+    case NVX_XPDM_D3D9_OP_SET_MATERIAL:
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(NVX_XPDM_D3D9_BROKER_MATERIAL);
+    case NVX_XPDM_D3D9_OP_SET_LIGHT: {
+        const NVX_XPDM_D3D9_BROKER_LIGHT *light =
+            (const NVX_XPDM_D3D9_BROKER_LIGHT *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes == sizeof(*light) && light->Index < 8U &&
+            light->Operation <= 2U;
+    }
+    case NVX_XPDM_D3D9_OP_UNBIND_TEXTURE:
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes ==
+                sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING) &&
+            ((const NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING *)slot->Payload)->Stage < 8U;
+    case NVX_XPDM_D3D9_OP_BIND_TEXTURE:
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes ==
+                sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING) &&
+            ((const NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING *)slot->Payload)->Stage < 8U &&
+            ((const NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING *)slot->Payload)->TextureToken;
+    case NVX_XPDM_D3D9_OP_UPLOAD_TEXTURE: {
+        const NVX_XPDM_D3D9_BROKER_TEXTURE_UPLOAD *upload =
+            (const NVX_XPDM_D3D9_BROKER_TEXTURE_UPLOAD *)slot->Payload;
+        return slot->ContextId && slot->TargetToken && slot->Width &&
+            slot->Height && slot->Format &&
+            slot->PayloadBytes >= sizeof(*upload) && upload->TextureToken &&
+            upload->Width && upload->Height && upload->PitchBytes &&
+            upload->DataBytes <= NVX_XPDM_D3D9_BROKER_PAYLOAD_BYTES - sizeof(*upload) &&
+            upload->DataBytes == slot->PayloadBytes - sizeof(*upload);
+    }
+    case NVX_XPDM_D3D9_OP_DESTROY_TEXTURE:
+        return slot->ContextId &&
+            slot->PayloadBytes ==
+                sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_TOKEN) &&
+            ((const NVX_XPDM_D3D9_BROKER_TEXTURE_TOKEN *)slot->Payload)->TextureToken;
+    case NVX_XPDM_D3D9_OP_VALIDATE_DEVICE:
+        return slot->ContextId && slot->PayloadBytes == 0;
+    case NVX_XPDM_D3D9_OP_READBACK: {
+        const NVX_XPDM_D3D9_BROKER_READBACK *readback;
+        if (!slot->ContextId || !slot->TargetToken || !slot->Width ||
+            !slot->Height || !slot->Format ||
+            slot->PayloadBytes != sizeof(*readback))
+            return 0;
+        readback = (const NVX_XPDM_D3D9_BROKER_READBACK *)slot->Payload;
+        return readback->Bytes &&
+            readback->Bytes <= NVX_XPDM_D3D9_BROKER_PAYLOAD_BYTES;
+    }
     case NVX_XPDM_D3D9_OP_SET_TARGET: {
         const NVX_XPDM_D3D9_BROKER_SET_TARGET *target;
         uint32_t i;
@@ -469,8 +723,20 @@ NvxXpdmD3d9BrokerCompleted(const NVX_XPDM_D3D9_BROKER_SLOT *slot,
 #if defined(__cplusplus)
 static_assert(sizeof(NVX_XPDM_D3D9_BROKER_SLOT) ==
               65536U + 64U, "XPDM D3D9 broker slot ABI drift");
-static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) == 16U,
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) == 20U,
               "XPDM D3D9 create-context ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CLEAR) == 20U,
+              "XPDM D3D9 clear ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_RECT) == 16U,
+              "XPDM D3D9 rectangle ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_READBACK) == 8U,
+              "XPDM D3D9 readback ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_RENDER_STATE) == 8U,
+              "XPDM D3D9 render-state ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE) == 12U,
+              "XPDM D3D9 texture-stage ABI drift");
+static_assert(sizeof(NVX_XPDM_D3D9_BROKER_VIEWPORT) == 16U,
+              "XPDM D3D9 viewport ABI drift");
 static_assert(sizeof(NVX_XPDM_D3D9_BROKER_OPEN) == 40U,
               "XPDM D3D9 broker-open ABI drift");
 static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CLOSE) == 24U,
@@ -496,8 +762,26 @@ static_assert((NVX_XPDM_D3D9_BROKER_SLOT_COUNT &
 #else
 _Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_SLOT) ==
                65536U + 64U, "XPDM D3D9 broker slot ABI drift");
-_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) == 16U,
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CREATE_CONTEXT) == 20U,
                "XPDM D3D9 create-context ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CLEAR) == 20U,
+               "XPDM D3D9 clear ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_RECT) == 16U,
+               "XPDM D3D9 rectangle ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_READBACK) == 8U,
+               "XPDM D3D9 readback ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_RENDER_STATE) == 8U,
+               "XPDM D3D9 render-state ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_STAGE_STATE) == 12U,
+               "XPDM D3D9 texture-stage ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_VIEWPORT) == 16U,
+               "XPDM D3D9 viewport ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_BINDING) == 8U,
+               "XPDM D3D9 texture-binding ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_UPLOAD) == 24U,
+               "XPDM D3D9 texture-upload ABI drift");
+_Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_TEXTURE_TOKEN) == 4U,
+               "XPDM D3D9 texture-token ABI drift");
 _Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_OPEN) == 40U,
                "XPDM D3D9 broker-open ABI drift");
 _Static_assert(sizeof(NVX_XPDM_D3D9_BROKER_CLOSE) == 24U,

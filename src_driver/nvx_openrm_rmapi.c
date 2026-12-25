@@ -70,9 +70,16 @@ static void
 nvx_openrm_trace_api(const NVX_OPENRM_RMAPI_REQUEST *request,
                      ULONG dispatchStatus)
 {
-    ULONG count = __sync_add_and_fetch(&s_nvxOpenRmApiTraceCount, 1UL);
-    if (count > 64UL)
+    static ULONG s_nvxOpenRmApiFailTraceCount;
+    ULONG apiStatus = nvx_openrm_api_result_status(request);
+    /* The first 64 calls trace; failures always trace (own bound) so a late
+     * user-mode fallback is never silent. */
+    if (apiStatus || dispatchStatus) {
+        if (__sync_add_and_fetch(&s_nvxOpenRmApiFailTraceCount, 1UL) > 64UL)
+            return;
+    } else if (__sync_add_and_fetch(&s_nvxOpenRmApiTraceCount, 1UL) > 64UL) {
         return;
+    }
     LogStr("NVX [RMAPI-DIOC]: op=");
     LogHex(request->Operation);
     LogStr(" api_status=");
@@ -91,6 +98,17 @@ nvx_openrm_trace_api(const NVX_OPENRM_RMAPI_REQUEST *request,
             (const NVOS54_PARAMETERS *)request->Api;
         LogStr(" cmd=");
         LogHex(api->cmd);
+    } else if (request->Operation == NVX_OPENRM_RMAPI_MAP_MEMORY) {
+        const NVOS33_PARAMETERS *api =
+            (const NVOS33_PARAMETERS *)request->Api;
+        LogStr(" mem=");
+        LogHex(api->hMemory);
+        LogStr(" off=");
+        LogHex(api->offset);
+        LogStr(" len=");
+        LogHex(api->length);
+        LogStr(" flags=");
+        LogHex(api->flags);
     }
     LogStr("\n");
 }
@@ -211,6 +229,9 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         if (api.hClass == NV01_ROOT)
             api.hClass = NV01_ROOT_CLIENT;
         Nv04AllocUser(&api);
+        if (api.status == 0 && api.hClass == NV01_ROOT_CLIENT)
+            Nvx3dTrackUserRmRoot(api.hObjectNew,
+                (ULONG)(ULONG_PTR)PsGetCurrentProcessId());
         VideoPortMoveMemory(request.Api, &api, sizeof(api));
         break;
     }
@@ -218,6 +239,8 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         NVOS00_PARAMETERS api;
         VideoPortZeroMemory(&api, sizeof(api));
         VideoPortMoveMemory(&api, request.Api, sizeof(api));
+        if (api.hObjectOld && api.hObjectOld == api.hRoot)
+            Nvx3dForgetUserRmRoot(api.hRoot);
         Nv01FreeUser(&api);
         VideoPortMoveMemory(request.Api, &api, sizeof(api));
         break;
@@ -253,6 +276,9 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         if (api.hClass == NV01_ROOT)
             api.hClass = NV01_ROOT_CLIENT;
         Nv04AllocWithAccessUser(&api);
+        if (api.status == 0 && api.hClass == NV01_ROOT_CLIENT)
+            Nvx3dTrackUserRmRoot(api.hObjectNew,
+                (ULONG)(ULONG_PTR)PsGetCurrentProcessId());
         VideoPortMoveMemory(request.Api, &api, sizeof(api));
         break;
     }

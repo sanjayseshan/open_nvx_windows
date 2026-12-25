@@ -6,7 +6,7 @@ if "%SRC_DIR:~-1%"=="\" set "SRC_DIR=%SRC_DIR:~0,-1%"
 
 echo ==========================================================
 echo  NVIDIA RTX XDDM graphics installer - Windows XP x86
-echo  Version: 535.113.01.514
+echo  Version: 535.113.01.515
 echo  Package: %SRC_DIR%
 echo ==========================================================
 
@@ -64,7 +64,7 @@ reg add "%OGL%" /v Flags /t REG_DWORD /d 1 /f >nul || goto :registry_fail
 reg add "%OGL%" /v Version /t REG_DWORD /d 2 /f >nul || goto :registry_fail
 
 echo [3/4] Registering the display miniport and OpenGL ICD...
-rundll32.exe setupapi,InstallHinfSection nvx_Inst 132 "%STAGE%\nvx.inf"
+rundll32.exe setupapi,InstallHinfSection nvx_CmdInstall 132 "%STAGE%\nvx.inf"
 if errorlevel 1 echo [WARNING] INF installation returned an error; use Device Manager Have Disk with %STAGE%\nvx.inf.
 
 del /q "%ALLUSERSPROFILE%\Start Menu\Programs\Startup\nvx_run_test.bat" 2>nul

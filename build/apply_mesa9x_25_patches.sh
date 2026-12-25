@@ -13,6 +13,7 @@ PATCHES=(
     "$ROOT/patches/mesa9x/0009-nouveau-coalesce-nvc0-kicks.patch"
     "$ROOT/patches/mesa9x/0010-mesa-tracepoint-fstring-syntax.patch"
     "$ROOT/patches/mesa9x/0011-nouveau-check-slab-allocation.patch"
+    "$ROOT/patches/mesa9x/0014-nine-zero-dummy-sampler-view-template.patch"
     "$ROOT/patches/mesa9x/project/nine/0012-nine-present-pixel-probe.patch"
 )
 

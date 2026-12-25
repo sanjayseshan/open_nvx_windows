@@ -387,6 +387,9 @@ winvbe = 1,WINVBE.DLL
 [Files-DisplayMiniportDrivers]
 nvxvbe = 1,WINVBE.SYS
 
+[Files-Tools]
+gsp_ga10x = 1,GSP_GA10X.BIN
+gsp_tu10x = 1,GSP_TU10X.BIN
 [LanguagesSupported]
     ENG
 

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# rustc wrapper for cross-compiling Mesa's Rust to rust9x Windows targets.
+# Proc-macro crates are built for the build machine (lib*.so).  With a Windows
+# target rustc rejects "--extern name=lib*.so" (it checks target dll naming), so
+# turn each such --extern into a "-L dependency=<dir>" search path: rustc then
+# finds lib<name>.so by crate name in its proc-macro (host) pass.
+# Usage: rustc-r9x <real rustc> <args...>
+real="$1"; shift
+args=(); skip=0; n=$#; argv=("$@")
+for ((i=0; i<n; i++)); do
+  a="${argv[i]}"
+  if [ "$a" = "--extern" ] && [ $((i+1)) -lt $n ]; then
+    nxt="${argv[i+1]}"
+    case "$nxt" in
+      *=*.so) args+=("--extern" "${nxt%%=*}" "-L" "dependency=$(dirname "${nxt#*=}")"); i=$((i+1)); continue;;
+    esac
+  fi
+  args+=("$a")
+done
+exec "$real" "${args[@]}"

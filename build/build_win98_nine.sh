@@ -7,12 +7,18 @@ WINE9X="$ROOT/submodules/wine9x"
 OUT="$ROOT/dist_win98/nine"
 
 echo "==> Build Mesa Gallium Nine frontend (x86)"
-"$ROOT/build/build_d3d9_nine.sh"
+NVX_NINE_WIN98=1 NVX_NINE_OUTPUT_DIR="$OUT" "$ROOT/build/build_d3d9_nine.sh"
 echo "==> Build Wine9x Win98 switcher/runtime in a disposable source tree"
 NVX_WINE9X_TARGET=win98 "$ROOT/build/build_wine9x_xp.sh"
 
 mkdir -p "$OUT"
-cp "$ROOT/dist_full/x86/mesa99.dll" "$OUT/mesa99.dll"
+
+# Audit the DLLs on the Microsoft-runtime D3D9 -> Wine9x -> Gallium Nine path.
+# winedd.dll is a separate DirectDraw component and is not loaded by this D3D9
+# chain; it has its own Win9x compatibility surface.
+for dll in d3d9.dll wined9.dll wined3d.dll mesa99.dll; do
+    python3 "$ROOT/tools/audit_pe_imports.py" i686 "$OUT/$dll" win98
+done
 
 for dll in "$OUT"/*.dll; do
     file "$dll" | grep -q 'PE32 executable.*Intel 80386' || {

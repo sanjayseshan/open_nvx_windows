@@ -195,6 +195,18 @@ Nvx3dDepthModeForOperation(uint32_t operation)
 #define NVX_3D_FEATURE_PRESENT_BATCH 0x00004000U
 #define NVX_3D_FEATURE_DIRECT_MAP   0x00008000U
 #define NVX_3D_FEATURE_OPENRM_CLIENT 0x00010000U
+/* NVK-style raw submit: the client builds pushbuffers in its own GPU VA space
+ * (bound through the OpenRM MapMemoryDma escapes) and the miniport only
+ * appends GPFIFO entries for them and kicks the channel. Independent of, and
+ * does not weaken, the validated NVC0 batch path. */
+#define NVX_3D_FEATURE_NVK_EXEC      0x00020000U
+/* Escape codes 0x8015..0x801a belong to the XPDM D3D9 broker. */
+#define NVX_ESCAPE_3D_NVK_EXEC       0x8020U
+#define NVX_ESCAPE_3D_NVK_WAIT       0x8021U
+/* Register an RM memory object of the caller's own session (e.g. an NVK
+ * VkDeviceMemory) as a linear GART BO so PRESENT_BATCH can copy from it.
+ * The miniport never frees the imported RM object; FREE drops the entry. */
+#define NVX_ESCAPE_3D_IMPORT_RM      0x8022U
 #define NVX_3D_MAX_COPY_RECTS 64U
 #define NVX_3D_MAX_UPLOAD_SPANS 64U
 #define NVX_3D_STATUS_SUCCESS            0U
@@ -1420,6 +1432,67 @@ typedef struct NVX_3D_WAIT_FENCE {
     uint32_t Status;
 } NVX_3D_WAIT_FENCE;
 
+/* NVK_EXEC: one GPFIFO entry per client pushbuffer segment. */
+#define NVX_3D_NVK_MAX_ENTRIES      64U
+/* GPFIFO entries carry a 40-bit VA and a 21-bit dword length. */
+#define NVX_3D_NVK_VA_LIMIT         (1ULL<<40)
+#define NVX_3D_NVK_MAX_ENTRY_BYTES  (((1U<<21)-1U)*4U)
+#define NVX_3D_NVK_ENTRY_INCOMPLETE   0x00000001U /* next entry must follow in this exec */
+#define NVX_3D_NVK_ENTRY_NO_PREFETCH  0x00000002U /* GP_ENTRY1_SYNC_WAIT */
+#define NVX_3D_NVK_ENTRY_FLAGS_MASK   0x00000003U
+
+typedef struct NVX_3D_NVK_EXEC_ENTRY {
+    uint64_t GpuVa;
+    uint32_t Bytes;
+    uint32_t Flags;
+} NVX_3D_NVK_EXEC_ENTRY;
+
+/* Followed by Count NVX_3D_NVK_EXEC_ENTRY records (input only). */
+typedef struct NVX_3D_NVK_EXEC {
+    uint32_t Size;     /* sizeof(NVX_3D_NVK_EXEC), not including entries */
+    uint32_t Version;
+    uint64_t ClientToken;
+    uint32_t Count;
+    uint32_t Reserved;
+} NVX_3D_NVK_EXEC;
+
+typedef struct NVX_3D_NVK_EXEC_RESULT {
+    uint32_t Size;
+    uint32_t Version;
+    uint64_t FenceValue;
+    uint64_t CompletedFence;
+} NVX_3D_NVK_EXEC_RESULT;
+
+typedef struct NVX_3D_NVK_WAIT {
+    uint32_t Size;
+    uint32_t Version;
+    uint64_t ClientToken;
+    uint64_t FenceValue;
+    uint32_t TimeoutMs;
+    uint32_t Status;
+} NVX_3D_NVK_WAIT;
+
+typedef struct NVX_3D_IMPORT_RM {
+    uint32_t Size;
+    uint32_t Version;
+    uint64_t ClientToken;
+    uint32_t RmMemory;
+    uint32_t Reserved;
+    uint64_t Bytes;
+    uint64_t GpuVa;    /* the client's VA of the memory (informational) */
+    uint64_t BufferId; /* out */
+} NVX_3D_IMPORT_RM;
+
+static inline int
+Nvx3dValidateImportRm(const NVX_3D_IMPORT_RM *request)
+{
+    return request && request->Size==sizeof(*request) &&
+        request->Version==NVX_3D_ABI_VERSION && request->ClientToken &&
+        request->RmMemory && !request->Reserved && request->Bytes &&
+        !(request->Bytes&0xfffULL) && request->Bytes<=NVX_3D_MAX_BUFFER_BYTES &&
+        !request->BufferId;
+}
+
 /* Readback returns one 64x16 tile as row-major AARRGGBB pixels. For dynamic
  * color targets Reserved[0:1] specify a tile-aligned x/y origin. */
 typedef struct NVX_3D_READBACK {
@@ -1613,7 +1686,8 @@ Nvx3dBuildOpenRmCaps(NVX_3D_QUERY_CAPS *caps)
     caps->Features=NVX_3D_FEATURE_OPENRM_CLIENT|
                    NVX_3D_FEATURE_USER_ALLOC|
                    NVX_3D_FEATURE_DIRECT_MAP|
-                   NVX_3D_FEATURE_NVC0_BATCH_SUBMIT;
+                   NVX_3D_FEATURE_NVC0_BATCH_SUBMIT|
+                   NVX_3D_FEATURE_NVK_EXEC;
 }
 
 static inline int
@@ -1885,6 +1959,59 @@ Nvx3dValidateWait(const NVX_3D_WAIT_FENCE *request)
     return request && request->Size==sizeof(*request) &&
         request->Version==NVX_3D_ABI_VERSION && request->FenceValue &&
         request->TimeoutMs<=30000U && request->Status==0;
+}
+
+/* Shared framing/range policy for NVK_EXEC (miniport and host tests). The
+ * kernel cannot walk the client's GPU page tables, so the guarantees are:
+ * bounded count, 4-byte alignment, a VA that fits the 40-bit GPFIFO field and
+ * never carries the PRIV bit, and a length that fits the 21-bit field. The
+ * channel belongs to one RM client whose VA space is private to it. */
+static inline int
+Nvx3dNvkExecRequiredBytes(const NVX_3D_NVK_EXEC *header, uint32_t *bytes)
+{
+    if(!header||!bytes||header->Size!=sizeof(*header)||
+       header->Version!=NVX_3D_ABI_VERSION||!header->ClientToken||
+       header->Reserved||!header->Count||
+       header->Count>NVX_3D_NVK_MAX_ENTRIES) return 0;
+    *bytes=(uint32_t)sizeof(*header)+
+           header->Count*(uint32_t)sizeof(NVX_3D_NVK_EXEC_ENTRY);
+    return 1;
+}
+
+static inline int
+Nvx3dValidateNvkExecEntries(const NVX_3D_NVK_EXEC_ENTRY *entries,
+                            uint32_t count)
+{
+    uint32_t i;
+    if(!entries||!count||count>NVX_3D_NVK_MAX_ENTRIES) return 0;
+    for(i=0;i<count;i++) {
+        const NVX_3D_NVK_EXEC_ENTRY *e=&entries[i];
+        if(!e->GpuVa||(e->GpuVa&3ULL)||e->GpuVa>=NVX_3D_NVK_VA_LIMIT||
+           !e->Bytes||(e->Bytes&3U)||e->Bytes>NVX_3D_NVK_MAX_ENTRY_BYTES||
+           e->GpuVa+e->Bytes>NVX_3D_NVK_VA_LIMIT||
+           (e->Flags&~NVX_3D_NVK_ENTRY_FLAGS_MASK)) return 0;
+        /* An incomplete push needs a successor inside the same exec. */
+        if((e->Flags&NVX_3D_NVK_ENTRY_INCOMPLETE)&&i+1U==count) return 0;
+    }
+    return 1;
+}
+
+/* GPFIFO entry encoding (NVC56F_GP_ENTRY0/1): GET[31:2], GET_HI[7:0],
+ * LEVEL=MAIN, LENGTH[30:10] in dwords, SYNC[31]. PRIV is never set. */
+static inline uint64_t
+Nvx3dNvkGpEntry(uint64_t va, uint32_t dwords, int syncWait)
+{
+    return (va&0xfffffffcULL)|(((va>>32)&0xffULL)<<32)|
+           ((uint64_t)dwords<<42)|(syncWait?(1ULL<<63):0ULL);
+}
+
+static inline int
+Nvx3dValidateNvkWait(const NVX_3D_NVK_WAIT *request)
+{
+    return request && request->Size==sizeof(*request) &&
+        request->Version==NVX_3D_ABI_VERSION && request->ClientToken &&
+        request->FenceValue && request->TimeoutMs<=30000U &&
+        request->Status==0;
 }
 
 /* Shared request framing policy used by the miniport and host tests. */

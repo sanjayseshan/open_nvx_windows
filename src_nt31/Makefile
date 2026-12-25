@@ -135,9 +135,11 @@ dist-nvx: dist nvx
 	$(PYTHON) tools/nt31_nvxpkg.py $(DIST_DIR)/OEMSETUP.INF $(DIST_DIR)/NVX/OEMSETUP.INF
 	cp -f $(NVX_OUT_DIR)/nvxmp-openrm32.sys $(DIST_DIR)/NVX/WINVBE.SYS
 	cp -f $(OUT_DIR)/WINVBE.DLL $(DIST_DIR)/NVX/WINVBE.DLL
+	cp -f ../dist_full/gsp_ga10x.bin $(DIST_DIR)/NVX/GSP_GA10X.BIN
+	cp -f ../dist_full/gsp_tu10x.bin $(DIST_DIR)/NVX/GSP_TU10X.BIN
 	cp -f vendor/WINVBE_LICENSE $(DIST_DIR)/NVX/LICENSE
-	printf 'Experimental NVX NT 3.1 miniport using the WINVBE NT3X display DDI.\nOffers VBE 8/15/16/24/32-bpp modes; 8-bpp palettes use VBE 4F09. Scans NVIDIA display functions and matches the VBE linear framebuffer to the active NVIDIA BAR1. NVIDIA PCI BARs are not resized or rewritten. No OpenRM startup or acceleration is enabled.\nNT 3.1 imports were audited; PE is about 10 MiB. Runtime boot is not yet verified.\nInstall this folder using NT Setup Display > Other to try the NVX shim miniport.\n' > $(DIST_DIR)/NVX/README.txt
-	printf 'Experimental NVX VBE miniport is included under NVX/; runtime is unverified.\n' >> $(DIST_DIR)/BUILD-INFO.txt
+	printf 'Experimental NVX NT 3.1 miniport using the WINVBE NT3X display DDI.\nOffers VBE 8/15/16/24/32-bpp modes; 8-bpp palettes use VBE 4F09. Scans NVIDIA display functions and matches the VBE linear framebuffer to the active NVIDIA BAR1. Reads existing PCI BAR bases without resizing them. The approximately 10 MiB miniport PE loads matching Turing or Ampere GSP firmware from the installed GSP_*.BIN files, then attempts OpenRM attach after VBE selects the active adapter. VBE remains the scanout fallback when OpenRM attach fails.\nNT 3.1 imports were audited; OpenRM runtime attach is experimental. Install this folder using NT Setup Display > Other to try the NVX shim miniport.\n' > $(DIST_DIR)/NVX/README.txt
+	printf 'Experimental NVX VBE/OpenRM miniport is included under NVX/; OpenRM attach is attempted after NT 3.1 VBE adapter selection, runtime is experimental.\n' >> $(DIST_DIR)/BUILD-INFO.txt
 
 clean:
 	rm -rf $(OUT_DIR) $(DIST_DIR)

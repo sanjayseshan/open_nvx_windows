@@ -60,6 +60,10 @@ typedef struct _VIDEOMEMORY VIDEOMEMORY;
 #define IOCTL_NVX_XPDM_D3D9_BROKER_REGISTER CTL_CODE(FILE_DEVICE_VIDEO, 0x252, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_XPDM_D3D9_BROKER_SUBMIT CTL_CODE(FILE_DEVICE_VIDEO, 0x253, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_XPDM_D3D9_BROKER_ACK CTL_CODE(FILE_DEVICE_VIDEO, 0x254, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* NVK-style raw GPFIFO submit / fence wait (NVX_3D_FEATURE_NVK_EXEC). */
+#define IOCTL_NVX_3D_NVK_EXEC             CTL_CODE(FILE_DEVICE_VIDEO, 0x260, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_3D_NVK_WAIT             CTL_CODE(FILE_DEVICE_VIDEO, 0x261, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_NVX_3D_IMPORT_RM            CTL_CODE(FILE_DEVICE_VIDEO, 0x262, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_NVX_OPENRM_RMAPI            CTL_CODE(FILE_DEVICE_VIDEO, NVX_OPENRM_RMAPI_IOCTL_FUNCTION, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define NVX_ACCEL_UPLOAD_MAX_BYTES       0x0000F000UL
 #define NVX_UPLOAD_KIND_COPYBITS         1UL
@@ -85,6 +89,7 @@ VOID NvxDispFlushMiniportLog(HANDLE hDriver);
 VOID NvxDispCloseLog(VOID);
 BOOL NvxXpD3d9Initialize(VOID);
 VOID NvxXpD3d9Shutdown(VOID);
+DWORD NvxDispCurrentProcessId(VOID);
 BOOL NvxXpD3d9BindProcess(DWORD processId, DHPDEV dhpdev);
 BOOL NvxXpD3d9RegisterWorker(DWORD processId, DHPDEV dhpdev);
 BOOL NvxXpD3d9SignalWorker(DWORD processId, DHPDEV dhpdev);
@@ -169,6 +174,7 @@ typedef struct _PDEV
     ULONG    BlueMask;
     PVOID    ScreenPtr; /* coherent GDI desktop bitmap */
     PVOID    MappedFramebuffer;
+    ULONG    MappedFramebufferLength;
     BOOL     DirectFramebuffer; /* GDI bitmap is the RM-backed BAR1 scanout */
     BOOL     ScanoutReadbackChecked;
     PVOID    PresentedPixels; /* last successfully uploaded bitmap */

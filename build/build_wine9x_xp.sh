@@ -37,6 +37,15 @@ elif ! patch -d "$SRC" --dry-run --batch -R -p1 < "$PATCH" >/dev/null 2>&1; then
     exit 1
 fi
 
+if [[ "$NVX_WINE9X_TARGET" == win98 ]]; then
+    WIN98_PATCH="$ROOT/patches/wine9x/0002-win98-use-ansi-module-lookup.patch"
+    if ! patch -d "$SRC" --dry-run --batch -p1 < "$WIN98_PATCH" >/dev/null 2>&1; then
+        echo "Wine9x Win98 ANSI module-lookup patch does not match the pinned source" >&2
+        exit 1
+    fi
+    patch -d "$SRC" --batch -p1 < "$WIN98_PATCH"
+fi
+
 make -B -j"${JOBS:-4}" -C "$SRC/pthread9x"
 make -B -j"${JOBS:-4}" -C "$SRC" all
 

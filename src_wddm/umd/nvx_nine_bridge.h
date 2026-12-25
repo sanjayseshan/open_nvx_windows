@@ -2,7 +2,7 @@
 #ifndef NVX_NINE_BRIDGE_H
 #define NVX_NINE_BRIDGE_H
 
-/* Creates the softpipe screen and NineAdapter9 once per process. 1 on success. */
+/* Creates the selected NVX Gallium screen and NineAdapter9 once per process. 1 on success. */
 int nvx_nine_init(void);
 /* Text of the last failure, for logging. */
 const char *nvx_nine_last_error(void);
@@ -14,6 +14,8 @@ int nvx_nine_get_caps(void *caps9);
 int nvx_nine_check_format(unsigned adapter_fmt, unsigned usage, unsigned rtype, unsigned fmt);
 
 /* GPU copy of a Nine render-target surface (IDirect3DSurface9 *) into a locked video-memory-segment allocation. */
+int nvx_nine_is_zink(void);
+int nvx_nine_readback(void *dev9, void *surf9, unsigned w, unsigned h, void *dst, unsigned dstPitch);
 int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch, unsigned head);
 
 #endif

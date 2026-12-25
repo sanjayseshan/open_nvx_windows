@@ -112,9 +112,28 @@ $(OUT_DIR)/nvx_nouveau_bo64.o: $(MESA_PROJ)/nvx_nouveau_bo.c $(MESA_PROJ)/nvx_no
 $(OUT_DIR)/nvx_umd_trace64.o: umd/nvx_umd_trace.c | $(OUT_DIR)
 	$(CC64) -c -O2 -Wall -o $@ $<
 
-$(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) $(NINE64_STAMP) | $(OUT_DIR)
+$(OUT_DIR)/nvx_umd64.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h ../src_shared/nvx_nine_com.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) $(NINE64_STAMP) | $(OUT_DIR)
 	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64.o $(NVXWS64_OBJS) \
 		-Wl,--start-group $(NINE64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
+
+# Zink variant (nvx_umd64_zink.dll): same UMD plus Gallium Zink, selected with NVX_RENDERER=zink|auto. Zink drives the
+# NVK ICD (nvx_nvk.dll, from build/build_nvk_win.sh) loaded at run time; without that DLL, or when Zink screen creation
+# fails, the UMD falls back to nvc0. Built from a separate Mesa tree so the default build is untouched.
+ZINK64_SRC ?= $(abspath ../build/cache/mesa64-nine-zink-src)
+ZINK64_BUILD ?= $(abspath ../build/cache/mesa64-nine-zink-build)
+ZINK64_STAMP = $(ZINK64_BUILD)/.nvx-nine64-ready
+ZINK64_INC = $(subst $(NINE64_BUILD),$(ZINK64_BUILD),$(subst $(NINE64_SRC),$(ZINK64_SRC),$(NINE64_INC))) -I$(ZINK64_SRC)/src/gallium/drivers/zink
+ZINK64_EXTRA_LIBS = $(ZINK64_BUILD)/src/vulkan/runtime/libvulkan_lite_runtime.a $(ZINK64_BUILD)/src/vulkan/runtime/libvulkan_lite_instance.a $(ZINK64_BUILD)/src/vulkan/util/libvulkan_util.a
+ZINK64_LIBS = $(subst $(NINE64_BUILD),$(ZINK64_BUILD),$(NINE64_LIBS)) $(ZINK64_BUILD)/src/gallium/drivers/zink/libzink.a $(ZINK64_EXTRA_LIBS)
+.PHONY: nine64-zink-libs
+nine64-zink-libs:
+	NVX_NINE_ZINK=1 NINE64_SRC=$(ZINK64_SRC) NINE64_BUILD=$(ZINK64_BUILD) ../build/build_wddm_nine64.sh
+$(ZINK64_STAMP): nine64-zink-libs
+$(OUT_DIR)/nine_bridge64z.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(ZINK64_STAMP) | $(OUT_DIR)
+	$(CC64) -c -O2 -Wall $(ZINK64_INC) $(NINE64_DEFS) -DNVX_ENABLE_ZINK -Iumd -o $@ umd/nvx_nine_bridge.c
+$(OUT_DIR)/nvx_umd64_zink.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h ../src_shared/nvx_nine_com.h include/wddm_sal.h $(OUT_DIR)/nine_bridge64z.o $(NVXWS64_OBJS) $(ZINK64_STAMP) | $(OUT_DIR)
+	$(CC64) -shared -O2 -Wall -Wno-unknown-pragmas -D_AMD64_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge64z.o $(NVXWS64_OBJS) \
+		-Wl,--start-group $(ZINK64_LIBS) -Wl,--end-group -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
 
 # 32-bit (WoW64) UMD: the same Nine + nouveau (nvc0) UMD as nvx_umd64.dll, built against the x86 Mesa libraries
 # produced by NVX_NINE_ARCH=x86 ../build/build_wddm_nine64.sh. 32-bit Direct3D9/DirectDraw (dxdiag, games) loads it.
@@ -138,9 +157,26 @@ $(OUT_DIR)/nvx_umd_trace32.o: umd/nvx_umd_trace.c | $(OUT_DIR)
 $(OUT_DIR)/nine_bridge32.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(NINE32_STAMP) | $(OUT_DIR)
 	$(CC32) -c -O2 -Wall $(NINE32_INC) $(NINE64_DEFS) -Iumd -o $@ umd/nvx_nine_bridge.c
 
-$(OUT_DIR)/nvx_umd32.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h include/wddm_sal.h $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) $(NINE32_STAMP) | $(OUT_DIR)
+$(OUT_DIR)/nvx_umd32.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h ../src_shared/nvx_nine_com.h include/wddm_sal.h $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) $(NINE32_STAMP) | $(OUT_DIR)
 	i686-w64-mingw32-gcc-posix -shared -O2 -Wall -Wno-unknown-pragmas -D_X86_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge32.o $(NVXWS32_OBJS) \
 		-Wl,--start-group $(NINE32_LIBS) -Wl,--end-group -Wl,--kill-at -static-libgcc -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
+
+# 32-bit (WoW64) Zink variant of nvx_umd32.dll; see the x64 Zink variant above.
+ZINK32_SRC ?= $(abspath ../build/cache/mesa32-nine-zink-src)
+ZINK32_BUILD ?= $(abspath ../build/cache/mesa32-nine-zink-build)
+ZINK32_STAMP = $(ZINK32_BUILD)/.nvx-nine64-ready
+ZINK32_INC = $(subst $(NINE32_BUILD),$(ZINK32_BUILD),$(subst $(NINE32_SRC),$(ZINK32_SRC),$(NINE32_INC))) -I$(ZINK32_SRC)/src/gallium/drivers/zink
+ZINK32_LIBS = $(subst $(NINE32_BUILD),$(ZINK32_BUILD),$(NINE32_LIBS)) $(ZINK32_BUILD)/src/gallium/drivers/zink/libzink.a \
+	$(ZINK32_BUILD)/src/vulkan/runtime/libvulkan_lite_runtime.a $(ZINK32_BUILD)/src/vulkan/runtime/libvulkan_lite_instance.a $(ZINK32_BUILD)/src/vulkan/util/libvulkan_util.a
+.PHONY: nine32-zink-libs
+nine32-zink-libs:
+	NVX_NINE_ZINK=1 NVX_NINE_ARCH=x86 NINE32_SRC=$(ZINK32_SRC) NINE32_BUILD=$(ZINK32_BUILD) ../build/build_wddm_nine64.sh
+$(ZINK32_STAMP): nine32-zink-libs
+$(OUT_DIR)/nine_bridge32z.o: umd/nvx_nine_bridge.c umd/nvx_nine_bridge.h $(ZINK32_STAMP) | $(OUT_DIR)
+	$(CC32) -c -O2 -Wall $(ZINK32_INC) $(NINE64_DEFS) -DNVX_ENABLE_ZINK -Iumd -o $@ umd/nvx_nine_bridge.c
+$(OUT_DIR)/nvx_umd32_zink.dll: umd/nvx_d3d9_umd.c umd/nvx_nine_bridge.h ../src_shared/nvx_nine_com.h include/wddm_sal.h $(OUT_DIR)/nine_bridge32z.o $(NVXWS32_OBJS) $(ZINK32_STAMP) | $(OUT_DIR)
+	i686-w64-mingw32-gcc-posix -shared -O2 -Wall -Wno-unknown-pragmas -D_X86_ $(WDK_INC) -o $@ umd/nvx_d3d9_umd.c $(OUT_DIR)/nine_bridge32z.o $(NVXWS32_OBJS) \
+		-Wl,--start-group $(ZINK32_LIBS) -Wl,--end-group -Wl,--kill-at -static-libgcc -static -lstdc++ -lws2_32 -lgdi32 -luser32 -ldbghelp -luuid -lshlwapi -lpthread
 
 clean:
 	rm -rf $(OUT_DIR)

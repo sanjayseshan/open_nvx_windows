@@ -71,10 +71,13 @@ rmapiInitialize
 {
     NV_STATUS         status = NV_OK;
     API_SECURITY_INFO secInfo = {0};
+    extern void LogStr(const char *);
 
     NV_ASSERT(!g_bResServInit);
 
+    LogStr("NVX [RMAPI]: lock allocation begin\n");
     status = _rmapiLockAlloc();
+    LogStr("NVX [RMAPI]: lock allocation returned\n");
 
     if (status != NV_OK)
     {
@@ -82,15 +85,21 @@ rmapiInitialize
         goto failed;
     }
 
+    LogStr("NVX [RMAPI]: control cache init begin\n");
     status = rmapiControlCacheInit();
+    LogStr("NVX [RMAPI]: control cache init returned\n");
     if (status != NV_OK)
     {
         NV_PRINTF(LEVEL_ERROR, "*** Cannot initialize rmapi cache\n");
         goto failed_free_lock;
     }
 
+    LogStr("NVX [RMAPI]: resource info init begin\n");
     RsResInfoInitialize();
+    LogStr("NVX [RMAPI]: resource info init returned\n");
+    LogStr("NVX [RMAPI]: server construct begin\n");
     status = serverConstruct(&g_resServ, RS_PRIV_LEVEL_HOST, 0);
+    LogStr("NVX [RMAPI]: server construct returned\n");
 
     if (status != NV_OK)
     {
@@ -98,7 +107,6 @@ rmapiInitialize
         goto failed_free_cache;
     }
 
-    extern void LogStr(const char *);
     LogStr("NVX [RMAPI]: serverSetClientHandleBase\n");
     serverSetClientHandleBase(&g_resServ, RS_CLIENT_HANDLE_BASE);
 
@@ -618,7 +626,6 @@ rmapiLockRelease(void)
 
     if (g_RmApiLock.threadId == threadId)
     {
-    NvxOpenRmGpuLockReleased();
         //
         // If the threadId in the global is same as current thread id, then
         // we know that it was acquired in WRITE mode.
@@ -634,6 +641,7 @@ rmapiLockRelease(void)
     }
 
     tlsEntryRelease(g_RmApiLock.tlsEntryId);
+    NvxOpenRmGpuLockReleased();
 }
 
 NvBool

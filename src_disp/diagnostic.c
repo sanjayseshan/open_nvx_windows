@@ -177,6 +177,9 @@ VOID NvxDispLogEvent(ULONG stage, ULONG value0, ULONG value1, ULONG value2)
         stage, value0, value1, value2);
 #ifdef NVX_DISP_SERIAL_DIAGNOSTIC
     if (!NVX_DISP_PROFILE_ESCAPE ||
+        (stage >= 15UL && stage <= 18UL) ||
+        (stage >= 0x0000D301UL && stage <= 0x0000D31AUL) ||
+        stage == 0x0000D319UL ||
         stage==0x4553434dUL || stage==0x45534350UL ||
         stage==0x45534351UL || stage==0x45534357UL ||
         stage==0x45534377UL || stage==0x45534346UL ||

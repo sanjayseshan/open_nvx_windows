@@ -204,11 +204,48 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
     DWORD thread_count = 0;
     DWORD start = GetTickCount();
     BOOL reported_running = FALSE;
+    BOOL dumped_hang = FALSE;
+    DWORD last_event = GetTickCount();
     ZeroMemory(threads, sizeof(threads));
 
     for (;;) {
         DWORD status;
         if (!WaitForDebugEvent(&event, 1000)) {
+            if (!dumped_hang && thread_count && GetTickCount() - start > 60000 &&
+                GetTickCount() - last_event >= 20000) {
+                /* No debug events for 20 s: dump every thread's EIP/ESP and
+                 * stack so a Win16Mutex / wait deadlock can be attributed. */
+                DWORD i;
+                dumped_hang = TRUE;
+                for (i = 0; i < thread_count; ++i) {
+                    CONTEXT ctx;
+                    DWORD stack[24], got = 0, k;
+                    char hl[160];
+                    if (!threads[i].handle) continue;
+                    ZeroMemory(&ctx, sizeof(ctx));
+                    ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+                    SuspendThread(threads[i].handle);
+                    if (GetThreadContext(threads[i].handle, &ctx)) {
+                        wsprintfA(hl, "[WIN98-HANG] tid=%lu eip=%08lX esp=%08lX ebp=%08lX eax=%08lX ebx=%08lX\r\n",
+                            threads[i].id, ctx.Eip, ctx.Esp, ctx.Ebp, ctx.Eax, ctx.Ebx);
+                        report(hl);
+                        ZeroMemory(stack, sizeof(stack));
+                        if (ReadProcessMemory(process->hProcess, (LPCVOID)ctx.Esp,
+                                              stack, sizeof(stack), &got)) {
+                            for (k = 0; k + 4 <= got / 4 && k < 24; k += 4) {
+                                wsprintfA(hl, "[WIN98-HANG]  stack %08lX %08lX %08lX %08lX\r\n",
+                                    stack[k], stack[k+1], stack[k+2], stack[k+3]);
+                                report(hl);
+                            }
+                        }
+                    } else {
+                        wsprintfA(hl, "[WIN98-HANG] tid=%lu GetThreadContext failed\r\n", threads[i].id);
+                        report(hl);
+                    }
+                    ResumeThread(threads[i].handle);
+                }
+                report_process_modules(event.dwProcessId ? event.dwProcessId : process->dwProcessId);
+            }
             if (!reported_running && GetTickCount() - start >= report_after_ms) {
                 report("[WIN98-GFX-TEST] 3DMark03 still running under debugger; leaving it open\r\n");
                 write_complete_marker("3DMARK03 STILL RUNNING UNDER DEBUGGER\r\n");
@@ -218,6 +255,7 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
         }
 
         status = DBG_CONTINUE;
+        last_event = GetTickCount();
         switch (event.dwDebugEventCode) {
         case EXCEPTION_DEBUG_EVENT:
             if (event.u.Exception.ExceptionRecord.ExceptionCode ==
@@ -243,6 +281,13 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
                 CloseHandle(event.u.CreateProcessInfo.hFile);
             break;
         case CREATE_THREAD_DEBUG_EVENT:
+        {
+            char cl[110];
+            wsprintfA(cl, "[WIN98-DEBUG] t=%lu create-thread id=%lu start=%08lX\r\n",
+                GetTickCount(), event.dwThreadId,
+                (DWORD)(ULONG_PTR)event.u.CreateThread.lpStartAddress);
+            report(cl);
+        }
             if (thread_count < sizeof(threads) / sizeof(threads[0])) {
                 threads[thread_count].id = event.dwThreadId;
                 threads[thread_count].handle = event.u.CreateThread.hThread;
@@ -252,11 +297,35 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
             }
             break;
         case EXIT_THREAD_DEBUG_EVENT: {
+            char tl[96];
             DEBUG_THREAD_ENTRY *thread = find_debug_thread(
                 threads, thread_count, event.dwThreadId);
+            wsprintfA(tl, "[WIN98-DEBUG] t=%lu exit-thread id=%lu code=%08lX\r\n",
+                GetTickCount(), event.dwThreadId, event.u.ExitThread.dwExitCode);
+            report(tl);
             if (thread && thread->handle) {
                 CloseHandle(thread->handle);
                 thread->handle = NULL;
+            }
+            break;
+        }
+        case UNLOAD_DLL_DEBUG_EVENT: {
+            char ul[96];
+            wsprintfA(ul, "[WIN98-DEBUG] t=%lu unload-dll base=%08lX\r\n",
+                GetTickCount(), (DWORD)(ULONG_PTR)event.u.UnloadDll.lpBaseOfDll);
+            report(ul);
+            break;
+        }
+        case OUTPUT_DEBUG_STRING_EVENT: {
+            char buf[200], ol[260];
+            SIZE_T got = 0;
+            WORD n = event.u.DebugString.nDebugStringLength;
+            if (n > sizeof(buf) - 1) n = sizeof(buf) - 1;
+            if (!event.u.DebugString.fUnicode &&
+                ReadProcessMemory(process->hProcess, event.u.DebugString.lpDebugStringData, buf, n, &got)) {
+                buf[got < sizeof(buf) ? got : sizeof(buf) - 1] = 0;
+                wsprintfA(ol, "[WIN98-DEBUG] t=%lu dbgstr %s\r\n", GetTickCount(), buf);
+                report(ol);
             }
             break;
         }
@@ -372,16 +441,41 @@ static void enable_nine_for_test(void)
         KEY_READ | KEY_WRITE, NULL, &key, &disposition);
     if (status == ERROR_SUCCESS) {
         static const char nine[] = "nineforce";
+        static const char wine[] = "wine";
+        /* C:\test_accel\win98\wined3d-3dmark03.txt routes 3DMark03 to WineD3D. */
+        BOOL use_wine = GetFileAttributesA("C:\\test_accel\\win98\\wined3d-3dmark03.txt") != 0xFFFFFFFFUL;
         status = RegSetValueExA(key, "nine_d3d9.exe", 0, REG_SZ,
                                 (const BYTE *)nine, sizeof(nine));
         if (status == ERROR_SUCCESS)
             status = RegSetValueExA(key, "3DMark03.exe", 0, REG_SZ,
-                                    (const BYTE *)nine, sizeof(nine));
+                                    use_wine ? (const BYTE *)wine : (const BYTE *)nine,
+                                    use_wine ? sizeof(wine) : sizeof(nine));
+        if (use_wine)
+            report("[WIN98-GFX-TEST] 3DMark03 routed to WineD3D (wine)\r\n");
         RegCloseKey(key);
     }
     report(status == ERROR_SUCCESS ?
         "[WIN98-GFX-TEST] D9Switcher routes Nine smoke test and 3DMark03 to Gallium Nine\r\n" :
         "[WIN98-GFX-TEST] D9Switcher registry setup failed\r\n");
+}
+
+static BOOL enable_ms_runtime_for_halprobe(void)
+{
+    HKEY key;
+    DWORD disposition;
+    LONG status = RegCreateKeyExA(HKEY_LOCAL_MACHINE,
+        "Software\\D9Switcher", 0, NULL, REG_OPTION_NON_VOLATILE,
+        KEY_READ | KEY_WRITE, NULL, &key, &disposition);
+    if (status == ERROR_SUCCESS) {
+        static const char system[] = "system";
+        status = RegSetValueExA(key, "halprobe.exe", 0, REG_SZ,
+                                (const BYTE *)system, sizeof(system));
+        RegCloseKey(key);
+    }
+    report(status == ERROR_SUCCESS ?
+        "[WIN98-GFX-TEST] D9Switcher routes halprobe.exe to Microsoft runtime\r\n" :
+        "[WIN98-GFX-TEST] failed to select Microsoft runtime for halprobe.exe\r\n");
+    return status == ERROR_SUCCESS;
 }
 
 static void repaint_desktop(const char *stage)
@@ -670,6 +764,24 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
         ensure_opengl_icd_registration();
     enable_winedd_for_tests();
     enable_nine_for_test();
+    if (GetFileAttributesA("C:\\test_accel\\win98\\ms-runtime-once.txt") !=
+        INVALID_FILE_ATTRIBUTES) {
+        BOOL route_ok;
+        DeleteFileA("C:\\test_accel\\win98\\ms-runtime-once.txt");
+        DeleteFileA("C:\\d9switch.log");
+        write_complete_marker("RUNNING MICROSOFT D3D9 RUNTIME HAL PROBE\r\n");
+        route_ok = enable_ms_runtime_for_halprobe();
+        result = route_ok && run_test("halprobe.exe", "",
+            "MICROSOFT-D3D9-RUNTIME-HAL", 60000);
+        report_file("C:\\d9switch.log", 4096);
+        write_complete_marker(result ? "PASS MICROSOFT D3D9 HAL PROBE\r\n" :
+            "FAIL MICROSOFT D3D9 HAL PROBE (see runner.log)\r\n");
+        report(result ?
+            "[WIN98-GFX-TEST] Microsoft D3D9 HAL probe PASS\r\n" :
+            "[WIN98-GFX-TEST] Microsoft D3D9 HAL probe FAIL\r\n");
+        CloseHandle(mutex);
+        return result ? 0 : 1;
+    }
     if (GetFileAttributesA("C:\\test_accel\\win98\\3dmark03-once.txt") !=
         INVALID_FILE_ATTRIBUTES) {
         launch_3dmark03_once();

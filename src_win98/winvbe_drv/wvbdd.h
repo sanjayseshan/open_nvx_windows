@@ -114,7 +114,13 @@ typedef struct {                    /* DDHALMODEINFO */
 } WD_MODE;
 
 #define WD_MAXMODES 128
-#define WD_VERSION  0x0102
+#define WD_VERSION  0x0103
+
+#define WD_D3D_SURFACE_CAPS_EXPLICIT 0x00000001UL
+#define WD_D3D_SURFACE_TEXTURE       0x00000002UL
+#define WD_D3D_SURFACE_ALPHA         0x00000004UL
+#define WD_D3D_SURFACE_ZBUFFER       0x00000008UL
+#define WD_D3D_SURFACE_MIPMAP        0x00000010UL
 
 typedef struct {
     WD32 size, version;
@@ -135,6 +141,7 @@ typedef struct {
     WD32 flip;                      /* flips of the screen: 0 by copying, 1 DISPI display start */
     WD32 shown;                     /* linear address of the surface shown (flips) */
     WD32 d3d_on;                    /* the Direct3D HAL is offered in this mode */
+    WD32 d3d_surface_caps;          /* optional explicit DDSCAPS policy */
     /* the HAL information handed to DirectDraw (its pointers point here) */
     WD_HALINFO hal;
     WD_DDCB ddcb;

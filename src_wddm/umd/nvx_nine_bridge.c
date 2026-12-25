@@ -248,6 +248,64 @@ static void nvx_stderr_to_serial(void)
     nvx_hook_ods();
 }
 
+/* Renderer selection: NVX_RENDERER=nvc0 (default) | zink | auto (zink, then nvc0).
+ * Zink runs Gallium over the NVK ICD (nvx_nvk.dll, loaded by Zink itself) and is
+ * present only in builds compiled with NVX_ENABLE_ZINK; nvc0 stays the fallback. */
+int g_NvxIsZink;
+static void nvx_zlog(const char *fmt, const char *a, long b)
+{
+    FILE *f = fopen("C:\\nvx_zink.log", "a");
+    if (!f) return;
+    fprintf(f, fmt, a, b);
+    fputc('\n', f);
+    fclose(f);
+}
+#ifdef NVX_ENABLE_ZINK
+#include "zink/zink_public.h"
+static struct pipe_screen *nvx_try_zink_screen(void)
+{
+    const char *r = getenv("NVX_RENDERER");
+    char fbuf[16];
+    struct pipe_screen *s;
+    HMODULE nvk;
+    if (!r) {
+        /* DWM and other system processes have no per-process environment: C:\nvx_renderer.txt holds the same value. */
+        FILE *f = fopen("C:\\nvx_renderer.txt", "r");
+        if (f) {
+            if (fgets(fbuf, sizeof(fbuf), f)) {
+                { char *e = fbuf; while ((*e >= 'a' && *e <= 'z') || (*e >= '0' && *e <= '9')) e++; *e = 0; }
+                r = fbuf;
+            }
+            fclose(f);
+        }
+    }
+    void (*set_transport)(NVX_WINSYS_ESCAPE, void *);
+    nvx_zlog("renderer request '%s' (%ld)", r ? r : "(none)", 0);
+    if (!r || (strcmp(r, "zink") && strcmp(r, "auto")))
+        return NULL;
+    nvk = LoadLibraryA("nvx_nvk.dll");
+    set_transport = nvk ? (void (*)(NVX_WINSYS_ESCAPE, void *))GetProcAddress(nvk, "nvx_nvk_set_transport") : NULL;
+    if (!set_transport) {
+        nvx_zlog("nvx_nvk.dll unavailable, err=%s%ld", "", (long)GetLastError());
+        fprintf(stderr, "[NVX_NINE] nvx_nvk.dll unavailable (err %lu), using nvc0\n", GetLastError());
+        return NULL;
+    }
+    /* NVK reaches the KMD through the same D3DKMTEscape transport as nvc0. */
+    set_transport(nvx_kmt_escape, &g_NvxKmt);
+    nvx_zlog("nvx_nvk.dll loaded, creating zink screen%s", "", 0);
+    _putenv("MESA_LOG_FILE=C:\\nvx_mesa.log");   /* Mesa/Zink/NVK log lines (shared msvcrt env): the serial pump does not reach DWM */
+    _putenv("ZINK_DEBUG=");
+    _putenv("NVK_DEBUG=");
+    s = zink_create_screen(NULL, NULL);
+    nvx_zlog("zink_create_screen -> %s", s ? "OK" : "NULL (nvc0 fallback)", 0);
+    fprintf(stderr, "[NVX_NINE] zink_create_screen -> %p%s\n", (void *)s, s ? "" : " (falling back to nvc0)");
+    g_NvxIsZink = s != NULL;
+    return s;
+}
+#else
+#define nvx_try_zink_screen() ((struct pipe_screen *)0)
+#endif
+
 static struct pipe_screen *nvx_nouveau_screen_create(void)
 {
     struct pipe_screen *screen;
@@ -256,6 +314,8 @@ static struct pipe_screen *nvx_nouveau_screen_create(void)
         return NULL;
     }
     nvx_stderr_to_serial();
+    if ((screen = nvx_try_zink_screen()) != NULL)
+        return screen;
     if (!g_NvxDrmFd) {
         if (!NvxWinsysInit(&g_NvxWinsys, nvx_kmt_escape, &g_NvxKmt)) {
             _snprintf(g_NvxNineErr, sizeof(g_NvxNineErr), "NvxWinsysInit failed stage=%lu esc=%ld",
@@ -634,6 +694,37 @@ static int nvx_pg_send(struct nvx_pg_req *rq)
     e.pPrivateDriverData = &m;
     e.PrivateDriverDataSize = (UINT)sizeof(m);
     return g_NvxKmt.escape(&e) == 0 && m.h.status == 0;
+}
+
+/* Zink has no nouveau BOs for the copy-engine present, so its render targets are read back through a
+ * gallium transfer into dst (a locked kernel allocation) and the regular KMD present blits that. */
+int nvx_nine_is_zink(void) { return g_NvxIsZink; }
+int nvx_nine_readback(void *dev9, void *surf9, unsigned w, unsigned h, void *dst, unsigned dstPitch)
+{
+    struct NineDevice9 *dev = (struct NineDevice9 *)dev9;
+    struct NineSurface9 *surf = (struct NineSurface9 *)surf9;
+    struct pipe_resource *res = surf ? NineSurface9_GetResource(surf) : NULL;
+    struct pipe_context *pipe;
+    struct pipe_transfer *xfer = NULL;
+    struct pipe_box box;
+    uint8_t *src;
+    unsigned y, bytes;
+    if (!dev || !res || !dst || !w || !h)
+        return 0;
+    if (res->format != PIPE_FORMAT_B8G8R8A8_UNORM && res->format != PIPE_FORMAT_B8G8R8X8_UNORM)
+        return 0;
+    memset(&box, 0, sizeof(box));
+    box.width = w; box.height = h; box.depth = 1;
+    pipe = nine_context_get_pipe_acquire(dev);
+    src = pipe->texture_map(pipe, res, 0, PIPE_MAP_READ, &box, &xfer);
+    if (src) {
+        bytes = w * 4;
+        for (y = 0; y < h; y++)
+            memcpy((uint8_t *)dst + (size_t)y * dstPitch, src + (size_t)y * xfer->stride, bytes);
+        pipe->texture_unmap(pipe, xfer);
+    }
+    nine_context_get_pipe_release(dev);
+    return src != NULL;
 }
 
 int g_NvxPgWhy;

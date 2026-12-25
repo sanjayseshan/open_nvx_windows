@@ -240,6 +240,10 @@ nvx_winsys_rmapi(NVX_WINSYS_DEVICE *device, uint32_t operation,
    return 1;
 }
 
+/* Status of the last failed RM allocation (NVK logs it on VA/memory failures). */
+volatile uint32_t NvxWinsysLastRmAllocStatus;
+volatile uint32_t NvxWinsysLastRmAllocClass;
+
 static int
 nvx_winsys_rm_alloc(NVX_WINSYS_DEVICE *device, uint32_t root,
                     uint32_t parent, uint32_t class_id,
@@ -258,8 +262,11 @@ nvx_winsys_rm_alloc(NVX_WINSYS_DEVICE *device, uint32_t root,
    api.paramsSize = parameter_bytes;
    if (!nvx_winsys_rmapi(device, NVX_OPENRM_RMAPI_ALLOC,
                          &api, sizeof(api)) || api.status != 0 ||
-       !api.hObjectNew)
+       !api.hObjectNew) {
+      NvxWinsysLastRmAllocClass = class_id;
+      NvxWinsysLastRmAllocStatus = api.status ? api.status : 0xFFFFFFF0u;
       return 0;
+   }
    *handle = api.hObjectNew;
    return 1;
 }
@@ -439,6 +446,47 @@ NvxWinsysOpenRmMapMemoryDma(NVX_WINSYS_DEVICE *device, uint32_t object,
 
    *gpu_address = api.dmaOffset;
    return 1;
+}
+
+int
+NvxWinsysOpenRmAllocObject(NVX_WINSYS_DEVICE *device, uint32_t parent,
+                           uint32_t class_id, void *parameters,
+                           uint32_t parameter_bytes, uint32_t *handle)
+{
+   if (handle)
+      *handle = 0;
+   if (!device || !device->OpenRmReady || !device->OpenRmClientHandle ||
+       !parent || !class_id || !handle)
+      return 0;
+   return nvx_winsys_rm_alloc(device, device->OpenRmClientHandle, parent,
+                              class_id, parameters, parameter_bytes, handle);
+}
+
+int
+NvxWinsysOpenRmMapMemoryDmaAt(NVX_WINSYS_DEVICE *device, uint32_t object,
+                              uint32_t dma_object, uint64_t offset,
+                              uint64_t length, uint32_t flags,
+                              uint64_t gpu_address)
+{
+   NVX_OPENRM_NVO46 api;
+
+   if (!device || !device->OpenRmReady || !device->OpenRmClientHandle ||
+       !device->OpenRmDeviceHandle || !object || !dma_object || !length ||
+       offset > UINT64_MAX - length || gpu_address > UINT64_MAX - length)
+      return 0;
+
+   memset(&api, 0, sizeof(api));
+   api.hClient = device->OpenRmClientHandle;
+   api.hDevice = device->OpenRmDeviceHandle;
+   api.hDma = dma_object;
+   api.hMemory = object;
+   api.offset = offset;
+   api.length = length;
+   api.flags = (int32_t)(flags | (1U << 15)); /* NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE */
+   api.dmaOffset = gpu_address;
+   return nvx_winsys_rmapi(device, NVX_OPENRM_RMAPI_MAP_MEMORY_DMA,
+                           &api, sizeof(api)) && api.status == 0 &&
+          api.dmaOffset == gpu_address;
 }
 
 int
@@ -1048,9 +1096,11 @@ NvxWinsysCloseClient(NVX_WINSYS_DEVICE *device)
    }
    if (ok) {
       device->ClientToken = 0;
+      /* The Win98 miniport frees the session's RM client together with the
+       * session; a failed free here means it is already gone. */
       if (device->OpenRmClientHandle &&
           !NvxWinsysCloseOpenRmClient(device))
-         return 0;
+         device->OpenRmClientHandle = 0;
       if (device->release_transport) {
          device->release_transport(device->opaque);
          device->release_transport = NULL;
@@ -1478,5 +1528,127 @@ NvxWinsysSubmitBatch(NVX_WINSYS_DEVICE *device,
    *fence_value = result.FenceValue;
    NVX_RECORD_WINSYS_PROFILE(NVX_PROFILE_ELAPSED(profile_start),
                              ring_wait_us, escape_us);
+   return 1;
+}
+int g_nvx_exec_why;
+uint32_t g_nvx_exec_dbg[8];
+
+
+int
+NvxWinsysNvkExec(NVX_WINSYS_DEVICE *device, uint32_t channel, uint32_t count,
+                 const struct nvx_nvk_exec_entry *entries,
+                 uint64_t *fence_out)
+{
+   uint8_t request[sizeof(NVX_3D_NVK_EXEC) +
+                   NVX_3D_NVK_MAX_ENTRIES * sizeof(NVX_3D_NVK_EXEC_ENTRY)];
+   NVX_3D_NVK_EXEC header;
+   NVX_3D_NVK_EXEC_ENTRY wire[NVX_3D_NVK_MAX_ENTRIES];
+   NVX_3D_NVK_EXEC_RESULT result;
+   uint32_t i, request_bytes;
+
+   (void)channel; /* one channel per client token in the miniport */
+   if (fence_out)
+      *fence_out = 0;
+   if (!nvx_winsys_ready(device) || !entries || !fence_out || !count ||
+       count > NVX_3D_NVK_MAX_ENTRIES || !device->ClientToken ||
+       !(device->caps.Features & NVX_3D_FEATURE_NVK_EXEC))
+      return (g_nvx_exec_why = 1, 0);
+   for (i = 0; i < count; i++) {
+      wire[i].GpuVa = entries[i].addr;
+      wire[i].Bytes = entries[i].size_B;
+      wire[i].Flags = entries[i].flags;
+   }
+   if (!Nvx3dValidateNvkExecEntries(wire, count))
+      return (g_nvx_exec_why = 2, 0);
+
+   memset(&header, 0, sizeof(header));
+   header.Size = sizeof(header);
+   header.Version = NVX_3D_ABI_VERSION;
+   header.ClientToken = device->ClientToken;
+   header.Count = count;
+   if (!Nvx3dNvkExecRequiredBytes(&header, &request_bytes) ||
+       request_bytes > sizeof(request))
+      return (g_nvx_exec_why = 3, 0);
+   memcpy(request, &header, sizeof(header));
+   memcpy(request + sizeof(header), wire, count * sizeof(wire[0]));
+
+   memset(&result, 0, sizeof(result));
+   {
+      int esc_ok = device->escape(device->opaque, NVX_ESCAPE_3D_NVK_EXEC,
+                       request_bytes, request, sizeof(result), &result);
+      if (!esc_ok || result.Size != sizeof(result) ||
+          result.Version != NVX_3D_ABI_VERSION || !result.FenceValue) {
+         g_nvx_exec_dbg[0] = esc_ok; g_nvx_exec_dbg[1] = result.Size;
+         g_nvx_exec_dbg[2] = result.Version; g_nvx_exec_dbg[3] = (uint32_t)result.FenceValue;
+         g_nvx_exec_dbg[4] = request_bytes; g_nvx_exec_dbg[5] = count;
+         return (g_nvx_exec_why = 4, 0);
+      }
+   }
+   if (result.CompletedFence > device->CompletedFence)
+      device->CompletedFence = result.CompletedFence;
+   *fence_out = result.FenceValue;
+   return 1;
+}
+
+int
+NvxWinsysNvkWait(NVX_WINSYS_DEVICE *device, uint32_t channel, uint64_t fence,
+                 uint32_t timeout_ms)
+{
+   NVX_3D_NVK_WAIT request;
+   NVX_3D_NVK_WAIT result;
+
+   (void)channel;
+   if (!nvx_winsys_ready(device) || !fence || timeout_ms > 30000U ||
+       !device->ClientToken ||
+       !(device->caps.Features & NVX_3D_FEATURE_NVK_EXEC))
+      return 0;
+   /* Fences from one channel retire in order; reuse the shared cache. */
+   if (fence <= device->CompletedFence)
+      return 1;
+   memset(&request, 0, sizeof(request));
+   request.Size = sizeof(request);
+   request.Version = NVX_3D_ABI_VERSION;
+   request.ClientToken = device->ClientToken;
+   request.FenceValue = fence;
+   request.TimeoutMs = timeout_ms;
+   memset(&result, 0, sizeof(result));
+   if (!device->escape(device->opaque, NVX_ESCAPE_3D_NVK_WAIT,
+                       sizeof(request), &request, sizeof(result), &result) ||
+       result.Size != sizeof(result) ||
+       result.Version != NVX_3D_ABI_VERSION ||
+       result.Status != NVX_3D_STATUS_SUCCESS ||
+       result.FenceValue != fence)
+      return 0;
+   if (fence > device->CompletedFence)
+      device->CompletedFence = fence;
+   return 1;
+}
+
+int
+NvxWinsysImportRm(NVX_WINSYS_DEVICE *device, uint32_t rm_memory,
+                  uint64_t bytes, uint64_t gpu_va, uint64_t *buffer_id)
+{
+   NVX_3D_IMPORT_RM request;
+   NVX_3D_IMPORT_RM result;
+
+   if (buffer_id)
+      *buffer_id = 0;
+   if (!nvx_winsys_ready(device) || !buffer_id || !device->ClientToken)
+      return 0;
+   memset(&request, 0, sizeof(request));
+   request.Size = sizeof(request);
+   request.Version = NVX_3D_ABI_VERSION;
+   request.ClientToken = device->ClientToken;
+   request.RmMemory = rm_memory;
+   request.Bytes = bytes;
+   request.GpuVa = gpu_va;
+   if (!Nvx3dValidateImportRm(&request))
+      return 0;
+   memset(&result, 0, sizeof(result));
+   if (!device->escape(device->opaque, NVX_ESCAPE_3D_IMPORT_RM,
+                       sizeof(request), &request, sizeof(result), &result) ||
+       result.Size != sizeof(result) || !result.BufferId)
+      return 0;
+   *buffer_id = result.BufferId;
    return 1;
 }

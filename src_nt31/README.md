@@ -29,27 +29,29 @@ this project's VM or a physical GPU.
 ## NVX OpenRM port status
 
 `make -C src_driver openrm-nt31-nvx-driver OPENRM_NT31_NVX_OUT="$PWD/src_nt31/build/nvx/openrm"`
-builds an experimental x86 NVX miniport PE. `make -C src_nt31 dist-nvx`
-stages a separate `dist_nt31/NVX` install folder with that miniport and the
-WINVBE NT3X CSRSS display DDI. The miniport uses the NT 3.1
-`VideoPortInt10` VBE path for modes and direct framebuffer mapping; it returns
-before OpenRM/NVKMS startup. VBE discovery is deferred until the first mode
-query because NT 3.1 exposes the BIOS low-memory mapping in the CSRSS display
-path; the WINVBE DDI then selects the initial mode through the standard
-`IOCTL_VIDEO_SET_CURRENT_MODE` request. This allows the existing NT3X DDI to
-use NVX's miniport IOCTLs without requiring WDDM/XDDM display callbacks
-unavailable on NT 3.1. The NT31 link omits the unused GSP firmware blobs; the
-resulting PE is about 10 MiB rather than carrying the project's full firmware
-payload. It advertises supported VBE 8/15/16/24/32-bpp linear modes and sends
+builds an experimental x86 NVX miniport PE with OpenRM/NVKMS objects linked
+into it. `make -C src_nt31 dist-nvx` stages a separate `dist_nt31/NVX` install
+folder with that miniport and the WINVBE NT3X CSRSS display DDI. Runtime
+defers OpenRM attach until the first mode query, when the DDI has used VBE to
+identify the NVIDIA function that owns scanout. The miniport then reads the
+existing PCI BAR bases, maps BAR0, enables memory and bus-master decode, binds
+the NT 3.1 OS shims, and attempts the upstream RM attach. It does not rewrite
+or resize BARs. Turing and Ampere GSP firmware is packaged as separate files
+and loaded from System32 at runtime, keeping the miniport PE near 10 MiB so
+NT 3.1 can load it. VBE remains the scanout fallback if RM attach fails. The WINVBE DDI
+selects the initial VBE mode through the standard
+`IOCTL_VIDEO_SET_CURRENT_MODE` request, without requiring WDDM/XDDM display
+callbacks unavailable on NT 3.1. It advertises
+supported VBE 8/15/16/24/32-bpp linear modes and sends
 8-bpp palette updates through VBE 4F09h. To install the shim target, select
 `dist_nt31/NVX` in NT Setup's Display → Other dialog.
 
 The full x86 OpenRM manifest and NVKMS sources compile and link into this PE.
 The build applies the NT 3.1 PE flags and nonpaged section attributes, then
 checks every import against the NT 3.1 kernel, HAL, and VideoPort export lists.
-This proves image construction and import-name compatibility only. The NVX
-folder is kept separate from the default `dist_nt31` WINVBE package until the
-driver has been boot-tested.
+Import auditing proves image construction and import-name compatibility only;
+the OpenRM runtime attach is experimental and requires NT 3.1 VFIO validation.
+The NVX folder remains separate from the default `dist_nt31` WINVBE package.
 
 Runtime risks remain: the BIOS must provide a VBE 2.0+ linear framebuffer
 with a 32-bit physical base that NT 3.1 can map. The miniport scans NVIDIA
@@ -57,5 +59,5 @@ display functions, then matches the BIOS-reported LFB base against their
 read-only BAR1 values to select the adapter driving scanout. It follows the
 WINVBE NT3X resource contract and does not resize or rewrite NVIDIA PCI BARs.
 NT 3.1's low-memory mapping behavior, VideoPort callback ABI, mode negotiation,
-and scanout have not been tested in a real NT 3.1 kernel. The miniport's
-non-VBE acceleration and OpenRM paths are not enabled by this target.
+OpenRM attach, and scanout remain experimental. Non-VBE acceleration is not
+enabled by this target.

@@ -604,6 +604,7 @@ DrvEnableSurface(
                     capsStatus?0:caps.GraphicsClass);
     }
     ppdev->MappedFramebuffer = VideoMemoryInfo.FrameBufferBase;
+    ppdev->MappedFramebufferLength = VideoMemoryInfo.FrameBufferLength;
     if (!ppdev->ScreenDelta || ppdev->ScreenHeight > (~0UL / ppdev->ScreenDelta))
     {
         DrvDisableSurface(dhpdev);

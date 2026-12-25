@@ -31,7 +31,7 @@ NT31_NTOSKRNL = {
     "MmUnmapIoSpace", "MmUnmapLockedPages", "MmUnlockPages",
     "ObDereferenceObject", "ObReferenceObjectByPointer", "RtlRandom",
     "ZwClose", "ZwCreateFile",
-    "ZwOpenKey", "ZwSetValueKey", "ZwWriteFile", "_vsnprintf",
+    "ZwOpenKey", "ZwReadFile", "ZwSetValueKey", "ZwWriteFile", "_vsnprintf",
     # NT 3.1 kernel data exports.
     "KdDebuggerEnabled", "KeNumberProcessors",
 }

@@ -178,6 +178,9 @@ make_zip() {
     local name="$1" dir="$2" zipfile
     zipfile="$OUT/$name-v$VERSION.zip"
     rm -f "$zipfile"
+    # Keep every script/readme banner in step with build/nvx_version.h.
+    find "$dir" -maxdepth 2 -type f \( -iname '*.bat' -o -iname '*.txt' -o -iname '*.md' \) -print0 |
+        xargs -0 -r sed -i -E "s/535\.113\.01\.5[0-9]{2}/$VERSION/g"
     (cd "$dir" && zip -X -qr "$zipfile" .)
     unzip -tqq "$zipfile"
     if unzip -Z1 "$zipfile" | grep -Eiq '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc'; then

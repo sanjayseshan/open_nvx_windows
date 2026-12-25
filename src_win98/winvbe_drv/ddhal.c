@@ -332,9 +332,31 @@ static void dd_build(void)
             h->lpD3DHALCallbacks = dd->d3dcb;
             h->GetDriverInfo = dd->getdriverinfo;
             h->dwFlags |= 4;                            /* DDHALINFO_GETDRIVERINFOSET */
-            c->dwCaps |= DDCAPS_3D | DDCAPS_ALPHA | DDCAPS_BLTDEPTHFILL;
-            c->ddsCaps |= DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_MIPMAP | DDSCAPS_ALPHA_;
-            c->dwZBufferBitDepths = DDBD_16 | DDBD_24 | DDBD_32;
+#ifdef NVX_D3D9_HAL
+            h->dwFlags |= 8;                            /* DDHALINFO_GETDRIVERINFO2 */
+#endif
+            c->dwCaps |= DDCAPS_3D;
+            if (dd->d3d_surface_caps & WD_D3D_SURFACE_CAPS_EXPLICIT) {
+                if (dd->d3d_surface_caps & WD_D3D_SURFACE_TEXTURE)
+                    c->ddsCaps |= DDSCAPS_TEXTURE;
+                if (dd->d3d_surface_caps & WD_D3D_SURFACE_ALPHA) {
+                    c->dwCaps |= DDCAPS_ALPHA;
+                    c->ddsCaps |= DDSCAPS_ALPHA_;
+                }
+                if (dd->d3d_surface_caps & WD_D3D_SURFACE_ZBUFFER) {
+                    c->dwCaps |= DDCAPS_BLTDEPTHFILL;
+                    c->ddsCaps |= DDSCAPS_ZBUFFER;
+                    c->dwZBufferBitDepths = DDBD_16 | DDBD_24 | DDBD_32;
+                }
+                if (dd->d3d_surface_caps & WD_D3D_SURFACE_MIPMAP)
+                    c->ddsCaps |= DDSCAPS_MIPMAP;
+            } else {
+                /* Preserve the historical WVBDD32 software HAL defaults. */
+                c->dwCaps |= DDCAPS_ALPHA | DDCAPS_BLTDEPTHFILL;
+                c->ddsCaps |= DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER |
+                    DDSCAPS_MIPMAP | DDSCAPS_ALPHA_;
+                c->dwZBufferBitDepths = DDBD_16 | DDBD_24 | DDBD_32;
+            }
         }
     } else {
         /* no 32-bit part: no blits either (DirectDraw emulates) */

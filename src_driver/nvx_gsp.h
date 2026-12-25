@@ -485,12 +485,18 @@ typedef struct _NVX_3D_USER_BUFFER_ENTRY {
     PVOID SystemVirtual;
     PVOID UserVirtual;
     PVOID UserMapMdl; /* XP: MDL over the RM CPU mapping used for ring-3 maps */
+    BOOLEAN RmImported; /* RmMemoryHandle belongs to the client (IMPORT_RM) */
     PHYSICAL_ADDRESS SystemPhysical;
 } NVX_3D_USER_BUFFER_ENTRY;
 typedef NVX_3D_USER_BUFFER_ENTRY *PNVX_3D_USER_BUFFER_ENTRY;
 BOOLEAN Nvx3dBindOpenRmClient(PVOID HwDeviceExtension, ULONG64 clientToken,
     ULONG clientHandle, ULONG deviceHandle, ULONG subdeviceHandle,
     ULONG vaSpaceHandle);
+/* RM root clients allocated by user processes through the RMAPI escape:
+ * recorded with their owning process so the dead-client reaper can free
+ * them (with their BAR1 mappings) after a process exits or is killed. */
+VOID Nvx3dTrackUserRmRoot(ULONG rootHandle, ULONG processId);
+VOID Nvx3dForgetUserRmRoot(ULONG rootHandle);
 BOOLEAN Nvx3dCopyUserBufferGpuRange(PVOID HwDeviceExtension,
     ULONG64 clientToken, ULONG64 gpuVa, PVOID destination, ULONG bytes,
     ULONG64 *bufferId, ULONG64 *bufferGpuVa, ULONG *bufferBytes);
@@ -552,6 +558,7 @@ typedef struct _NVX_DEVICE_EXTENSION {
     ULONG Nt31NvidiaCandidateSlot[16];
     ULONG Nt31NvidiaCandidateDeviceId[16];
     ULONG Nt31NvidiaCandidateRevision[16];
+    BOOLEAN Nt31OpenRmAttempted;
 #endif
     PVOID FramebufferVirtual;
     ULONG CurrentModeIndex;
@@ -963,10 +970,19 @@ BOOLEAN NvxGspSubmitNvc0ColorTargetClear(PVOID HwDeviceExtension,
     ULONG64 fenceValue);
 BOOLEAN NvxGspSubmitNvc0NativeClear(PVOID HwDeviceExtension,ULONG64 clientToken,
     const uint32_t *nvc0Dwords,ULONG64 fenceValue);
+BOOLEAN NvxGspSubmitClientUserClear(PVOID HwDeviceExtension,ULONG64 clientToken,
+    ULONG64 dstVa,ULONG bytes,ULONG color,ULONG64 fenceValue);
+BOOLEAN NvxGspSubmitClientColorTargetClear(PVOID HwDeviceExtension,
+    ULONG64 clientToken,ULONG64 dstVa,ULONG bytes,ULONG width,ULONG height,
+    ULONG tileMode,ULONG color,ULONG64 fenceValue);
+ULONG NvxGspCountUserClearPixels(const volatile UCHAR *bytes,ULONG color);
 BOOLEAN NvxGspSubmitNvc0Batch(PVOID HwDeviceExtension,ULONG64 clientToken,
     const uint32_t *nvc0Dwords,ULONG dwordCount,
     const NVX_3D_ALLOC_BUFFER *allocations,ULONG allocationCount,
     PVOID pushVirtual,ULONG64 pushGpuVa,ULONG pushBytes,ULONG64 *completedFence);
+/* NVK_EXEC: append client-VA pushbuffer segments to the client's GPFIFO. */
+BOOLEAN NvxGspSubmitNvkExec(PVOID HwDeviceExtension,ULONG64 clientToken,
+    const NVX_3D_NVK_EXEC_ENTRY *entries,ULONG count,ULONG64 *completedFence);
 VOID NvxGspLogClientSubmissionStats(PVOID HwDeviceExtension,ULONG64 clientToken);
 VOID NvxGspLogClientPerfSample(PVOID HwDeviceExtension,ULONG64 clientToken);
 BOOLEAN NvxGspSubmitUserColorTargetTriangles(PVOID HwDeviceExtension,

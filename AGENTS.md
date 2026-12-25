@@ -4,10 +4,10 @@
 
 Open-source NVIDIA Turing, Ampere, and Ada display/3D driver port built around upstream OpenRM 535 and NVKMS:
 
-- **Windows 2000/XP x64 (+ WoW64)** and **native XP x86**: XDDM miniport (`src_driver/`), display DDI (`src_disp/`), Mesa WGL ICD (`nvxogl64.dll` / `nvxogl32.dll`), WineD3D, and Gallium Nine D3D9 (`mesa99.dll`).
+- **Windows 2000/XP x64 (+ WoW64)** and **native XP x86**: XDDM miniport (`src_driver/`), display DDI (`src_disp/`), Mesa WGL ICD (`nvxogl64.dll` / `nvxogl32.dll`), WineD3D, and Gallium Nine D3D9 (`mesa99.dll`). An opt-in Microsoft-runtime D3D9 D3DHAL prototype is staged separately under `build/xp_d3d9_experimental/`; it is excluded from standard release builds.
 - **Windows NT 4.0 x86**: XDDM miniport + NT4 kernel/user shims (`src_nt4/`), display DDI, Mesa WGL ICD, and Gallium Nine D3D9.
 - **Windows NT 3.1 x86**: ages2001 WINVBE native NT3X VBE miniport + CSRSS display driver (`src_nt31/`); also an experimental XDDM-derived NVX miniport using NT4/NT3.1 shims and the WINVBE DDI. Both are VBE/framebuffer paths without acceleration; the NVX miniport still needs NT 3.1 runtime validation.
-- **Windows 98 SE**: Experimental single-monitor VxD/16-bit display driver (`src_win98/`) + `nvxrm.dll` + Mesa ICD / Nine / Wine9x DDraw.
+- **Windows 98 SE**: Experimental single-monitor VxD/16-bit display driver (`src_win98/`) + `nvxrm.dll` + Mesa ICD / Nine / Wine9x DDraw. A separate opt-in DDI 8 HAL helper lets Microsoft's DirectX 9 runtime reach Mesa Nine; it is not included in the default Win98 package.
 - **Windows Vista+ (WDDM 1.0 x86/x64)**: Early-stage WDDM KMD/UMD (`src_wddm/`).
 
 ---
@@ -36,9 +36,11 @@ Open-source NVIDIA Turing, Ampere, and Ada display/3D driver port built around u
   - NT 3.1 VBE miniport/display pair: `make -C src_nt31 clean all dist`
   - Experimental NT 3.1 NVX shim miniport package: `make -C src_nt31 clean all dist-nvx`
   - XP display DDIs: `make -C src_disp NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 all`
+  - Experimental Windows 2000/XP Microsoft-runtime D3D9 XDDM bundle (kept out of normal packaging): `src_disp/xddm_d3d9/stage_xp_d3d9_experimental.sh`. Set `NVX_BUILD_WIN2000_NINE=1` to build an isolated Windows 2000 API-floor `mesa99.dll` into the bundle.
   - WDDM: `make -C src_wddm dist dist32` (first run also builds the x64 Gallium Nine libraries for `nvx_umd64.dll` into the gitignored `build/cache/` via `build/build_wddm_nine64.sh`; nothing persistent lives in `/tmp`)
   - WDDM UMD caps check (Wine, no VM): `make -C src_wddm check-umd`
-  - Win98: `(source src_win98/owenv.sh && src_win98/build.sh)` and `./build/build_win98_nine.sh`
+  - Win98 standard package and Gallium Nine bundle: `(source src_win98/owenv.sh && src_win98/build.sh)` and `./build/build_win98_nine.sh`
+  - Optional Win98 Microsoft-runtime D3D9 HAL package: first run `./build/build_win98_nine.sh`, then `(source src_win98/owenv.sh && WIN98_D3D9_HAL=1 src_win98/build.sh)`. This remains separate from the default Win98 package configuration.
 - **High-detail diagnostic miniport build**:
   ```sh
   NVX_TRACE_HOTPATH=1 NVX_TRACE_ALLOCATIONS=1 make -C src_driver full full32

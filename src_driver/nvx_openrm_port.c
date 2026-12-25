@@ -43,6 +43,8 @@ struct PORT_RWLOCK {
 };
 static PVOID volatile g_nvxRmPoolOwner;
 void *nvx_rm_set(void *pointer, NvU8 value, NvLength bytes);
+VOID LogStr(const char *s);
+VOID LogHex(unsigned long long value);
 
 extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
 extern HANDLE NTAPI PsGetCurrentThreadId(VOID);
@@ -600,8 +602,20 @@ static void *nvx_rm_alloc_type(NvLength bytes, VP_POOL_TYPE poolType,
     if (!owner)
         return NULL;
     total = (SIZE_T)bytes + sizeof(*header);
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-POOL-RAW]: allocate begin bytes=");
+    LogHex((ULONG)total);
+    LogStr(" owner=");
+    LogHex((ULONG)(NvUPtr)owner);
+    LogStr("\n");
+#endif
     header = (NVX_RM_ALLOC_HEADER *)VideoPortAllocatePool(
         owner, poolType, total, NVX_RM_POOL_TAG);
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-POOL-RAW]: allocate returned=");
+    LogHex((ULONG)(NvUPtr)header);
+    LogStr("\n");
+#endif
     if (!header)
         return NULL;
     header->Fields.Owner = owner;
@@ -951,13 +965,28 @@ PORT_SPINLOCK *portSyncSpinlockCreate(PORT_MEM_ALLOCATOR *allocator)
     PORT_SPINLOCK *spinlock;
     if (!allocator)
         return NULL;
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-SPIN]: allocation begin.\n");
+#endif
     spinlock = (PORT_SPINLOCK *)PORT_ALLOC(allocator, sizeof(*spinlock));
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-SPIN]: allocation returned.\n");
+#endif
     if (!spinlock)
         return NULL;
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-SPIN]: initialize begin.\n");
+#endif
     if (portSyncSpinlockInitialize(spinlock) != NV_OK) {
+#if defined(NVX_NT31)
+        LogStr("NVX [NT31-SPIN]: initialize failed.\n");
+#endif
         PORT_FREE(allocator, spinlock);
         return NULL;
     }
+#if defined(NVX_NT31)
+    LogStr("NVX [NT31-SPIN]: initialize returned.\n");
+#endif
     spinlock->Created = 1;
     spinlock->Allocator = allocator;
     return spinlock;

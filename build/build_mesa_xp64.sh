@@ -14,6 +14,13 @@ NVX_MESA_PROFILE="${NVX_MESA_PROFILE:-0}"
 # for NT 4.0 (isolated build dir; output to $NVX_MESA_NT4_OUT, never dist_full).
 NVX_MESA_NT4="${NVX_MESA_NT4:-0}"
 NVX_MESA_NT4_OUT="${NVX_MESA_NT4_OUT:-$ROOT/dist_nt4_3d}"
+# NVX_MESA_ZINK=1: also build Gallium Zink (renderer chosen at run time with NVX_RENDERER=zink|auto, nvc0 stays
+# the fallback). Zink loads the NVK ICD DLL nvx_nvk.dll. Isolated build dir; the DLL goes to build/cache/zink_icd/,
+# never to dist_full.
+NVX_MESA_ZINK="${NVX_MESA_ZINK:-0}"
+ZINK_VARIANT="$NVX_MESA_ARCH"
+[[ "${NVX_MESA_TRANSPORT:-xp}" == win98 ]] && ZINK_VARIANT=win98
+[[ "${NVX_MESA_NT4:-0}" == 1 ]] && ZINK_VARIANT=nt4
 NT4_COMPAT_OBJ=""
 NT4_MESON_ARGS=()
 if [[ "$NVX_MESA_PROFILE" != 0 && "$NVX_MESA_PROFILE" != 1 ]]; then
@@ -53,11 +60,13 @@ if [[ "$NVX_MESA_NT4" == 1 ]]; then
     [[ "$NVX_MESA_ARCH" == x86 && "$NVX_MESA_TRANSPORT" == xp ]] || { echo "NVX_MESA_NT4 needs x86 + xp transport" >&2; exit 1; }
     NT4_COMPAT_OBJ="${TMPDIR:-/tmp}/nvx-nt4-user-compat.o"
     i686-w64-mingw32-gcc -O2 -c "$ROOT/src_nt4/nvx_nt4_user_compat.c" -o "$NT4_COMPAT_OBJ"
-    BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-nt4-build}"
+    BUILD_DIR="${NVX_MESA_BUILD_DIR:-$([[ "$NVX_MESA_ZINK" == 1 ]] && echo "$ROOT/build/cache/nvx-mesa-nt4-zink-build" || echo "${TMPDIR:-/tmp}/nvx-mesa-nt4-build")}"
     # NT4 never enables SSE (CR4.OSFXSR): any SSE instruction raises #UD.
     NT4_MESON_ARGS=(-Dsse2=false)
 elif [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
-    BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-win98-dioc-build}"
+    BUILD_DIR="${NVX_MESA_BUILD_DIR:-$([[ "$NVX_MESA_ZINK" == 1 ]] && echo "$ROOT/build/cache/nvx-mesa-win98-zink-build" || echo "${TMPDIR:-/tmp}/nvx-mesa-win98-dioc-build")}"
+elif [[ "$NVX_MESA_ZINK" == 1 ]]; then
+    BUILD_DIR="${NVX_MESA_BUILD_DIR:-$ROOT/build/cache/nvx-mesa-xp${MESA_ARCH_SUFFIX}-zink-build}"
 else
     BUILD_DIR="${NVX_MESA_BUILD_DIR:-${TMPDIR:-/tmp}/nvx-mesa-xp${MESA_ARCH_SUFFIX}-build}"
 fi
@@ -100,6 +109,9 @@ fi
 # Gallium screen factory. Softpipe remains available as a deliberate fallback
 # while the NVX channel/submission boundary is being brought up.
 MESA_GALLIUM_DRIVERS="${NVX_MESA_GALLIUM_DRIVERS:-nouveau,softpipe}"
+if [[ "$NVX_MESA_ZINK" == 1 && ",$MESA_GALLIUM_DRIVERS," != *,zink,* ]]; then
+    MESA_GALLIUM_DRIVERS="$MESA_GALLIUM_DRIVERS,zink"
+fi
 MESA_VULKAN_DRIVERS="${NVX_MESA_VULKAN_DRIVERS:-}"
 MESA_CLC="${NVX_MESA_CLC:-auto}"
 MESON_VERSION_FILE="$BUILD_DIR/.nvx-meson-version"
@@ -112,11 +124,11 @@ mkdir -p "$BUILD_DIR"
 python3 - "$MESA_CROSS_FILE" "$XP_CROSS_FILE" \
     "$ROOT/patches/mesa9x/project/xp_include" "${NVX_RUSTC:-}" \
     "${NVX_RUST_TARGET:-$MESA_TARGET}" "$NVX_MESA_TRANSPORT" \
-    "$WIN98_PTHREAD_DIR" "$NVX_MESA_PROFILE" <<'PY'
+    "$WIN98_PTHREAD_DIR" "$NVX_MESA_PROFILE" "$NVX_MESA_ZINK" <<'PY'
 from pathlib import Path
 import sys
 
-source, destination, include_dir, rustc, rust_target, transport, pthread_dir, profile = sys.argv[1:]
+source, destination, include_dir, rustc, rust_target, transport, pthread_dir, profile, zink = sys.argv[1:]
 text = Path(source).read_text()
 for option in ("c_args", "cpp_args"):
     prefix = f"{option} = ["
@@ -128,6 +140,8 @@ for option in ("c_args", "cpp_args"):
                 extra += ", '-DNVX_WIN98_DIOC=1', '-DWIN9X=1', '-D_WIN32_WINDOWS=0x0410', '-D_CRTIMP=', '-I" + pthread_dir + "/winpthreads/include'"
             if transport == "xp" and profile == "1":
                 extra += ", '-DNVX_ENABLE_PERF_PROFILE=1'"
+            if zink == "1":
+                extra += ", '-DNVX_ENABLE_ZINK=1', '-DNVX_NVK_DLL=\"nvx_nvk.dll\"'"
             lines[index] = line[:-1] + extra + "]"
             break
     else:
@@ -176,6 +190,9 @@ PY
 }
 trap restore_mesa_sources EXIT
 "$ROOT/build/apply_mesa_xp_patches.sh"
+if [[ "$NVX_MESA_ZINK" == 1 ]]; then
+    python3 "$ROOT/build/nvx_zink_patch.py" "$ROOT/submodules/x64/mesa"
+fi
 if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     WIN98_MESA_PATCH="$ROOT/patches/mesa9x/project/win98/0001-win98-mesa-api-compat.patch"
     WIN98_VERSION_PATCH="$ROOT/patches/mesa9x/project/win98/0003-mesa-win98-version-floor.patch"
@@ -186,6 +203,49 @@ if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     git -C "$ROOT/submodules/x64/mesa" apply "$WIN98_MESA_PATCH"
     git -C "$ROOT/submodules/x64/mesa" apply --check "$WIN98_TLS_PATCH"
     git -C "$ROOT/submodules/x64/mesa" apply "$WIN98_TLS_PATCH"
+    if [[ "$NVX_MESA_ZINK" == 1 ]]; then
+        # Nine's Win9x present (added by the win98 patch above) only knew the
+        # nouveau GPU present; Zink fell through to a per-frame CPU readback
+        # (fresh 3 MB staging BO + map + StretchDIBits). Route it to the Zink
+        # zero-copy present that nvx_zink_patch.py inserted into wgl.c.
+        python3 - "$ROOT/submodules/x64/mesa/src/gallium/targets/wgl/wgl.c" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); t = p.read_text()
+old = '   if (use_nouveau && !pSrcRect && !pDstRect && nvx_wgl_present_gpu(screen, ctx, res, dc))\n      return TRUE;\n'
+new = ('   if (use_nouveau && !pSrcRect && !pDstRect) {\n'
+       '      if (!memcmp(screen->get_name(screen), "zink", 4)) {\n'
+       '         if (nvx_zink_present_gpu(screen, ctx, res, dc))\n'
+       '            return TRUE;\n'
+       '      } else if (nvx_wgl_present_gpu(screen, ctx, res, dc)) {\n'
+       '         return TRUE;\n'
+       '      }\n'
+       '   }\n')
+if old not in t:
+    raise SystemExit("win98 MesaPresent zink anchor not found")
+p.write_text(t.replace(old, new, 1))
+PY
+    fi
+    if [[ "$NVX_MESA_ZINK" == 1 ]]; then
+        # u_upload_alloc can return no buffer when the guest is out of
+        # lockable pages; zink_buffer_map dereferenced the NULL staging_res
+        # (3DMark03 Win98 crash). Fail the map instead.
+        python3 - "$ROOT/submodules/x64/mesa/src/gallium/drivers/zink/zink_resource.c" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); t = p.read_text()
+old = ('                        (struct pipe_resource **)&trans->staging_res, (void **)&ptr);\n'
+       '            trans->offset = offset;\n')
+new = ('                        (struct pipe_resource **)&trans->staging_res, (void **)&ptr);\n'
+       '            if (!trans->staging_res || !ptr)\n'
+       '               goto fail;\n'
+       '            trans->offset = offset;\n')
+if "if (!trans->staging_res || !ptr)" not in t:
+    if old not in t:
+        raise SystemExit("zink buffer_map upload anchor not found")
+    p.write_text(t.replace(old, new, 1))
+PY
+    fi
     # Match Mesa9x's Win98 link: crtfix.o must be an explicit object on the
     # ICD DLL link, not a global cross-file link arg (which contaminates
     # Meson's compiler feature probes).
@@ -286,7 +346,11 @@ if printf '%s\n' "$imports" | grep -Eiq 'api-ms-win|winpthread|libz'; then
     exit 1
 fi
 
-if [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
+if [[ "$NVX_MESA_ZINK" == 1 ]]; then
+    mkdir -p "$ROOT/build/cache/zink_icd/$ZINK_VARIANT"
+    install -m 0644 "$DLL" "$ROOT/build/cache/zink_icd/$ZINK_VARIANT/${MESA_DLL_NAME}.dll"
+    echo "Built Zink-enabled $NVX_MESA_ARCH Mesa WGL ICD: $ROOT/build/cache/zink_icd/$ZINK_VARIANT/${MESA_DLL_NAME}.dll"
+elif [[ "$NVX_MESA_TRANSPORT" == win98 ]]; then
     # Win98 DIOC transport build. The import audit below rejects any API the
     # Win9x kernel32/msvcrt lack. The artifact goes to dist_win98 only; it must
     # never replace the XP ICD in dist_full.
@@ -319,7 +383,7 @@ printf '%s\n' "$imports"
 
 # Record only packaged XP builds. The Win98-DIOC ICD goes to dist_win98 and
 # must not alter XP release manifests.
-if [[ "$NVX_MESA_TRANSPORT" == xp && "$NVX_MESA_NT4" != 1 ]]; then
+if [[ "$NVX_MESA_TRANSPORT" == xp && "$NVX_MESA_NT4" != 1 && "$NVX_MESA_ZINK" != 1 ]]; then
     mkdir -p "$ROOT/vm/build_manifests"
     {
         git -C "$ROOT/submodules/x64/mesa" rev-parse HEAD

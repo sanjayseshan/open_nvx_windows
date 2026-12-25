@@ -1111,8 +1111,14 @@ for arch in "${ARCHES[@]}"; do
             blob_machine=i386
         fi
         firmware_objects=()
-        if [[ "${NVX_OPENRM_WIN98:-0}" != 1 && "${NVX_NT31:-0}" != 1 ]]; then
-            for family in ga10x tu10x; do
+        if [[ "${NVX_OPENRM_WIN98:-0}" != 1 ]]; then
+            firmware_families=(ga10x tu10x)
+            if [[ "${NVX_NT31:-0}" == 1 ]]; then
+                # NT 3.1 cannot load a PE containing tens of MiB of firmware.
+                # The NT31 callback reads the matching payload from System32.
+                firmware_families=()
+            fi
+            for family in "${firmware_families[@]}"; do
                 blob="$ROOT/dist_full/gsp_${family}.bin"
                 blob_object="$OUT/$arch-gsp-${family}.o"
                 [[ -f "$blob" ]] || { echo "missing firmware blob: $blob" >&2; exit 1; }
@@ -1253,8 +1259,11 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             blob_machine=i386
         fi
         firmware_objects=()
-        for family in ga10x tu10x; do
-            [[ "${NVX_NT31:-0}" == 1 ]] && break
+        firmware_families=(ga10x tu10x)
+        if [[ "${NVX_NT31:-0}" == 1 ]]; then
+            firmware_families=()
+        fi
+        for family in "${firmware_families[@]}"; do
             blob_object="$OUT/$arch-gsp-${family}.o"
             (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" \
                 -B "$blob_machine" "dist_full/gsp_${family}.bin" "$blob_object")
@@ -1276,6 +1285,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             -DNVX_ENABLE_GR_PROMOTE_PROBE=0
             -DNVX_ENABLE_GR_SUBMISSION_PROBE=0
             -DNVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=0
+            -DNVX_ENABLE_EXPERIMENTAL_XP_D3D9_HEAP=${NVX_ENABLE_EXPERIMENTAL_XP_D3D9_HEAP:-0}
             -DNVX_TRACE_HOTPATH=${NVX_TRACE_HOTPATH:-0}
             -DNVX_TRACE_ALLOCATIONS=${NVX_TRACE_ALLOCATIONS:-0}
             -DNVX_TRACE_FUNCTIONS=${NVX_TRACE_FUNCTIONS:-0}
