@@ -138,9 +138,12 @@ off. `NVX_ZINK_READBACK_PRESENT=1` forces readback.
   GPU timestamp, VRAM usage, no replay/BDA capture (`ALLOC_FIXED` refused).
 - `signal` / `wait` do CPU waits: correct but serialises queues.
 - Meson wiring, Windows source changes and the `nvkmd_nvx` backend are commits on the Mesa fork
-  (`submodules/mesa`, https://github.com/sanjayseshan/mesa branch `nvx/25.1`, commit "nvx: NVK for
-  legacy Windows"); `build/build_nvk_win.sh` builds that tree out of tree. The i586 Win9x/NT4
-  import fallbacks are the fork's `-Dnvx-legacy-compat=true` option.
+  (`submodules/mesa`, https://github.com/sanjayseshan/mesa branch `nvx/26.3` = Mesa 26.3.3, commits
+  "nvx: NVK for legacy Windows" and "nvx: NVK: adapt the NVX nvkmd backend to Mesa 26.3");
+  `build/build_nvk_win.sh` builds that tree out of tree. The i586 Win9x/NT4 import fallbacks are
+  the fork's `-Dnvx-legacy-compat=true` option. Mesa 26.3 needs host `mesa_clc`/`vtn_bindgen2`
+  built from 26.3 (`~/.local/mesa-clc-26.3/bin`, override with `NVX_MESA_CLC_BIN`); NVK on
+  Windows builds without libelf (no VK_NVX_binary_import).
 
 ## Blockers / open items
 1. ~~Rust toolchain~~ solved: rust9x 1.100.1 plus its GNU targets
