@@ -402,7 +402,7 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 ├── src_win98/            # Experimental Win98 VxD and DIB driver
 ├── submodules/
 │   ├── open-gpu-kernel-modules/ # NVIDIA OpenRM upstream source
-│   ├── x64/mesa/          # Mesa source used for XP x64/x86 ICD builds
+│   ├── mesa/              # Mesa fork (sanjayseshan/mesa nvx/25.1): WGL ICD + NVK for all OSes
 │   ├── x64/wine/          # Wine source used for XP x64 WineD3D
 │   ├── mesa9x/            # Mesa 25 and Gallium Nine source
 │   └── wine9x/            # Wine9x switcher and runtime source

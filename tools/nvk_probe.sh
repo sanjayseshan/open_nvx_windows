@@ -23,7 +23,7 @@ export BINDGEN_EXTRA_CLANG_ARGS="-resource-dir /usr/lib/llvm-15/lib/clang/15.0.6
 SRC="$OUT/src"; B="$OUT/build"
 if [ ! -d "$SRC" ]; then
     mkdir -p "$SRC"
-    git -C "$ROOT/submodules/x64/mesa" archive HEAD | tar -x -C "$SRC"
+    git -C "$ROOT/submodules/mesa" archive HEAD | tar -x -C "$SRC"
 fi
 [ -d "$B" ] || (cd "$SRC" && meson setup "$B" \
     -Dvulkan-drivers=nouveau -Dgallium-drivers=zink -Dglx=disabled -Degl=disabled \

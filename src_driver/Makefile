@@ -71,26 +71,29 @@ libvideoprt.a: videoprt.def
 clean:
 	rm -f nvxmp.sys nvxmp32.sys libvideoprt.a gsp_blob.o gsp_blob32.o gsp_tu10x_blob.o gsp_tu10x_blob32.o
 
+# Forked Mesa (NVX winsys/libdrm shims live in src/nvx and the nouveau winsys).
+NVX_MESA ?= ../submodules/mesa
+
 .PHONY: check
 check:
 	python3 ../test/audit_ampere_vertex_shader.py
-	python3 ../test/generate_nvc0_address_pairs.py ../submodules/mesa9x/mesa-25.1.x nvx_nvc0_address_pairs.h --check
+	python3 ../test/generate_nvc0_address_pairs.py $(NVX_MESA) nvx_nvc0_address_pairs.h --check
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -o /tmp/nvx-3d-abi-test tests/3d_abi_test.c
 	ASAN_OPTIONS=detect_leaks=0 /tmp/nvx-3d-abi-test
-	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -I../patches/mesa9x/project -o /tmp/nvx-winsys-test ../patches/mesa9x/project/nvx_winsys.c ../patches/mesa9x/project/nvx_nouveau_device.c ../patches/mesa9x/project/nvx_nouveau_bo.c ../patches/mesa9x/project/nvx_nouveau_pushbuf.c ../patches/mesa9x/project/nvx_nouveau_screen.c ../test/nvx_winsys_test.c
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-winsys-test $(NVX_MESA)/src/nvx/nvx_winsys.c $(NVX_MESA)/src/nvx/nvx_nouveau_device.c $(NVX_MESA)/src/nvx/nvx_nouveau_bo.c $(NVX_MESA)/src/nvx/nvx_nouveau_pushbuf.c $(NVX_MESA)/src/nvx/nvx_nouveau_screen.c ../test/nvx_winsys_test.c
 	ASAN_OPTIONS=detect_leaks=0 /tmp/nvx-winsys-test
-	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I../patches/mesa9x/project -I../patches/mesa9x/project/xp_include -I../submodules/mesa9x/mesa-25.1.x/include -I../submodules/mesa9x/mesa-25.1.x/src/nouveau/drm -o /tmp/nvx-xf86drm-test ../patches/mesa9x/project/nvx_xf86drm.c ../patches/mesa9x/project/nvx_nouveau_bo.c ../patches/mesa9x/project/nvx_winsys.c ../test/xf86drm_shim_test.c
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -Iinclude -I$(NVX_MESA)/src/nvx -I$(NVX_MESA)/src/nvx/xp_include -I$(NVX_MESA)/include -I$(NVX_MESA)/src/nouveau/drm -o /tmp/nvx-xf86drm-test $(NVX_MESA)/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c $(NVX_MESA)/src/nvx/nvx_nouveau_bo.c $(NVX_MESA)/src/nvx/nvx_winsys.c ../test/xf86drm_shim_test.c
 	ASAN_OPTIONS=detect_leaks=0 /tmp/nvx-xf86drm-test
-	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I../patches/mesa9x/project/xp_include -I../submodules/mesa9x/mesa-25.1.x/include -I../submodules/mesa9x/mesa-25.1.x/src/nouveau/drm -o /tmp/nvx-xf86drm-x86.o ../patches/mesa9x/project/nvx_xf86drm.c
-	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I../patches/mesa9x/project/xp_include -I../submodules/mesa9x/mesa-25.1.x/include -I../submodules/mesa9x/mesa-25.1.x/src/nouveau/drm -o /tmp/nvx-xf86drm-x64.o ../patches/mesa9x/project/nvx_xf86drm.c
-	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-pushbuf-x86.o ../patches/mesa9x/project/nvx_nouveau_pushbuf.c
-	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-pushbuf-x64.o ../patches/mesa9x/project/nvx_nouveau_pushbuf.c
-	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-screen-x86.o ../patches/mesa9x/project/nvx_nouveau_screen.c
-	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-screen-x64.o ../patches/mesa9x/project/nvx_nouveau_screen.c
-	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-device-x86.o ../patches/mesa9x/project/nvx_nouveau_device.c
-	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-device-x64.o ../patches/mesa9x/project/nvx_nouveau_device.c
-	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-bo-x86.o ../patches/mesa9x/project/nvx_nouveau_bo.c
-	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -I../patches/mesa9x/project -o /tmp/nvx-nouveau-bo-x64.o ../patches/mesa9x/project/nvx_nouveau_bo.c
+	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx/xp_include -I$(NVX_MESA)/include -I$(NVX_MESA)/src/nouveau/drm -o /tmp/nvx-xf86drm-x86.o $(NVX_MESA)/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c
+	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx/xp_include -I$(NVX_MESA)/include -I$(NVX_MESA)/src/nouveau/drm -o /tmp/nvx-xf86drm-x64.o $(NVX_MESA)/src/gallium/winsys/nouveau/drm/nvx_xf86drm.c
+	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-pushbuf-x86.o $(NVX_MESA)/src/nvx/nvx_nouveau_pushbuf.c
+	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-pushbuf-x64.o $(NVX_MESA)/src/nvx/nvx_nouveau_pushbuf.c
+	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-screen-x86.o $(NVX_MESA)/src/nvx/nvx_nouveau_screen.c
+	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-screen-x64.o $(NVX_MESA)/src/nvx/nvx_nouveau_screen.c
+	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-device-x86.o $(NVX_MESA)/src/nvx/nvx_nouveau_device.c
+	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-device-x64.o $(NVX_MESA)/src/nvx/nvx_nouveau_device.c
+	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-bo-x86.o $(NVX_MESA)/src/nvx/nvx_nouveau_bo.c
+	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -Iinclude -I$(NVX_MESA)/src/nvx -o /tmp/nvx-nouveau-bo-x64.o $(NVX_MESA)/src/nvx/nvx_nouveau_bo.c
 	i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -o /tmp/nvx-3d-abi-x86.o tests/3d_abi_test.c
 	x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -c -I. -o /tmp/nvx-3d-abi-x64.o tests/3d_abi_test.c
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -I. -o /tmp/nvx-gr-context-test tests/gr_context_test.c nvx_gr_context.c

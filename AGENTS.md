@@ -36,6 +36,8 @@ Open-source NVIDIA Turing, Ampere, and Ada display/3D driver port built around u
   - NT 3.1 VBE miniport/display pair: `make -C src_nt31 clean all dist`
   - Experimental NT 3.1 NVX shim miniport package: `make -C src_nt31 clean all dist-nvx`
   - XP display DDIs: `make -C src_disp NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 all`
+  - Mesa WGL ICD (forked Mesa in `submodules/mesa`, https://github.com/sanjayseshan/mesa branch `nvx/25.1`; NVX changes are commits there, builds never write to the submodule): `build/build_mesa.sh --arch x64|x86 --os xp|win98|nt4 [--zink 1]` (build dirs `build/cache/mesa-<os>-<arch>[-zink]`; `build_mesa_xp64.sh`/`build_mesa_xp32.sh` are env-compatible wrappers)
+  - NVK Vulkan ICD for Zink (`nvx_nvk.dll`): `build/build_nvk_win.sh x64|x86|x86-9x` (from the same fork)
   - Experimental Windows 2000/XP Microsoft-runtime D3D9 XDDM bundle (kept out of normal packaging): `src_disp/xddm_d3d9/stage_xp_d3d9_experimental.sh`. Set `NVX_BUILD_WIN2000_NINE=1` to build an isolated Windows 2000 API-floor `mesa99.dll` into the bundle.
   - WDDM: `make -C src_wddm dist dist32` (first run also builds the x64 Gallium Nine libraries for `nvx_umd64.dll` into the gitignored `build/cache/` via `build/build_wddm_nine64.sh`; nothing persistent lives in `/tmp`)
   - WDDM UMD caps check (Wine, no VM): `make -C src_wddm check-umd`
