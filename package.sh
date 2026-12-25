@@ -180,7 +180,7 @@ make_zip() {
     rm -f "$zipfile"
     # Keep every script/readme banner in step with build/nvx_version.h.
     find "$dir" -maxdepth 2 -type f \( -iname '*.bat' -o -iname '*.txt' -o -iname '*.md' \) -print0 |
-        xargs -0 -r sed -i -E "s/535\.113\.01\.5[0-9]{2}/$VERSION/g"
+        xargs -0 -r sed -i -E "s/(535\.113\.01\.5[0-9]{2}|620\.85\.02\.6[0-9]{2})/$VERSION/g"
     (cd "$dir" && zip -X -qr "$zipfile" .)
     unzip -tqq "$zipfile"
     if unzip -Z1 "$zipfile" | grep -Eiq '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc'; then
@@ -342,7 +342,7 @@ if [[ $WANT_XP_X64 -eq 1 ]]; then
     done
     set_inf_version "$X64/nvx.inf"
     cat > "$X64/README.txt" <<EOF
-NVX Windows XP x64 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
+NVX Windows XP x64 package v$VERSION (OpenRM 620; Turing/Ampere/Ada code paths)
 
 Visible OpenRM display and 3DMark05 rendering have been confirmed on an RTX
 3070. Other Turing, Ampere, and Ada devices remain unvalidated.
@@ -367,7 +367,7 @@ if [[ $WANT_XP_X86 -eq 1 ]]; then
     done
     set_inf_version "$X86/nvx.inf"
     cat > "$X86/README.txt" <<EOF
-NVX native Windows XP x86 package v$VERSION (OpenRM 535; Turing/Ampere/Ada code paths)
+NVX native Windows XP x86 package v$VERSION (OpenRM 620; Turing/Ampere/Ada code paths)
 
 Runtime coverage across GPU families remains unvalidated. The confirmed XP
 hardware results include visible 3DMark05 on RTX 3070 with both XP targets.
