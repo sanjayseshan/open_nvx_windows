@@ -24,7 +24,7 @@ nvx.drv = 1
 nvx.vxd = 1
 nvxrm.dll = 1
 GSPGA10X.BIN = 1
-GSPTU10X.BIN = 1
+UCGA10X.BIN = 1
 
 [Manufacturer]
 %Mfg% = NVIDIA
@@ -227,7 +227,7 @@ nvxrm.dll
 
 [Firmware.Copy]
 GSPGA10X.BIN
-GSPTU10X.BIN
+UCGA10X.BIN
 
 [Driver.Inis]
 system.ini,boot,,"display.drv=nvx.drv"

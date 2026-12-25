@@ -20,6 +20,7 @@
 #define RMCFG_FEATURE_PLATFORM_GSP 0 /* XP is host CPU RM, not GSP firmware. */
 #define IS_VGPU_GSP_PLUGIN_OFFLOAD_ENABLED(gpu) NV_FALSE
 #define IS_GFID_VF(gfid) ((gfid)!=0)
+#define IS_GFID_PF(gfid) ((gfid)==0)
 
 typedef struct { NvU64 base,Size; NvU32 addressSpace,cacheAttrib; } MEMORY_DESCRIPTOR;
 typedef struct {
@@ -42,7 +43,9 @@ typedef struct {
 } KernelGraphicsContextUnicast;
 typedef KernelGraphicsContextUnicast KernelGraphicsContext;
 typedef GR_GLOBALCTX_BUFFERS KernelGraphics;
-typedef struct { void *bar0; NvU32 vregOffset; } OBJGPU;
+/* 620 msgq.h forward-declares struct OBJGPU; complete that tag here. */
+typedef struct OBJGPU OBJGPU;
+struct OBJGPU { void *bar0; NvU32 vregOffset; };
 #define GPU_VREG_WR32(gpu,offset,value) nvx_reg_write32((gpu)->bar0,(gpu)->vregOffset+(offset),(value))
 typedef struct { NvU32 unused; } KernelFifo;
 
@@ -64,7 +67,7 @@ typedef struct {
 static inline NV_STATUS gpuCheckTimeout(OBJGPU *g,RMTIMEOUT *t)
 { (void)g;return t->remaining-- ? NV_OK : NV_ERR_TIMEOUT; }
 static inline void osSpinLoop(void) { nvx_stall_us(1); }
-NV_STATUS kgmmuCheckPendingInvalidates_TU102(OBJGPU *,KernelGmmu *,RMTIMEOUT *,NvU32);
+NV_STATUS kgmmuCheckPendingInvalidates_TU102(OBJGPU *,KernelGmmu *,RMTIMEOUT *);
 void kgmmuSetPdbToInvalidate_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
 NV_STATUS kgmmuCommitTlbInvalidate_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
 NvU32 kgmmuSetTlbInvalidateMembarWarParameters_TU102(OBJGPU *,KernelGmmu *,TLB_INVALIDATE_PARAMS *);
@@ -80,6 +83,10 @@ static inline NV_STATUS kfifoGetVChIdForSChId_HAL(OBJGPU *g,KernelFifo *f,NvU32 
 static inline NvU32 kchannelGetEngineType(KernelChannel *c) { (void)c;return NV2080_ENGINE_TYPE_GRAPHICS; }
 static inline NvBool kchannelIsRunlistSet(OBJGPU *g,KernelChannel *c) { (void)g;return c->runlistSet; }
 static inline NvU32 kchannelGetRunlistId(KernelChannel *c) { return c->runlistId; }
+#ifndef FMT_CHANNEL_DEBUG_TAG
+#define FMT_CHANNEL_DEBUG_TAG "channel 0x%x"
+#endif
+static inline NvU32 kchannelGetDebugTag(KernelChannel *c) { return c->ChID; }
 static inline NV_STATUS kfifoGenerateInternalWorkSubmitToken_HAL(OBJGPU *g,KernelFifo *f,KernelChannel *c)
 { (void)g;(void)f;(void)c;return NV_ERR_NOT_SUPPORTED; }
 static inline NV_STATUS kgrctxGetUnicast(OBJGPU *g,KernelGraphicsContext *c,KernelGraphicsContextUnicast **out)
@@ -96,6 +103,5 @@ static inline NvU64 memdescGetPhysAddr(MEMORY_DESCRIPTOR *m,NvU32 at,NvU64 offse
 NV_STATUS kgrctxGetGlobalContextBufferInternalId_IMPL(NvU32,GR_GLOBALCTX_BUFFER *);
 #define kgrctxGetGlobalContextBufferInternalId kgrctxGetGlobalContextBufferInternalId_IMPL
 NV_STATUS kgrctxPrepareInitializeCtxBuffer_IMPL(OBJGPU *,KernelGraphicsContext *,KernelGraphics *,KernelChannel *,NvU32,NV2080_CTRL_GPU_PROMOTE_CTX_BUFFER_ENTRY *,NvBool *);
-NV_STATUS kfifoUpdateUsermodeDoorbell_TU102(OBJGPU *,KernelFifo *,NvU32,NvU32);
-NV_STATUS kfifoGenerateWorkSubmitToken_TU102(OBJGPU *,KernelFifo *,KernelChannel *,NvU32 *,NvBool);
+NV_STATUS kfifoGenerateWorkSubmitTokenHal_TU102(OBJGPU *,KernelFifo *,KernelChannel *,NvU32 *,NvBool);
 #endif

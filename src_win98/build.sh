@@ -8,14 +8,14 @@ WIN98_SINGLE_MONITOR=${WIN98_SINGLE_MONITOR:-1}
 WIN98_OPENRM=${WIN98_OPENRM:-1}
 NVX_WIN98_MESA_ICD=${NVX_WIN98_MESA_ICD:-}
 
-if [ ! -f "$ROOT_DIR/dist_full/gsp_ga10x.bin" ]; then
-    echo "Missing dist_full/gsp_ga10x.bin; required GSP firmware input." >&2
-    exit 1
-fi
-if [ ! -s "$ROOT_DIR/dist_full/gsp_tu10x.bin" ]; then
-    echo "Missing dist_full/gsp_tu10x.bin; run tools/extract_nvidia535_firmware.sh." >&2
-    exit 1
-fi
+# Extract/verify the GSP-RM payloads that match the OpenRM submodule.
+"$ROOT_DIR/tools/extract_nvidia_firmware.sh"
+for blob in gsp_ga10x.bin ucodes_ga10x.bin; do
+    if [ ! -s "$ROOT_DIR/dist_full/$blob" ]; then
+        echo "Missing dist_full/$blob; run tools/extract_nvidia_firmware.sh." >&2
+        exit 1
+    fi
+done
 
 WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" "$SCRIPT_DIR/winvbe_drv/build.sh"
 WIN98_SINGLE_MONITOR="$WIN98_SINGLE_MONITOR" \
@@ -31,7 +31,7 @@ if [ -f "$ROOT_DIR/dist_win98/attach_sec.exe" ]; then
     echo "NOTE: existing attach_sec.exe is legacy and untested; the package remains single-monitor."
 fi
 cp "$ROOT_DIR/dist_full/gsp_ga10x.bin" "$ROOT_DIR/dist_win98/GSPGA10X.BIN"
-cp "$ROOT_DIR/dist_full/gsp_tu10x.bin" "$ROOT_DIR/dist_win98/GSPTU10X.BIN"
+cp "$ROOT_DIR/dist_full/ucodes_ga10x.bin" "$ROOT_DIR/dist_win98/UCGA10X.BIN"
 
 if [ -n "$NVX_WIN98_MESA_ICD" ]; then
     if [ ! -s "$NVX_WIN98_MESA_ICD" ]; then
@@ -75,7 +75,7 @@ ls -lh "$ROOT_DIR/dist_win98/nvx.drv" \
        "$ROOT_DIR/dist_win98/nvx.vxd" \
        "$ROOT_DIR/dist_win98/nvx.inf" \
        "$ROOT_DIR/dist_win98/GSPGA10X.BIN" \
-       "$ROOT_DIR/dist_win98/GSPTU10X.BIN"
+       "$ROOT_DIR/dist_win98/UCGA10X.BIN"
 if [ -f "$ROOT_DIR/dist_win98/nvxogl32.dll" ]; then
     ls -lh "$ROOT_DIR/dist_win98/nvxogl32.dll"
     echo "Experimental Mesa ICD is opt-in; set [WINVBE] OpenGL=2 after installing its INF."

@@ -16,7 +16,7 @@
 #define PASSIVE_LEVEL 0U
 #endif
 #ifndef NV_VERSION_STRING
-#define NV_VERSION_STRING "535.113.01"
+#define NV_VERSION_STRING "620.85.02"
 #endif
 typedef LONG NTSTATUS;
 #ifndef NT_SUCCESS
@@ -450,6 +450,33 @@ void nvkms_log(const int level, const char *gpuPrefix, const char *message)
 NvBool nvkms_output_rounding_fix(void) { return NV_TRUE; }
 NvBool nvkms_disable_vrr_memclk_switch(void) { return NV_FALSE; }
 
+/* 620 NVKMS module parameters; values are the Linux module defaults
+ * (kernel-open/nvidia-modeset/nvidia-modeset-linux.c). */
+NvBool nvkms_test_fail_alloc_core_channel(
+    enum NvKmsFailAllocCoreChannelMethod method)
+{ (void)method; return NV_FALSE; }
+enum NvKmsFrlRateForce nvkms_force_frl_rate(void)
+{ return NVKMS_FRL_RATE_FORCE_NONE; }
+NvBool nvkms_conceal_vrr_caps(void) { return NV_FALSE; }
+NvBool nvkms_enhanced_pcon_support(void) { return NV_FALSE; }
+NvBool nvkms_disable_hdmi_frl(void) { return NV_FALSE; }
+NvBool nvkms_hdmi_deepcolor(void) { return NV_TRUE; }
+NvU32 nvkms_max_output_color_bpc(void) { return 10; }
+NvBool nvkms_opportunistic_display_sync(void) { return NV_TRUE; }
+enum NvKmsDebugForceColorSpace nvkms_debug_force_color_space(void)
+{ return NVKMS_DEBUG_FORCE_COLOR_SPACE_NONE; }
+NvBool nvkms_enable_overlay_layers(void) { return NV_TRUE; }
+NvBool nvkms_opportunistic_flip_sync(void) { return NV_TRUE; }
+NvBool nvkms_debug_logging(void) { return NV_FALSE; }
+/* No Tegra syncpoints and no Linux extcon device on Windows. */
+NvBool nvkms_kernel_supports_syncpts(void) { return NV_FALSE; }
+void nvkms_extcon_report_hdmi(NvBool state) { (void)state; }
+void nvkms_extcon_report_hdmi_audio(NvBool state) { (void)state; }
+/* There is no suspend/resume PM lock in the XP host: the NVKMS module lock
+ * already serializes callers, so the KAPI PM lock is a no-op. */
+void nvkms_lock_pm_from_kapi(void) { }
+void nvkms_unlock_pm_from_kapi(void) { }
+
 struct nvkms_ref_ptr *nvkms_alloc_ref_ptr(void *ptr)
 {
     NVX_NVKMS_REF *ref = nvx_nvkms_alloc(sizeof(*ref), NV_TRUE);
@@ -632,15 +659,16 @@ NvU32 nvkms_enumerate_gpus(nv_gpu_info_t *info)
     return 1;
 }
 
-NvBool nvkms_open_gpu(NvU32 gpuId)
+NvBool nvkms_open_gpu(NvU32 gpuId, NvBool reset_aware)
 {
     PNVX_DEVICE_EXTENSION owner =
         (PNVX_DEVICE_EXTENSION)nvx_rm_port_get_owner();
+    (void)reset_aware;
     return owner && !owner->IsSecondaryDisplay &&
            nvx_openrm_get_gpu_id(owner) == gpuId;
 }
 
-void nvkms_close_gpu(NvU32 gpuId) { (void)gpuId; }
+void nvkms_close_gpu(NvU32 gpuId, NvBool reset_aware) { (void)gpuId; (void)reset_aware; }
 NvBool nvkms_allow_write_combining(void) { return NV_FALSE; }
 
 struct nvkms_per_open *nvkms_open_from_kapi(struct NvKmsKapiDevice *device)
@@ -656,6 +684,13 @@ NvBool nvkms_ioctl_from_kapi(struct nvkms_per_open *open, NvU32 cmd,
 {
     (void)open; (void)cmd; (void)params; (void)size;
     return NV_FALSE;
+}
+
+NvBool nvkms_ioctl_from_kapi_try_pmlock(struct nvkms_per_open *open,
+                                        NvU32 cmd, void *params,
+                                        const size_t size)
+{
+    return nvkms_ioctl_from_kapi(open, cmd, params, size);
 }
 
 nvkms_sema_handle_t *nvkms_sema_alloc(void)
@@ -761,8 +796,7 @@ BOOLEAN nvx_nvkms_attach(PNVX_DEVICE_EXTENSION owner)
     }
     nvkms_strncpy(params->request.versionString, NV_VERSION_STRING,
                   sizeof(params->request.versionString));
-    params->request.deviceId = deviceInstance;
-    params->request.sliMosaic = NV_FALSE;
+    params->request.deviceId.rmDeviceId = deviceInstance;
     params->request.no3d = NV_FALSE;
     params->request.enableConsoleHotplugHandling = NV_TRUE;
 
@@ -1356,8 +1390,6 @@ BOOLEAN nvx_nvkms_flip_offset(PNVX_DEVICE_EXTENSION owner, const NVX_WDDM_FLIP *
     flip->request.pFlipHead = (NvU64)(ULONG_PTR)one;
     flip->request.numFlipHeads = 1;
     flip->request.commit = NV_TRUE;
-    flip->request.allowVrr = NV_FALSE;
-    one->sd = 0;
     one->head = head;
     one->flip.layer[0].surface.handle[0] = g_NvxFlipSurf[slot].Handle;
     one->flip.layer[0].surface.specified = NV_TRUE;

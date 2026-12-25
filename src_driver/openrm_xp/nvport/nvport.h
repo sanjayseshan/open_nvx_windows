@@ -39,7 +39,7 @@
 #define PORT_MODULE_util 1
 #define PORT_MODULE_example 0
 #define PORT_MODULE_mmio 0
-#define PORT_MODULE_time 0
+#define PORT_MODULE_time 1
 #endif
 #ifndef PORT_BREAKPOINT_CHECKED
 #define PORT_BREAKPOINT_CHECKED()

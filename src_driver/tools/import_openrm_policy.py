@@ -16,9 +16,11 @@ selections = {
         'kgmmuCommitTlbInvalidate_TU102', 'kgmmuSetTlbInvalidateMembarWarParameters_TU102'],
     'src/nvidia/src/kernel/gpu/mmu/arch/ampere/kern_gmmu_ga100.c': [
         'kgmmuSetTlbInvalidationScope_GA100'],
+    # 620 renamed the token HAL and moved the doorbell write into
+    # kfifoUpdateUsermodeDoorbell_IMPL (usermode-page based); the XP kick keeps
+    # the TU102 VF doorbell write in nvx_openrm_policy.c.
     'src/nvidia/src/kernel/gpu/fifo/arch/turing/kernel_fifo_tu102.c': [
-        'kfifoUpdateUsermodeDoorbell_TU102',
-        'kfifoGenerateWorkSubmitToken_TU102'],
+        'kfifoGenerateWorkSubmitTokenHal_TU102'],
     'src/nvidia/src/kernel/gpu/gr/kernel_graphics_context.c': [
         'kgrctxGetGlobalContextBufferInternalId_IMPL',
         'kgrctxPrepareInitializeCtxBuffer_IMPL'],

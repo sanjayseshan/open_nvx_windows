@@ -6,7 +6,7 @@ trap 'rm -rf "$build_dir"' EXIT
 cp -r openrm_xp "$build_dir/"
 cp tests/host_videoport.h "$build_dir/miniport.h"
 cp tests/openrm_port_test.c nvx_openrm_port.c nvx_openrm_memory.c nvx_mdl.h "$build_dir/"
-${HOSTCC:-cc} -std=c11 -DNVX_OPENRM_HOSTED=1 -Wall -Wextra -Werror \
+${HOSTCC:-cc} -std=gnu11 -DNVX_OPENRM_HOSTED=1 -Wall -Wextra -Werror \
     -I"$build_dir/openrm_xp" \
     -I"$build_dir" \
     -I../submodules/open-gpu-kernel-modules/src/nvidia/inc/kernel \

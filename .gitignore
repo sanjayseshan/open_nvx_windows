@@ -50,9 +50,10 @@ system_hive_xp32
 core
 *.core
 
-# Keep the matching GSP firmware inputs needed by the experimental build.
-!dist_full/gsp_ga10x.bin
-!dist_full/gsp_tu10x.bin
+# GSP-RM firmware is extracted from the pinned NVIDIA runfile by
+# tools/extract_nvidia_firmware.sh (ucodes_ga10x.bin alone is 54 MiB).
+/dist_full/gsp_*.bin
+/dist_full/ucodes_*.bin
 autoretry.out
 
 /notes_local/
@@ -67,8 +68,6 @@ autoretry.out
 /dist_win98/*
 !/dist_win98/nvx.inf
 !/dist_win98/install.bat
-!/dist_win98/GSPGA10X.BIN
-!/dist_win98/GSPTU10X.BIN
 /dist_full/nvxgdi.dl
 /diagnostic_packages/
 *.cer

@@ -11,8 +11,10 @@
 #include <nvport/cpu.h>
 
 /* NvPort intentionally leaves 64-bit atomic operations out of line on x86.
- * GCC's cmpxchg8b-backed primitives provide the required XP-safe operations. */
-#if !NVCPU_IS_64_BITS
+ * GCC's cmpxchg8b-backed primitives provide the required XP-safe operations.
+ * 620 nvport maps them to C11 <stdatomic.h> macros when available
+ * (NVPORT_HAS_C11_ATOMICS); only the legacy header needs these. */
+#if !NVCPU_IS_64_BITS && !NVPORT_HAS_C11_ATOMICS
 NvU64 portAtomicExAddU64(volatile NvU64 *value, NvU64 addend)
 {
     return __sync_add_and_fetch(value, addend);
@@ -173,7 +175,8 @@ NvU32 NV_API_CALL os_strtoul(const char *string, char **endPointer,
 extern void *osMapKernelSpace(NvU64, NvU64, NvU32, NvU32);
 extern void osUnmapKernelSpace(void *, NvU64);
 
-NvU32 os_page_size = 4096U;
+NvU64 os_page_size = 4096U;
+NvU64 os_max_page_size = 4096U;
 NvU64 os_page_mask = ~4095ULL;
 NvU8 os_page_shift = 12U;
 
@@ -1171,3 +1174,82 @@ int NV_API_CALL nv_printf(NvU32 level, const char *format, ...)
     return result;
 }
 #endif
+
+#if !defined(NVX_OPENRM_HOSTED)
+void NvxPortDbgPrintString(const char *str, NvLength length)
+{
+    if (str && length)
+        VideoPortDebugPrint(Info, "%.*s", (int)length, str);
+}
+
+void NvxPortDbgPrintf(int level, const char *format, ...)
+{
+    char buffer[768];
+    va_list args;
+
+    if (!format)
+        return;
+    va_start(args, format);
+    (void)os_vsnprintf(buffer, sizeof(buffer), format, args);
+    va_end(args);
+    VideoPortDebugPrint((VIDEO_DEBUG_LEVEL)level, "%s", buffer);
+}
+
+void NvxPortDbgDeviceVPrintf(void *device, int level, const char *format,
+                             va_list args)
+{
+    char buffer[768];
+
+    (void)device;
+    if (!format)
+        return;
+    (void)os_vsnprintf(buffer, sizeof(buffer), format, args);
+    VideoPortDebugPrint(level >= PORT_LOG_LEVEL_WARNING ? 0 : 1, "%s", buffer);
+    if (g_NvxGspLogToSerial)
+        LogStr(buffer);
+}
+
+/* 620 nvport additions. Interrupt context follows the upstream Unix
+ * backend (util_unix_kernel_os.c: os_is_isr). The thread-priority pair is
+ * only used by rmapiDxgkrnlNudge's PDB_PROP_SYS_DXGKRNL_NUDGE_BUG_5785851_WAR,
+ * which NVX never sets; keep it side-effect free and import-neutral. */
+NvBool portUtilIsInterruptContext(void)
+{
+    return os_is_isr();
+}
+NvU64 portThreadExGetPriority(NvU64 threadId)
+{
+    (void)threadId;
+    return 0;
+}
+void portThreadExSetPriority(NvU64 threadId, NvU64 priority)
+{
+    (void)threadId;
+    (void)priority;
+}
+#else /* NVX_OPENRM_HOSTED: host unit tests, libc formatting */
+#include <stdio.h>
+void NvxPortDbgPrintString(const char *str, NvLength length)
+{
+    if (str && length)
+        (void)fwrite(str, 1, (size_t)length, stderr);
+}
+void NvxPortDbgPrintf(int level, const char *format, ...)
+{
+    va_list args;
+    (void)level;
+    if (!format)
+        return;
+    va_start(args, format);
+    (void)vfprintf(stderr, format, args);
+    va_end(args);
+}
+void NvxPortDbgDeviceVPrintf(void *device, int level, const char *format,
+                             va_list args)
+{
+    (void)device;
+    (void)level;
+    if (format)
+        (void)vfprintf(stderr, format, args);
+}
+#endif /* !NVX_OPENRM_HOSTED */

@@ -4,6 +4,7 @@
 #include "videoprt_shim.h"
 #include "miniport.h"
 #include "nvx_gsp.h"
+#include "nvx_firmware_blobs.h"
 #include "win98_rm_abi.h"
 
 /* VMM Service Call signatures */
@@ -1821,23 +1822,36 @@ VP_STATUS VPAPI VideoPortInt10(PVOID HwDeviceExtension,
 /* GSP Firmware Dynamic Pointers */
 const unsigned char *g_pNvxFirmwareStart = NULL;
 const unsigned char *g_pNvxFirmwareEnd = NULL;
+/* ucodes_ga10x.bin: booter/FWSEC/scrubber ucodes that 620 GSP-RM reads as
+   external bindata (NV_FIRMWARE_TYPE_UCODES). */
+const unsigned char *g_pNvxUcodesStart = NULL;
+const unsigned char *g_pNvxUcodesEnd = NULL;
 static volatile ULONG g_NvxOpenRmAttached;
 
 extern int __attribute__((stdcall)) _R0_OpenFile(const char *path, uint32_t *phFile);
 extern int __attribute__((stdcall)) _R0_ReadFileAt(uint32_t hFile, uint32_t count, void *buf, uint32_t fileOffset, uint32_t *pBytesRead);
 extern int __attribute__((stdcall)) _R0_CloseFile(uint32_t hFile);
 
-static int NvxLoadFirmwareIntoMemory(VOID) {
-    if (g_pNvxFirmwareStart) return 1;
-
-    const char *paths[] = {
-        "C:\\WINDOWS\\SYSTEM\\GSPGA10X.BIN",
-        "C:\\GSPGA10X.BIN"
-    };
-
+static int NvxLoadBlobIntoMemory(const char *fileName, uint32_t totalBytes,
+                                 const unsigned char **pStart,
+                                 const unsigned char **pEnd) {
+    char paths[2][64];
     uint32_t hFile = 0;
     int found = 0;
-    for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++) {
+    int i;
+
+    if (*pStart) return 1;
+
+    for (i = 0; i < 2; i++) {
+        const char *prefix = i == 0 ? "C:\\WINDOWS\\SYSTEM\\" : "C:\\";
+        uint32_t n = 0, k = 0;
+        while (prefix[k] && n < sizeof(paths[i]) - 1) paths[i][n++] = prefix[k++];
+        k = 0;
+        while (fileName[k] && n < sizeof(paths[i]) - 1) paths[i][n++] = fileName[k++];
+        paths[i][n] = 0;
+    }
+
+    for (i = 0; i < 2; i++) {
         NvxShimLog("NVX [FIRMWARE]: Probing for GSP container: ");
         NvxShimLog(paths[i]);
         NvxShimLog("\n");
@@ -1852,7 +1866,6 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
         return 0;
     }
 
-    uint32_t totalBytes = 38061600;
     uint32_t pages = (totalBytes + 4095) / 4096;
     uint32_t phys = 0;
 
@@ -1871,14 +1884,14 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
        logging only the base address cannot identify which page backs a
        suspicious instruction address after the allocation is released. */
     {
-        static const uint32_t offsets[] = { 0, 0x019CB000 };
-        uint32_t i;
-        for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
-            uint32_t linear = (uint32_t)(uintptr_t)fwBuf + offsets[i];
+        const uint32_t offsets[] = { 0, (totalBytes / 2) & ~0xFFFU };
+        uint32_t j;
+        for (j = 0; j < sizeof(offsets) / sizeof(offsets[0]); ++j) {
+            uint32_t linear = (uint32_t)(uintptr_t)fwBuf + offsets[j];
             uint32_t pte = 0;
             uint32_t copied = _CopyPageTable(linear >> 12, 1, &pte, 0);
             NvxShimLog("NVX [FIRMWARE-PFN]: offset=");
-            NvxShimLogHex(offsets[i]);
+            NvxShimLogHex(offsets[j]);
             NvxShimLog(" linear=");
             NvxShimLogHex(linear);
             NvxShimLog(" copied=");
@@ -1929,15 +1942,44 @@ static int NvxLoadFirmwareIntoMemory(VOID) {
     _R0_CloseFile(hFile);
 #endif
 
-    if (totalRead < 38000000) {
+    if (totalRead != totalBytes) {
         NvxShimLog("NVX [FIRMWARE]: Incomplete firmware read!\n");
         _PageFree(fwBuf, 0);
         return 0;
     }
 
-    NvxShimLog("NVX [FIRMWARE]: Authentic GSP container loaded (36.28MB)!\n");
-    g_pNvxFirmwareStart = (const unsigned char *)fwBuf;
-    g_pNvxFirmwareEnd = (const unsigned char *)fwBuf + totalRead;
+    NvxShimLog("NVX [FIRMWARE]: GSP container loaded: ");
+    NvxShimLog(fileName);
+    NvxShimLog(" bytes=0x");
+    NvxShimLogHex(totalRead);
+    NvxShimLog("\n");
+    *pStart = (const unsigned char *)fwBuf;
+    *pEnd = (const unsigned char *)fwBuf + totalRead;
+    return 1;
+}
+
+static void NvxFreeFirmwareStaging(void) {
+    if (g_pNvxFirmwareStart) {
+        _PageFree((void *)g_pNvxFirmwareStart, 0);
+        g_pNvxFirmwareStart = NULL;
+        g_pNvxFirmwareEnd = NULL;
+    }
+    if (g_pNvxUcodesStart) {
+        _PageFree((void *)g_pNvxUcodesStart, 0);
+        g_pNvxUcodesStart = NULL;
+        g_pNvxUcodesEnd = NULL;
+    }
+}
+
+static int NvxLoadFirmwareIntoMemory(VOID) {
+    if (!NvxLoadBlobIntoMemory("GSPGA10X.BIN", NVX_FW_GSP_GA10X_SIZE,
+                               &g_pNvxFirmwareStart, &g_pNvxFirmwareEnd))
+        return 0;
+    if (!NvxLoadBlobIntoMemory("UCGA10X.BIN", NVX_FW_UCODES_GA10X_SIZE,
+                               &g_pNvxUcodesStart, &g_pNvxUcodesEnd)) {
+        NvxFreeFirmwareStaging();
+        return 0;
+    }
     return 1;
 }
 
@@ -2265,6 +2307,8 @@ static BOOLEAN NvxLoadRmDll(VOID) {
     imp.KeFlushWriteBuffer = (void (__stdcall *)(void))KeFlushWriteBuffer;
     imp.g_pNvxFirmwareStart = g_pNvxFirmwareStart;
     imp.g_pNvxFirmwareEnd = g_pNvxFirmwareEnd;
+    imp.g_pNvxUcodesStart = g_pNvxUcodesStart;
+    imp.g_pNvxUcodesEnd = g_pNvxUcodesEnd;
     imp.NvxMdlAllocateRmBacking = (void *(*)(uint32_t, uint32_t, uint32_t, uint64_t *))NvxMdlAllocateRmBacking;
     imp.NvxMdlAllocateRmDmaBacking = (void *(*)(uint32_t, uint32_t, uint64_t *))NvxMdlAllocateRmDmaBacking;
     imp.NvxMdlFreeRmBacking = NvxMdlFreeRmBacking;
@@ -2497,9 +2541,7 @@ static uint32_t NvxInitWork(void) {
                 NvxShimLog("NVX [FIRMWARE-DIAG]: retaining staging buffer for A/B boot.\n");
 #else
                 NvxShimLog("NVX [FIRMWARE]: freeing staging buffer after RM attach.\n");
-                _PageFree((void *)g_pNvxFirmwareStart, 0);
-                g_pNvxFirmwareStart = NULL;
-                g_pNvxFirmwareEnd = NULL;
+                NvxFreeFirmwareStaging();
 #endif
             }
             if (!g_RmExports.NvxOpenRmPostAttach ||
@@ -2511,9 +2553,7 @@ static uint32_t NvxInitWork(void) {
             NvxShimLog("NVX [FIRMWARE-DIAG]: retaining staging buffer after failed attach.\n");
 #else
             NvxShimLog("NVX [FIRMWARE]: freeing staging buffer after failed RM attach.\n");
-            _PageFree((void *)g_pNvxFirmwareStart, 0);
-            g_pNvxFirmwareStart = NULL;
-            g_pNvxFirmwareEnd = NULL;
+            NvxFreeFirmwareStaging();
 #endif
         }
     }

@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The fork traces portMemInitialize through the miniport serial log. */
+void LogStr(const char *s);
+void LogStr(const char *s) { (void)s; }
+
 static PVOID lastOwner;
 static PVOID lastFreedOwner;
 static VP_POOL_TYPE lastPool;

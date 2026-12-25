@@ -1,7 +1,7 @@
 [submodule "open-gpu-kernel-modules"]
 	path = submodules/open-gpu-kernel-modules
 	url = https://github.com/sanjayseshan/open-gpu-kernel-modules.git
-	branch = nvx/535
+	branch = nvx/620
 [submodule "submodules/vmhal9x"]
 	path = submodules/vmhal9x
 	url = https://github.com/sanjayseshan/vmhal9x.git

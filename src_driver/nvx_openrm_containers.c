@@ -47,7 +47,7 @@ typedef struct NVX_OPENRM_CHID_HEAPS {
 NV_STATUS nvx_openrm_chid_heap_create(void **result)
 {
     static NvU64 deviceOwner=0;
-    PEMEMBLOCK reserved=NULL;
+    EMEMBLOCK *reserved=NULL;
     NVX_OPENRM_CHID_HEAPS *heaps;
     OBJEHEAP *heap;
     NvU32 flags=NVOS32_ALLOC_FLAGS_FIXED_ADDRESS_ALLOCATE;
@@ -87,7 +87,7 @@ NV_STATUS nvx_openrm_chid_alloc(void *state,NvU64 *owner,NvU32 userdOffset,NvU32
 {
     NVX_OPENRM_CHID_HEAPS *heaps=state;
     OBJEHEAP *heap;
-    PEMEMBLOCK block=NULL,fifoBlock=NULL;
+    EMEMBLOCK *block=NULL,*fifoBlock=NULL;
     NvU32 flags=NVOS32_ALLOC_FLAGS_FORCE_MEM_GROWS_UP|NVOS32_ALLOC_FLAGS_FORCE_INTERNAL_INDEX;
     NvU64 start=0,size=1;
     NV_STATUS status;
@@ -127,8 +127,8 @@ NV_STATUS nvx_openrm_chid_free(void *state,NvU64 *owner,NvU32 channelId)
 {
     NVX_OPENRM_CHID_HEAPS *heaps=state;
     OBJEHEAP *heap,*fifoHeap;
-    PEMEMBLOCK block;
-    PEMEMBLOCK fifoBlock;
+    EMEMBLOCK *block;
+    EMEMBLOCK *fifoBlock;
     NV_STATUS status;
     if(!heaps||!owner||channelId<8U) return NV_ERR_INVALID_ARGUMENT;
     heap=&heaps->channelIds;fifoHeap=&heaps->fifoData;

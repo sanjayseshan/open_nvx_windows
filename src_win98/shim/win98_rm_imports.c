@@ -25,6 +25,8 @@ void NvxShimLogRingOnly(const char *s) {
 
 void *g_pNvxFirmwareStart = NULL;
 void *g_pNvxFirmwareEnd = NULL;
+void *g_pNvxUcodesStart = NULL;
+void *g_pNvxUcodesEnd = NULL;
 void *MmHighestUserAddress = (void *)0x7FFEFFFFU;
 uint8_t KeNumberProcessors = 1;
 
@@ -35,6 +37,8 @@ uint32_t __stdcall NvxRmDllEntry(const NVX_WIN98_IMPORT_TABLE *imp, NVX_WIN98_RM
     g_Imp = imp;
     g_pNvxFirmwareStart = imp->g_pNvxFirmwareStart;
     g_pNvxFirmwareEnd = imp->g_pNvxFirmwareEnd;
+    g_pNvxUcodesStart = imp->g_pNvxUcodesStart;
+    g_pNvxUcodesEnd = imp->g_pNvxUcodesEnd;
     exp->DriverEntry = DriverEntry;
     exp->NvxOpenRmTimeoutCallback = NvxOpenRmTimeoutCallback;
     exp->NvxOpenRmGpuLockReleased = NvxOpenRmGpuLockReleased;

@@ -16,14 +16,14 @@ COMMON=(
     -std=gnu11 -DNVRM -D_LANGUAGE_C -D__NO_CTYPE
     # Match upstream utils.mk: RM aliases wire structures as NvU64 words.
     -O2 -fno-strict-aliasing
-    '-DNV_VERSION_STRING="535.113.01"'
+    '-DNV_VERSION_STRING="620.85.02"'
     -DPORT_IS_KERNEL_BUILD=1 -DPORT_IS_CHECKED_BUILD=0
     -DNVX_OPENRM_FULL_RM=1
     -DPORT_MODULE_atomic=1 -DPORT_MODULE_core=1 -DPORT_MODULE_cpu=1
     -DPORT_MODULE_crypto=1 -DPORT_MODULE_debug=1 -DPORT_MODULE_memory=1
     -DPORT_MODULE_safe=1 -DPORT_MODULE_string=1 -DPORT_MODULE_sync=1
     -DPORT_MODULE_thread=1 -DPORT_MODULE_util=1 -DPORT_MODULE_example=0
-    -DPORT_MODULE_mmio=0 -DPORT_MODULE_time=0 -DNVX_OPENRM_OS_PORTED=1
+    -DPORT_MODULE_mmio=0 -DPORT_MODULE_time=1 -DNVX_OPENRM_OS_PORTED=1
     -DNVX_OPENRM_OS_XP=1
     -DPORT_ATOMIC_64_BIT_SUPPORTED=1 -DNV_CONTAINERS_NO_TEMPLATES
     -DLOCK_VAL_ENABLED=0
@@ -73,7 +73,7 @@ INCLUDES=(
     "$OPEN_GPU/src/nvidia/arch/nvalloc/common/inc/deprecated"
     "$OPEN_GPU/src/nvidia/arch/nvalloc/unix/include"
     "$OPEN_GPU/src/nvidia/inc" "$OPEN_GPU/src/nvidia/inc/os"
-    "$OPEN_GPU/src/common/shared/inc" "$OPEN_GPU/src/common/shared/msgq/inc"
+    "$OPEN_GPU/src/common/shared/inc" "$OPEN_GPU/src/nvidia/inc/libraries"
     "$OPEN_GPU/src/common/inc" "$OPEN_GPU/src/common/uproc/os/libos-v2.0.0/include"
     "$OPEN_GPU/src/common/uproc/os/common/include"
     "$OPEN_GPU/src/common/uproc/os/libos-v2.0.0/debug"
@@ -89,7 +89,7 @@ INCLUDES=(
 FLAGS=()
 for include in "${INCLUDES[@]}"; do FLAGS+=("-I$include"); done
 for include in include include/hal os_stub/include os_stub; do
-    FLAGS+=("-I$OPEN_GPU/src/nvidia/src/libraries/libspdm/2.3.1/$include")
+    FLAGS+=("-I$OPEN_GPU/src/nvidia/src/libraries/libspdm/3.5.0/$include")
 done
 FLAGS+=("-I$OPEN_GPU/src/nvidia/src/libraries/libspdm/nvidia")
 COMMON+=('-DLIBSPDM_CONFIG="nvspdm_rmconfig.h"')
@@ -143,6 +143,14 @@ cp "$OPEN_GPU/src/nvidia/inc/kernel/gpu/gpu.h" \
 awk '
     /^#if RMCFG_MODULE_CONF_COMPUTE && GPU_CHILD_MODULE\(CONF_COMPUTE\)$/ { in_cc = 1; print; next }
     /^#if RMCFG_MODULE_KERNEL_CCU && GPU_CHILD_MODULE\(KERNEL_CCU\)$/ { in_ccu = 1; print; next }
+    /^#if RMCFG_MODULE_SPDM && GPU_CHILD_MODULE\(SPDM\)$/ { in_spdm = 1; print; next }
+    in_spdm && /^#endif$/ {
+        print "#else"
+        print "#define GPU_GET_SPDM(pGpu) ((void)(pGpu), NULL)"
+        print "#endif"
+        in_spdm = 0
+        next
+    }
     in_ccu && /^#endif$/ {
         print "#else"
         print "#define GPU_GET_KERNEL_CCU(pGpu) ((void)(pGpu), NULL)"
@@ -168,7 +176,7 @@ mapfile -t SOURCES < <(sed -n 's/^SRCS += //p' "$OPEN_GPU/src/nvidia/srcs.mk" \
         && $0 !~ /^\.\.\/common\/nvswitch\// \
         && $0 !~ /^\.\.\/common\/nvlink\// \
         && $0 !~ /^arch\/nvalloc\/unix\/src\/osnvlink\.c$/ \
-        && $0 !~ /^src\/kernel\/gpu\/nvlink\// \
+        && ($0 !~ /^src\/kernel\/gpu\/nvlink\// || $0 == "src/kernel/gpu/nvlink/bitvector_nvlink.c") \
         && $0 !~ /^generated\/g_kernel_nvlink_nvoc\.c$/ \
         && $0 !~ /^src\/kernel\/gpu\/gpu_fabric_probe\.c$/ \
         && $0 !~ /^arch\/nvalloc\/unix\/src\/(unix_console|subdevice_ctrl_os_unix)\.c$/ \
@@ -178,19 +186,22 @@ mapfile -t SOURCES < <(sed -n 's/^SRCS += //p' "$OPEN_GPU/src/nvidia/srcs.mk" \
         && $0 !~ /^src\/kernel\/core\/hal\/hals_all\.c$/ \
         && $0 !~ /gpu\/conf_compute\// \
         && $0 !~ /gpu\/spdm\// \
-        && $0 !~ /^generated\/g_(conf_compute|conf_compute_api|spdm)_nvoc\.c$/ \
+        && $0 !~ /^generated\/g_(conf_compute|conf_compute_api|spdm|mncc_session)_nvoc\.c$/ \
         && $0 !~ /libraries\/libspdm\// \
         && (ENVIRON["NVX_OPENRM_INCLUDE_UNIX_OS"] != "1" || \
             ($0 !~ /^arch\/nvalloc\/unix\/src\/(escape|osapi|dynamic-power|os-hypervisor)\.c$/ || \
              (ENVIRON["NVX_OPENRM_INIT_SUPPORT"] == "1" && \
               $0 == "arch/nvalloc/unix/src/osapi.c"))) \
-        && $0 !~ /nvport\/(memory|sync|thread|util)\/.*_unix_kernel_os\.c$/ {print}' \
+        && $0 !~ /nvport\/(memory|sync|thread|util|time)\/.*_unix_kernel_os\.c$/ {print}' \
     | sort -u)
 
 compile_arch() {
     local cc=$1 arch=$2
     local index=0 failures=0 source
+    # NVX_OPENRM_JOBS=N compiles the upstream manifest N files at a time.
+    local jobs_max=${NVX_OPENRM_JOBS:-1}
     : >"$OUT/$arch.failures"
+    : >"$OUT/$arch-errors.log"
     if [[ -f "$OUT/$arch.sources" ]]; then
         cp "$OUT/$arch.sources" "$OUT/$arch.sources.previous"
     fi
@@ -266,14 +277,26 @@ compile_arch() {
             index=$((index + 1))
             continue
         fi
-        if ! "$cc" "${COMMON[@]}" "${source_flags[@]}" -c "$source_path" \
+        rm -f "$OUT/$arch-$index.failed"
+        if (( jobs_max > 1 )); then
+            while (( $(jobs -rp | wc -l) >= jobs_max )); do wait -n || true; done
+            ( "$cc" "${COMMON[@]}" "${source_flags[@]}" -c "$source_path" \
+                -o "$OUT/$arch-$index.o" >"$OUT/$arch-$index.log" 2>&1 ||
+                printf '%s\n' "$source" >"$OUT/$arch-$index.failed" ) &
+        elif ! "$cc" "${COMMON[@]}" "${source_flags[@]}" -c "$source_path" \
                 -o "$OUT/$arch-$index.o" >"$OUT/$arch-$index.log" 2>&1; then
-            failures=$((failures + 1))
-            printf '%s\n' "$source" >>"$OUT/$arch.failures"
-            rg -n -C 2 'error:|fatal error:|warning:' "$OUT/$arch-$index.log" \
-                | head -80 >>"$OUT/$arch-errors.log" || true
+            printf '%s\n' "$source" >"$OUT/$arch-$index.failed"
         fi
         index=$((index + 1))
+    done
+    wait
+    local i
+    for (( i = 0; i < index; i++ )); do
+        [[ -f "$OUT/$arch-$i.failed" ]] || continue
+        failures=$((failures + 1))
+        cat "$OUT/$arch-$i.failed" >>"$OUT/$arch.failures"
+        rg -n -C 2 'error:|fatal error:|warning:' "$OUT/$arch-$i.log" \
+            | head -80 >>"$OUT/$arch-errors.log" || true
     done
     echo "[$arch] manifest C sources: ${#SOURCES[@]}"
     echo "[$arch] compiled: $((index - failures)); failed: $failures"
@@ -525,22 +548,22 @@ for arch in "${ARCHES[@]}"; do
         fi
         firmware_objects=()
         if [[ "${NVX_OPENRM_WIN98:-0}" != 1 ]]; then
-            firmware_families=(ga10x tu10x)
+            firmware_families=(gsp_ga10x gsp_tu10x ucodes_ga10x ucodes_tu10x)
             if [[ "${NVX_NT31:-0}" == 1 ]]; then
                 # NT 3.1 cannot load a PE containing tens of MiB of firmware.
                 # The NT31 callback reads the matching payload from System32.
                 firmware_families=()
             fi
             for family in "${firmware_families[@]}"; do
-                blob="$ROOT/dist_full/gsp_${family}.bin"
-                blob_object="$OUT/$arch-gsp-${family}.o"
+                blob="$ROOT/dist_full/${family}.bin"
+                blob_object="$OUT/$arch-fw-${family}.o"
                 [[ -f "$blob" ]] || { echo "missing firmware blob: $blob" >&2; exit 1; }
                 (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" -B "$blob_machine" \
-                    "dist_full/gsp_${family}.bin" "$blob_object")
+                    "dist_full/${family}.bin" "$blob_object")
                 if [[ "$arch" == x86 ]]; then
                     "$objcopy" \
-                        --redefine-sym "_binary_dist_full_gsp_${family}_bin_start=__binary_dist_full_gsp_${family}_bin_start" \
-                        --redefine-sym "_binary_dist_full_gsp_${family}_bin_end=__binary_dist_full_gsp_${family}_bin_end" \
+                        --redefine-sym "_binary_dist_full_${family}_bin_start=__binary_dist_full_${family}_bin_start" \
+                        --redefine-sym "_binary_dist_full_${family}_bin_end=__binary_dist_full_${family}_bin_end" \
                         "$blob_object"
                 fi
                 firmware_objects+=("$blob_object")
@@ -672,18 +695,18 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             blob_machine=i386
         fi
         firmware_objects=()
-        firmware_families=(ga10x tu10x)
+        firmware_families=(gsp_ga10x gsp_tu10x ucodes_ga10x ucodes_tu10x)
         if [[ "${NVX_NT31:-0}" == 1 ]]; then
             firmware_families=()
         fi
         for family in "${firmware_families[@]}"; do
-            blob_object="$OUT/$arch-gsp-${family}.o"
+            blob_object="$OUT/$arch-fw-${family}.o"
             (cd "$ROOT" && "$objcopy" -I binary -O "$blob_format" \
-                -B "$blob_machine" "dist_full/gsp_${family}.bin" "$blob_object")
+                -B "$blob_machine" "dist_full/${family}.bin" "$blob_object")
             if [[ "$arch" == x86 ]]; then
                 "$objcopy" \
-                    --redefine-sym "_binary_dist_full_gsp_${family}_bin_start=__binary_dist_full_gsp_${family}_bin_start" \
-                    --redefine-sym "_binary_dist_full_gsp_${family}_bin_end=__binary_dist_full_gsp_${family}_bin_end" \
+                    --redefine-sym "_binary_dist_full_${family}_bin_start=__binary_dist_full_${family}_bin_start" \
+                    --redefine-sym "_binary_dist_full_${family}_bin_end=__binary_dist_full_${family}_bin_end" \
                     "$blob_object"
             fi
             firmware_objects+=("$blob_object")
@@ -748,7 +771,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             "$ROOT/src_driver" "$ROOT/src_driver/include"
             "$OPEN_GPU/src/nvidia/arch/nvalloc/common/inc"
             "$OPEN_GPU/src/nvidia/arch/nvalloc/common/inc/gsp"
-            "$OPEN_GPU/src/common/shared/msgq/inc"
+            "$OPEN_GPU/src/nvidia/inc/libraries"
             "$OPEN_GPU/src/common/sdk/nvidia/inc"
             "$OPEN_GPU/src/common/sdk/nvidia/inc/hw"
             "$OPEN_GPU/src/common/shared/inc"
@@ -835,7 +858,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
         # objects; the driver must carry these binaries alongside its source
         # manifest just as the Linux module does.
         shader_objects=()
-        for shader in maxwell pascal volta turing ampere hopper; do
+        for shader in turing ampere hopper blackwell gb20x; do
             shader_file="$OUT/nvkms/$arch/${shader}_shaders.xz"
             shader_object="$OUT/nvkms/$arch/${shader}-shaders.o"
             xz -ce -C none \

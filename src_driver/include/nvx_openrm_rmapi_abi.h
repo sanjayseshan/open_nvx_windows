@@ -20,6 +20,25 @@
 #define NVX_OPENRM_RMAPI_SHARE_SCANOUT 13u
 #define NVX_OPENRM_RMAPI_PAYLOAD_BYTES 64u
 
+/* MAP/UNMAP_MEMORY_DMA keep the OpenRM 535 NVOS46/NVOS47 wire layout. 620
+ * added NVOS46.flags2/kindOverride and NVOS47.size; the miniport translates
+ * so XP user mode (nvx_winsys.c) keeps one ABI across RM releases. */
+typedef struct NVX_OPENRM_WIRE_NVOS46 {
+    uint32_t hClient, hDevice, hDma, hMemory;
+    uint64_t offset;
+    uint64_t length;
+    uint32_t flags, pad0;
+    uint64_t dmaOffset;
+    uint32_t status, pad1;
+} NVX_OPENRM_WIRE_NVOS46;
+
+typedef struct NVX_OPENRM_WIRE_NVOS47 {
+    uint32_t hClient, hDevice, hDma, hMemory;
+    uint32_t flags, pad0;
+    uint64_t dmaOffset;
+    uint32_t status, pad1;
+} NVX_OPENRM_WIRE_NVOS47;
+
 /* OpenRM's NV0080_CTRL_GPU_GET_CLASSLIST_V2 interface. Keep the wire
  * structure fixed-width so both XP user-mode architectures share the ABI. */
 #define NVX_OPENRM_CTRL_GPU_GET_CLASSLIST_V2 0x000800292u

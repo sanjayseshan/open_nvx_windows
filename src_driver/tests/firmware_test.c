@@ -47,17 +47,22 @@ int main(void)
     put32(p+0x350,0); assert(!NvxParseBooter(p,size,&b)); put32(p+0x350,2);
     put32(p+0x33c,0xfffffff0); assert(!NvxParseBooter(p,size,&b)); put32(p+0x33c,0x8410);
     assert(NvxFindElfSection(elf,elfsize,".fwimage",&off,&len));
-    assert(off==0x40 && len==0x2448000);
+    assert(off==0x40 && len==0x1165000); /* 620.85.02 gsp_ga10x.bin */
     assert(NvxFindElfSection(elf,elfsize,".fwsignature_ga10x",&off,&len));
-    assert(off==0x244b04b && len==4096);
+    assert(off==0x117006e && len==4096);
     assert(NvxFindElfSection(elf,elfsize,".fwsignature_ad10x",&off,&len));
-    assert(off==0x244a04b && len==4096);
+    assert(off==0x116f06e && len==4096);
     assert(NvxFindElfSection(elf,elfsize,".fwsignature_gh100",&off,&len));
-    assert(off==0x244904b && len==4096);
+    assert(off==0x116e06e && len==4096);
     assert(NvxFindElfSection(elf,elfsize,".fwsignature_cc_gh100",&off,&len));
-    assert(off==0x244804b && len==4096);
+    assert(off==0x116d06e && len==4096);
+    /* 620 adds Blackwell signatures to the same GA10x-family image. */
+    assert(NvxFindElfSection(elf,elfsize,".fwsignature_gb10x",&off,&len));
+    assert(off==0x116c06e && len==4096);
+    assert(NvxFindElfSection(elf,elfsize,".fwsignature_gb20x",&off,&len));
+    assert(off==0x116906e && len==4096);
     assert(NvxFindElfSection(turing,tuSize,".fwimage",&off,&len));
-    assert(len==0x16a3350);
+    assert(len==0xfeadd8); /* 620.85.02 gsp_tu10x.bin */
     assert(NvxFindElfSection(turing,tuSize,".fwsignature_tu10x",&off,&len));
     assert(NvxFindElfSection(turing,tuSize,".fwsignature_tu11x",&off,&len));
     assert(NvxFindElfSection(turing,tuSize,".fwsignature_ga100",&off,&len));

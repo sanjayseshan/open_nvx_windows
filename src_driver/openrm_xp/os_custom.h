@@ -5,7 +5,7 @@
 
 typedef void (*MINIPORT_CALLBACK)(void *);
 
-NV_STATUS RmLogGpuCrash(OBJGPU *gpu);
+void RmLogGpuCrash(OBJGPU *gpu);
 NV_STATUS osPackageRegistry(OBJGPU *gpu, PACKED_REGISTRY_TABLE *table,
                             NvU32 *count);
 

@@ -103,6 +103,12 @@
 /* Official Upstream OpenRM Message Queue definitions */
 #include "msgq/msgq.h"
 #include "msgq/msgq_priv.h"
+/* 620 msgq dropped the notify-callback flags (and msgqSetNotification);
+ * the legacy NVX GSP probe still passes the 535 values to its own hook. */
+#ifndef FCN_FLAG_NOTIFY_MSG_WRITE
+#define FCN_FLAG_NOTIFY_MSG_WRITE   0
+#define FCN_FLAG_NOTIFY_MSG_READ    1
+#endif
 
 /* Upstream OpenRM VBIOS BIT (BIOS Information Table) definitions */
 #define NV_VBIOS_BIT_HEADER_ID                     0xB8FF

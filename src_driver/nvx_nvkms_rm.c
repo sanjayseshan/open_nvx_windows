@@ -131,7 +131,7 @@ void nvkms_call_rm(void *opaque)
 
     switch (ops->op) {
     case NV04_ALLOC: {
-        NVOS21_PARAMETERS *p = &ops->params.alloc;
+        NVOS64_PARAMETERS *p = &ops->params.alloc; /* 620: NVOS64 */
         void *allocParams = NvP64_VALUE(p->pAllocParms);
         status = nvx_nvkms_call_openrm(ops);
         if (status == NV_OK)
@@ -186,6 +186,7 @@ void nvkms_call_rm(void *opaque)
         }
         if (owner && p->hClass == owner->OpenRmDisplayWindowClass) {
             RmClient *rmClient = NULL;
+            CLIENT_ENTRY *rmClientEntry = NULL;
             RsResourceRef *resourceRef = NULL;
             NV_STATUS apiLockStatus = rmapiLockAcquire(
                 RMAPI_LOCK_FLAGS_READ, RM_LOCK_MODULES_DISP);
@@ -196,7 +197,7 @@ void nvkms_call_rm(void *opaque)
 
             if (apiLockStatus == NV_OK) {
                 clientLockStatus = serverutilAcquireClient(p->hRoot,
-                    LOCK_ACCESS_READ, &rmClient);
+                    LOCK_ACCESS_READ, &rmClientEntry, &rmClient);
                 lookupStatus = clientLockStatus;
                 if (clientLockStatus == NV_OK) {
                     resourceCount = mapCount(
@@ -206,7 +207,7 @@ void nvkms_call_rm(void *opaque)
                         &resourceRef);
                     if (lookupStatus == NV_OK)
                         internalClass = resourceRef->internalClassId;
-                    serverutilReleaseClient(LOCK_ACCESS_READ, rmClient);
+                    serverutilReleaseClient(LOCK_ACCESS_READ, rmClientEntry);
                 }
                 rmapiLockRelease();
             }

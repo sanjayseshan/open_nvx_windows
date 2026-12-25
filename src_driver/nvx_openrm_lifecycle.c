@@ -17,6 +17,8 @@ extern void nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner,
 #include <osapi.h>
 #include <rmosxfac.h>
 #include <gpu/gpu.h>
+#include <gpu_mgr/gpu_mgr.h>
+#include <gpu/gpu_arch.h>
 #include <g_io_vaspace_nvoc.h>
 #include <g_heap_nvoc.h>
 #include <nv-firmware.h>
@@ -41,6 +43,7 @@ extern void nvx_dplib_attach_end(PNVX_DEVICE_EXTENSION owner,
 #include <class/cl902d.h>
 #include <class/clc797.h>
 #include <ctrl/ctrla06f/ctrla06fgpfifo.h>
+#include <ctrl/ctrl906f.h>
 
 extern NV_STATUS osRefGpuAccessNeeded(OS_GPU_INFO *osGpuInfo);
 extern void osUnrefGpuAccessNeeded(OS_GPU_INFO *osGpuInfo);
@@ -52,7 +55,8 @@ extern void osUnrefGpuAccessNeeded(OS_GPU_INFO *osGpuInfo);
 #include <class/clc570.h>
 #include <class/clc67d.h>
 #include <class/clc37d.h>
-#include <class/clc37a.h>
+/* 620 dropped clc37a.h; the Volta cursor PIO has the C57A layout. */
+#define NVC37A_CURSOR_IMM_CHANNEL_PIO 0x0000C37AU
 #include <class/clc57a.h>
 #include <class/clc67a.h>
 #include <class/clc67e.h>
@@ -73,17 +77,76 @@ extern NV_STATUS NV_API_CALL osSanityTestIsr(OBJGPU *pGpu);
 extern void NV_API_CALL osDisableInterrupts(OBJGPU *pGpu, NvBool bIsr);
 extern void NvxOpenRmGpuLockReleased(void);
 
-/* Firmware is embedded from the matching upstream 535 package artifacts on
- * XP. The Win98 VxD loads its packaged GA10X image during Init_Complete and
- * publishes that buffer through the existing VxD firmware shim instead. */
+#include "nvx_firmware_blobs.h"
+
+/* GSP-RM firmware matching the upstream OpenRM release (620.85.02). Each chip
+ * family needs two payloads: gsp_<fam>.bin (NV_FIRMWARE_TYPE_GSP) and
+ * ucodes_<fam>.bin (NV_FIRMWARE_TYPE_UCODES). XP, NT4 and the WDDM KMD embed
+ * all four; the Win98 VxD loads the GA10x pair from disk during Init_Complete
+ * and publishes the buffers through the VxD import table; NT 3.1 reads the
+ * payloads from System32 on first use. */
+/* 620 RM_API Map/Unmap take NVOS46/NVOS47 parameter blocks (535 passed
+ * the fields as arguments); keep the 535-style call sites. */
+static NV_STATUS nvx_rmapi_map(RM_API *rmApi, NvHandle client, NvHandle device,
+                               NvHandle memCtx, NvHandle memory, NvU64 offset,
+                               NvU64 length, NvU32 flags, NvU64 *dmaOffset)
+{
+    NVOS46_PARAMETERS params;
+    NV_STATUS status;
+
+    portMemSet(&params, 0, sizeof(params));
+    params.hClient = client;
+    params.hDevice = device;
+    params.hDma = memCtx;
+    params.hMemory = memory;
+    params.offset = offset;
+    params.length = length;
+    params.flags = flags;
+    params.dmaOffset = dmaOffset ? *dmaOffset : 0;
+    status = rmApi->Map(rmApi, &params);
+    if (status == NV_OK && dmaOffset)
+        *dmaOffset = params.dmaOffset;
+    return status;
+}
+
+static NV_STATUS nvx_rmapi_unmap(RM_API *rmApi, NvHandle client,
+                                 NvHandle device, NvHandle memCtx,
+                                 NvHandle memory, NvU32 flags, NvU64 dmaOffset)
+{
+    NVOS47_PARAMETERS params;
+
+    portMemSet(&params, 0, sizeof(params));
+    params.hClient = client;
+    params.hDevice = device;
+    params.hDma = memCtx;
+    params.hMemory = memory;
+    params.flags = flags;
+    params.dmaOffset = dmaOffset;
+    return rmApi->Unmap(rmApi, &params);
+}
+
+enum {
+    NVX_FW_GSP_GA10X = 0,
+    NVX_FW_GSP_TU10X,
+    NVX_FW_UCODES_GA10X,
+    NVX_FW_UCODES_TU10X,
+    NVX_FW_COUNT
+};
+
 #if defined(__VXDKERNEL__)
 extern const unsigned char *g_pNvxFirmwareStart;
 extern const unsigned char *g_pNvxFirmwareEnd;
+extern const unsigned char *g_pNvxUcodesStart;
+extern const unsigned char *g_pNvxUcodesEnd;
 #elif !defined(NVX_NT31)
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_start[];
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_end[];
 extern const unsigned char _binary_dist_full_gsp_tu10x_bin_start[];
 extern const unsigned char _binary_dist_full_gsp_tu10x_bin_end[];
+extern const unsigned char _binary_dist_full_ucodes_ga10x_bin_start[];
+extern const unsigned char _binary_dist_full_ucodes_ga10x_bin_end[];
+extern const unsigned char _binary_dist_full_ucodes_tu10x_bin_start[];
+extern const unsigned char _binary_dist_full_ucodes_tu10x_bin_end[];
 #endif
 
 #if defined(NVX_NT31)
@@ -113,39 +176,43 @@ extern LONG NTAPI ZwClose(HANDLE);
 extern PVOID NTAPI ExAllocatePool(ULONG, SIZE_T);
 extern VOID NTAPI ExFreePool(PVOID);
 
-static const NvU8 *g_Nt31GspFirmware[2];
-static const NvU32 g_Nt31GspFirmwareSize[2] = { 38061600U, 23750944U };
+static const NvU8 *g_Nt31Firmware[NVX_FW_COUNT];
+static const NvU32 g_Nt31FirmwareSize[NVX_FW_COUNT] = {
+    NVX_FW_GSP_GA10X_SIZE, NVX_FW_GSP_TU10X_SIZE,
+    NVX_FW_UCODES_GA10X_SIZE, NVX_FW_UCODES_TU10X_SIZE
+};
 
-static const NvU8 *NvxNt31LoadGspFirmware(NvU32 family, NvU32 *size)
+static const NvU8 *NvxNt31LoadFirmware(NvU32 index, NvU32 *size)
 {
-    static WCHAR ga10xPath[] = L"\\SystemRoot\\System32\\GSP_GA10X.BIN";
-    static WCHAR tu10xPath[] = L"\\SystemRoot\\System32\\GSP_TU10X.BIN";
+    /* 8.3 names: NT 3.1 Setup copies these into System32 (OEMSETUP.INF). */
+    static WCHAR gspGa10xPath[] = L"\\SystemRoot\\System32\\GSP_GA10X.BIN";
+    static WCHAR gspTu10xPath[] = L"\\SystemRoot\\System32\\GSP_TU10X.BIN";
+    static WCHAR ucGa10xPath[] = L"\\SystemRoot\\System32\\UC_GA10X.BIN";
+    static WCHAR ucTu10xPath[] = L"\\SystemRoot\\System32\\UC_TU10X.BIN";
+    static PWSTR const paths[NVX_FW_COUNT] = {
+        gspGa10xPath, gspTu10xPath, ucGa10xPath, ucTu10xPath
+    };
+    static const USHORT pathBytes[NVX_FW_COUNT] = {
+        sizeof(gspGa10xPath), sizeof(gspTu10xPath),
+        sizeof(ucGa10xPath), sizeof(ucTu10xPath)
+    };
     NVX_NT31_UNICODE_STRING name;
     NVX_NT31_OBJECT_ATTRIBUTES attributes;
     NVX_NT31_IO_STATUS_BLOCK io;
     LARGE_INTEGER offset;
     HANDLE file = NULL;
     PVOID buffer;
-    NvU32 index;
     LONG status;
 
-    if (family == NV_FIRMWARE_CHIP_FAMILY_GA10X ||
-        family == NV_FIRMWARE_CHIP_FAMILY_AD10X)
-        index = 0;
-    else if (family == NV_FIRMWARE_CHIP_FAMILY_TU10X ||
-             family == NV_FIRMWARE_CHIP_FAMILY_TU11X ||
-             family == NV_FIRMWARE_CHIP_FAMILY_GA100)
-        index = 1;
-    else
+    if (index >= NVX_FW_COUNT)
         return NULL;
-    if (g_Nt31GspFirmware[index]) {
-        *size = g_Nt31GspFirmwareSize[index];
-        return g_Nt31GspFirmware[index];
+    if (g_Nt31Firmware[index]) {
+        *size = g_Nt31FirmwareSize[index];
+        return g_Nt31Firmware[index];
     }
 
-    name.Buffer = index ? tu10xPath : ga10xPath;
-    name.Length = (USHORT)((index ? sizeof(tu10xPath) : sizeof(ga10xPath)) -
-                           sizeof(WCHAR));
+    name.Buffer = paths[index];
+    name.Length = (USHORT)(pathBytes[index] - sizeof(WCHAR));
     name.MaximumLength = name.Length + sizeof(WCHAR);
     attributes.Length = sizeof(attributes);
     attributes.RootDirectory = NULL;
@@ -156,34 +223,70 @@ static const NvU8 *NvxNt31LoadGspFirmware(NvU32 family, NvU32 *size)
     status = ZwCreateFile(&file, 0x00100081UL, &attributes, &io, NULL,
         0x00000001UL, 0x00000001UL, 0x00000001UL, 0x00000060UL, NULL, 0);
     if (status < 0 || !file) {
-        LogStr("NVX [FIRMWARE-CB]: NT31 external GSP file open failed status=");
+        LogStr("NVX [FIRMWARE-CB]: NT31 external firmware open failed index=");
+        LogHex(index); LogStr(" status=");
         LogHex((NvU32)status); LogStr("\n");
         return NULL;
     }
-    buffer = ExAllocatePool(0, g_Nt31GspFirmwareSize[index]);
+    buffer = ExAllocatePool(0, g_Nt31FirmwareSize[index]);
     if (!buffer) {
         (void)ZwClose(file);
-        LogStr("NVX [FIRMWARE-CB]: NT31 GSP buffer allocation failed.\n");
+        LogStr("NVX [FIRMWARE-CB]: NT31 firmware buffer allocation failed.\n");
         return NULL;
     }
     offset.QuadPart = 0;
     status = ZwReadFile(file, NULL, NULL, NULL, &io, buffer,
-        g_Nt31GspFirmwareSize[index], &offset, NULL);
+        g_Nt31FirmwareSize[index], &offset, NULL);
     (void)ZwClose(file);
-    if (status < 0 || io.Information != g_Nt31GspFirmwareSize[index]) {
+    if (status < 0 || io.Information != g_Nt31FirmwareSize[index]) {
         ExFreePool(buffer);
-        LogStr("NVX [FIRMWARE-CB]: NT31 GSP file read failed status=");
+        LogStr("NVX [FIRMWARE-CB]: NT31 firmware file read failed status=");
         LogHex((NvU32)status); LogStr(" bytes="); LogHex(io.Information);
         LogStr("\n");
         return NULL;
     }
-    g_Nt31GspFirmware[index] = (const NvU8 *)buffer;
-    *size = g_Nt31GspFirmwareSize[index];
-    LogStr("NVX [FIRMWARE-CB]: loaded external NT31 GSP bytes=");
+    g_Nt31Firmware[index] = (const NvU8 *)buffer;
+    *size = g_Nt31FirmwareSize[index];
+    LogStr("NVX [FIRMWARE-CB]: loaded external NT31 firmware index=");
+    LogHex(index); LogStr(" bytes=");
     LogHex(*size); LogStr("\n");
-    return g_Nt31GspFirmware[index];
+    return g_Nt31Firmware[index];
 }
 #endif
+
+/* Upstream nv_firmware_for_chip_family(): the TU10x payloads serve
+ * TU10x/TU11x/GA100; the GA10x payloads serve every later family. */
+static int nvx_firmware_index(nv_firmware_type_t type,
+                              nv_firmware_chip_family_t family)
+{
+    NvBool ga10x;
+
+    switch (family) {
+    case NV_FIRMWARE_CHIP_FAMILY_TU10X:
+    case NV_FIRMWARE_CHIP_FAMILY_TU11X:
+    case NV_FIRMWARE_CHIP_FAMILY_GA100:
+        ga10x = NV_FALSE;
+        break;
+    case NV_FIRMWARE_CHIP_FAMILY_GA10X:
+    case NV_FIRMWARE_CHIP_FAMILY_AD10X:
+    case NV_FIRMWARE_CHIP_FAMILY_GH100:
+    case NV_FIRMWARE_CHIP_FAMILY_GB10X:
+    case NV_FIRMWARE_CHIP_FAMILY_GB20X:
+    case NV_FIRMWARE_CHIP_FAMILY_GB10Y:
+    case NV_FIRMWARE_CHIP_FAMILY_GB20Y:
+    case NV_FIRMWARE_CHIP_FAMILY_GR10X:
+        ga10x = NV_TRUE;
+        break;
+    default:
+        return -1;
+    }
+    if (type == NV_FIRMWARE_TYPE_GSP)
+        return ga10x ? NVX_FW_GSP_GA10X : NVX_FW_GSP_TU10X;
+    if (type == NV_FIRMWARE_TYPE_UCODES)
+        return ga10x ? NVX_FW_UCODES_GA10X : NVX_FW_UCODES_TU10X;
+    /* No log ELF is shipped. Firmware logging is optional in OpenRM. */
+    return -1;
+}
 
 const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
                                         nv_firmware_type_t type,
@@ -193,6 +296,7 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
 {
     const unsigned char *start = NULL;
     const unsigned char *end = NULL;
+    int index;
 
     (void)nv;
     if (!firmware || !firmware_size)
@@ -200,74 +304,63 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
     *firmware = NULL;
     *firmware_size = 0;
 
-#if defined(__VXDKERNEL__) || defined(NVX_NT31)
     LogStr("NVX [FIRMWARE-CB]: type=");LogHex(type);
     LogStr(" family=");LogHex(family);
-#if defined(__VXDKERNEL__)
-    LogStr(" start=");LogHex((NvU64)(NvUPtr)g_pNvxFirmwareStart);
-    LogStr(" end=");LogHex((NvU64)(NvUPtr)g_pNvxFirmwareEnd);
-#endif
     LogStr("\n");
-#endif
 
-    /* No log ELF is shipped. Firmware logging is optional in OpenRM. */
-    if (type != NV_FIRMWARE_TYPE_GSP)
+    index = nvx_firmware_index(type, family);
+    if (index < 0) {
+        if (type != NV_FIRMWARE_TYPE_GSP_LOG)
+            LogStr("NVX [FIRMWARE-CB]: unsupported firmware type/family.\n");
         return NULL;
+    }
 
 #if defined(NVX_NT31)
     {
         NvU32 externalSize = 0;
-        start = NvxNt31LoadGspFirmware(family, &externalSize);
+        start = NvxNt31LoadFirmware((NvU32)index, &externalSize);
         if (!start)
             return NULL;
         end = start + externalSize;
     }
+#elif defined(__VXDKERNEL__)
+    /* The Win98 package carries only the GA10x pair (single-GPU RTX 30xx). */
+    if (index == NVX_FW_GSP_GA10X) {
+        start = g_pNvxFirmwareStart;
+        end = g_pNvxFirmwareEnd;
+    } else if (index == NVX_FW_UCODES_GA10X) {
+        start = g_pNvxUcodesStart;
+        end = g_pNvxUcodesEnd;
+    }
+    LogStr("NVX [FIRMWARE-CB]: start=");LogHex((NvU64)(NvUPtr)start);
+    LogStr(" end=");LogHex((NvU64)(NvUPtr)end);LogStr("\n");
 #else
-    switch (family) {
-#if !defined(__VXDKERNEL__)
-#if !defined(NVX_NT31)
-    case NV_FIRMWARE_CHIP_FAMILY_TU10X:
-    case NV_FIRMWARE_CHIP_FAMILY_TU11X:
-    case NV_FIRMWARE_CHIP_FAMILY_GA100:
+    switch (index) {
+    case NVX_FW_GSP_GA10X:
+        start = _binary_dist_full_gsp_ga10x_bin_start;
+        end = _binary_dist_full_gsp_ga10x_bin_end;
+        break;
+    case NVX_FW_GSP_TU10X:
         start = _binary_dist_full_gsp_tu10x_bin_start;
         end = _binary_dist_full_gsp_tu10x_bin_end;
         break;
-#endif
-#endif
-    case NV_FIRMWARE_CHIP_FAMILY_GA10X:
-    case NV_FIRMWARE_CHIP_FAMILY_AD10X:
-#if defined(__VXDKERNEL__)
-        start = g_pNvxFirmwareStart;
-        end = g_pNvxFirmwareEnd;
-#else
-        start = _binary_dist_full_gsp_ga10x_bin_start;
-        end = _binary_dist_full_gsp_ga10x_bin_end;
-#endif
+    case NVX_FW_UCODES_GA10X:
+        start = _binary_dist_full_ucodes_ga10x_bin_start;
+        end = _binary_dist_full_ucodes_ga10x_bin_end;
         break;
     default:
-#if defined(__VXDKERNEL__) || defined(NVX_NT31)
-        LogStr("NVX [FIRMWARE-CB]: unsupported chip family.\n");
-#endif
-        return NULL;
+        start = _binary_dist_full_ucodes_tu10x_bin_start;
+        end = _binary_dist_full_ucodes_tu10x_bin_end;
+        break;
     }
 #endif
 
-    if (end <= start || (NvU64)(end - start) > 0xffffffffULL) {
-#if defined(__VXDKERNEL__) || defined(NVX_NT31)
+    if (!start || end <= start || (NvU64)(end - start) > 0xffffffffULL) {
         LogStr("NVX [FIRMWARE-CB]: invalid payload bounds.\n");
-#endif
         return NULL;
-#if defined(__VXDKERNEL__)
     }
     LogStr("NVX [FIRMWARE-CB]: selected bytes=");
     LogHex((NvU64)(end - start));LogStr("\n");
-#else
-    }
-#endif
-#if defined(NVX_NT31)
-    LogStr("NVX [FIRMWARE-CB]: selected bytes=");
-    LogHex((NvU64)(end - start));LogStr("\n");
-#endif
     *firmware = start;
     *firmware_size = (NvU32)(end - start);
     /* The stable embedded image address is its own release handle. */
@@ -643,7 +736,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 &virtParams, sizeof(virtParams));
             LogStr("NVX [OPENRM-ACCEL]: GPFIFO VA status="); LogHex(rmSt); LogStr("\n");
             if (rmSt == NV_OK) {
-                rmSt = state->RmApi->Map(state->RmApi, state->RmClient,
+                rmSt = nvx_rmapi_map(state->RmApi, state->RmClient,
                     state->RmDevice, vaMem, gpfifoMem, 0, 0x10000U, 0,
                     &gpFifoGpuVa);
                 LogStr("NVX [OPENRM-ACCEL]: gpfifo Map status=");
@@ -680,10 +773,10 @@ static NvBool nvx_openrm_create_rmapi_objects(
                 rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     channel, copyObj, copyClasses[idx], NULL, 0);
                 if (rmSt == NV_OK) {
-                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
                     ceIdParams.hObject = copyObj;
                     if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
-                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                            NV906F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
                         owner->GspGraphicsCopyClassEngineId = ceIdParams.classEngineID;
                     LogStr("NVX [OPENRM-ACCEL]: copy class="); LogHex(copyClasses[idx]);
                     LogStr(" ceId="); LogHex(owner->GspGraphicsCopyClassEngineId); LogStr("\n");
@@ -696,10 +789,10 @@ static NvBool nvx_openrm_create_rmapi_objects(
             rmSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 channel, twodObj, FERMI_TWOD_A, NULL, 0);
             if (rmSt == NV_OK) {
-                NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
                 ceIdParams.hObject = twodObj;
                 if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
-                        NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                        NV906F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
                     owner->GspGraphics2dClassEngineId = ceIdParams.classEngineID;
             }
             LogStr("NVX [OPENRM-ACCEL]: twod st="); LogHex(rmSt);
@@ -710,11 +803,11 @@ static NvBool nvx_openrm_create_rmapi_objects(
             NV_STATUS m2mfSt = state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 channel, m2mfObj, 0xA140U, NULL, 0);
             if (m2mfSt == NV_OK) {
-                NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
                 owner->GspGraphicsM2mfObjectHandle = m2mfObj;
                 ceIdParams.hObject = m2mfObj;
                 if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
-                        NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                        NV906F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
                     owner->GspGraphicsM2mfClassEngineId = ceIdParams.classEngineID;
             }
             LogStr("NVX [OPENRM-ACCEL]: m2mf st="); LogHex(m2mfSt);
@@ -725,11 +818,11 @@ static NvBool nvx_openrm_create_rmapi_objects(
             for (idx = 0; idx < sizeof(grClasses)/sizeof(grClasses[0]); ++idx) {
                 if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     channel, grObj, grClasses[idx], NULL, 0) == NV_OK) {
-                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
                     owner->GspGraphicsClassId = grClasses[idx];
                     ceIdParams.hObject = grObj;
                     if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
-                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                            NV906F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
                         owner->GspGraphicsObjectClassEngineId = ceIdParams.classEngineID;
                     LogStr("NVX [OPENRM-ACCEL]: gr class="); LogHex(grClasses[idx]);
                     LogStr(" ceId="); LogHex(owner->GspGraphicsObjectClassEngineId); LogStr("\n");
@@ -739,10 +832,10 @@ static NvBool nvx_openrm_create_rmapi_objects(
             for (idx = 0; idx < sizeof(computeClasses)/sizeof(computeClasses[0]); ++idx) {
                 if (state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                     channel, computeObj, computeClasses[idx], NULL, 0) == NV_OK) {
-                    NVA06F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
+                    NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS ceIdParams = {0};
                     ceIdParams.hObject = computeObj;
                     if (state->RmApi->Control(state->RmApi, state->RmClient, channel,
-                            NVA06F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
+                            NV906F_CTRL_GET_CLASS_ENGINEID, &ceIdParams, sizeof(ceIdParams)) == NV_OK)
                         owner->GspGraphicsComputeClassEngineId = ceIdParams.classEngineID;
                     LogStr("NVX [OPENRM-ACCEL]: compute class="); LogHex(computeClasses[idx]);
                     LogStr(" ceId="); LogHex(owner->GspGraphicsComputeClassEngineId); LogStr("\n");
@@ -879,7 +972,7 @@ static NvBool nvx_openrm_create_rmapi_objects(
                         state->RmDevice, ceVaMem, NV01_MEMORY_VIRTUAL,
                         &ceVirt, sizeof(ceVirt));
                     if (ceSt == NV_OK) {
-                        ceSt = state->RmApi->Map(state->RmApi, state->RmClient,
+                        ceSt = nvx_rmapi_map(state->RmApi, state->RmClient,
                             state->RmDevice, ceVaMem, ceGpfifoMem, 0, 0x20000U, 0,
                             &ceGpFifoGpuVa);
                     }
@@ -1575,7 +1668,7 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
         if (vaMem && state->RmApi->AllocWithHandle(state->RmApi, state->RmClient,
                 state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
                 &virtParams, sizeof(virtParams)) == NV_OK &&
-            state->RmApi->Map(state->RmApi, state->RmClient,
+            nvx_rmapi_map(state->RmApi, state->RmClient,
                 state->RmDevice, vaMem, memory, 0, bytes, 0, &scanoutGpuVa) == NV_OK &&
             scanoutGpuVa) {
             owner->GspVramGpuVa = scanoutGpuVa;
@@ -1599,7 +1692,7 @@ BOOLEAN nvx_openrm_alloc_scanout(PNVX_DEVICE_EXTENSION owner, NvU32 slot,
                 state->RmDevice, vaMem, NV01_MEMORY_VIRTUAL,
                 &virtParams, sizeof(virtParams));
         if (st == NV_OK)
-            st = state->RmApi->Map(state->RmApi, state->RmClient,
+            st = nvx_rmapi_map(state->RmApi, state->RmClient,
                 state->RmDevice, vaMem, memory, 0, bytes,
                 (NVOS46_FLAGS_DMA_OFFSET_FIXED_TRUE << 15), &gotVa);
         LogStr("NVX [OPENRM-CE]: secondary scanout map st=");LogHex(st);
@@ -1639,7 +1732,7 @@ BOOLEAN nvx_openrm_map_vram_bo(PNVX_DEVICE_EXTENSION owner,
         }
         state->VramVirtualHandle = vaMem;
     }
-    st = state->RmApi->Map(state->RmApi, state->RmClient, state->RmDevice,
+    st = nvx_rmapi_map(state->RmApi, state->RmClient, state->RmDevice,
         state->VramVirtualHandle, memoryHandle, 0, bytes, 0, &mapped);
     if (st != NV_OK || !mapped) {
         LogStr("NVX [RM-BO]: RmApi->Map failed handle=");
@@ -1666,7 +1759,7 @@ VOID nvx_openrm_unmap_vram_bo(PNVX_DEVICE_EXTENSION owner,
     state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
     if (!state->RmApi || !state->RmApi->Unmap || !state->VramVirtualHandle)
         return;
-    (void)state->RmApi->Unmap(state->RmApi, state->RmClient, state->RmDevice,
+    (void)nvx_rmapi_unmap(state->RmApi, state->RmClient, state->RmDevice,
         state->VramVirtualHandle, memoryHandle, 0, gpuVa);
 }
 
@@ -1857,7 +1950,7 @@ retry_alloc:
         if (!vaMem ||
             state->RmApi->AllocWithHandle(state->RmApi, state->RmClient, state->RmDevice,
                 vaMem, NV01_MEMORY_VIRTUAL, &vp, sizeof(vp)) != NV_OK ||
-            state->RmApi->Map(state->RmApi, state->RmClient, state->RmDevice, vaMem,
+            nvx_rmapi_map(state->RmApi, state->RmClient, state->RmDevice, vaMem,
                 memory, 0, bytes, 0, &va) != NV_OK || !va) {
             LogStr("NVX [OPENRM]: WDDM segment GPU VA map failed\n");
             (void)state->RmApi->Free(state->RmApi, state->RmClient, memory);
@@ -2277,7 +2370,9 @@ static NvBool nvx_openrm_evo_cursor_prepare(PNVX_DEVICE_EXTENSION owner,
     if (!state->CursorPioCtl[head]) {
         NV50VAIO_CHANNELPIO_ALLOCATION_PARAMETERS pio;
         NvHandle handle = nvx_openrm_next_display_handle(state);
-        NvU32 klass = owner->OpenRmDisplayCoreClass == NVC67D_CORE_CHANNEL_DMA ?
+        /* Same core->cursor pairing as NVKMS (Ada C77D uses C67A). */
+        NvU32 klass = (owner->OpenRmDisplayCoreClass == NVC67D_CORE_CHANNEL_DMA ||
+                       owner->OpenRmDisplayCoreClass == NVC77D_CORE_CHANNEL_DMA) ?
             NVC67A_CURSOR_IMM_CHANNEL_PIO :
             owner->OpenRmDisplayCoreClass == NVC57D_CORE_CHANNEL_DMA ?
             NVC57A_CURSOR_IMM_CHANNEL_PIO : NVC37A_CURSOR_IMM_CHANNEL_PIO;
@@ -2293,7 +2388,7 @@ static NvBool nvx_openrm_evo_cursor_prepare(PNVX_DEVICE_EXTENSION owner,
             return NV_FALSE;
         }
         if (!nvx_openrm_core_map_cpu(owner, owner->GspSubdeviceHandle, handle,
-                0, sizeof(NVC37ADispCursorImmControlPio), &ctl) || !ctl) {
+                0, sizeof(NVC57ADispCursorImmControlPio), &ctl) || !ctl) {
             LogStr("NVX [CURSOR-EVO]: cursor PIO map failed\n");
             return NV_FALSE;
         }
@@ -2384,7 +2479,7 @@ BOOLEAN nvx_openrm_evo_cursor_move(PNVX_DEVICE_EXTENSION owner, ULONG head,
                                    LONG x, LONG y)
 {
     NVX_OPENRM_LIFECYCLE_STATE *state;
-    volatile NVC37ADispCursorImmControlPio *pio;
+    volatile NVC57ADispCursorImmControlPio *pio;
     NvU32 wait;
 
     if (!owner || !owner->OpenRmLifecycleState || head >= 4U)
@@ -2392,7 +2487,7 @@ BOOLEAN nvx_openrm_evo_cursor_move(PNVX_DEVICE_EXTENSION owner, ULONG head,
     state = (NVX_OPENRM_LIFECYCLE_STATE *)owner->OpenRmLifecycleState;
     if (!state->CursorPioCtl[head] || !(state->CursorBoundsMask & (1U << head)))
         return FALSE;
-    pio = (volatile NVC37ADispCursorImmControlPio *)state->CursorPioCtl[head];
+    pio = (volatile NVC57ADispCursorImmControlPio *)state->CursorPioCtl[head];
     for (wait = 0; wait < 10000U && !pio->Free; ++wait)
         VideoPortStallExecution(10U);
     if (!pio->Free)
@@ -2403,7 +2498,7 @@ BOOLEAN nvx_openrm_evo_cursor_move(PNVX_DEVICE_EXTENSION owner, ULONG head,
         VideoPortStallExecution(10U);
     if (!pio->Free)
         return FALSE;
-    pio->Update = DRF_DEF(C37A, _UPDATE, _FLIP_LOCK_PIN, _LOCK_PIN_NONE);
+    pio->Update = DRF_DEF(C57A, _UPDATE, _FLIP_LOCK_PIN, _LOCK_PIN_NONE);
     return TRUE;
 }
 
@@ -4010,8 +4105,13 @@ NV_STATUS nvx_openrm_attach_gpu(PNVX_DEVICE_EXTENSION owner)
     status = NV_ERR_OPERATING_SYSTEM;
     goto fail;
 #endif
-    owner->OpenRmDmaAddressBits =
-        gpuGetPhysAddrWidth_HAL(gpu, ADDR_SYSMEM);
+    /* 620 moved the system address width into GpuArch; mirror upstream
+     * RmInitDeviceDma: DMA width when the arch caps it, else the system
+     * physical address width. */
+    owner->OpenRmDmaAddressBits = gpuarchGetDmaAddrWidth(gpuGetArch(gpu));
+    if (owner->OpenRmDmaAddressBits == 0)
+        owner->OpenRmDmaAddressBits =
+            gpuarchGetSystemPhysAddrWidth_HAL(gpuGetArch(gpu));
     if (owner->OpenRmDmaAddressBits < 32 ||
         owner->OpenRmDmaAddressBits > 63) {
         status = NV_ERR_INVALID_STATE;

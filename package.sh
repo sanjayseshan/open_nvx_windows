@@ -147,8 +147,8 @@ done
 
 if [[ $SKIP_BUILD -eq 0 ]] && \
    [[ $WANT_XP_X64 -eq 1 || $WANT_XP_X86 -eq 1 || $WANT_9X -eq 1 || $WANT_NT4 -eq 1 ]]; then
-    # Verify/extract the matching Turing payload from the pinned 535.113.01 package.
-    "$ROOT/tools/extract_nvidia535_firmware.sh"
+    # Verify/extract the GSP-RM payloads that match the OpenRM submodule.
+    "$ROOT/tools/extract_nvidia_firmware.sh"
 fi
 
 need() {
@@ -384,7 +384,7 @@ fi
 if [[ $WANT_9X -eq 1 ]]; then
     W98="$WORK/win98se"
     mkdir -p "$W98"
-    for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN GSPTU10X.BIN install.bat README.txt; do
+    for f in nvx.inf nvx.drv nvx.vxd nvxrm.dll GSPGA10X.BIN UCGA10X.BIN install.bat README.txt; do
         copy "$ROOT/dist_win98/$f" "$W98/$f"
     done
     for f in nvxogl32.dll nvx_nvk.dll d3d9.dll d3d8.dll ddraw.dll wined3d.dll wined8.dll wined9.dll winedd.dll; do

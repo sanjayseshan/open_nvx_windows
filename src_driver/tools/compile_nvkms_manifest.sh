@@ -52,7 +52,7 @@ COMMON_FLAGS=(
     -O2 -DNDEBUG
     -ffreestanding -fno-builtin -fno-stack-protector
     -ffunction-sections -fdata-sections
-    -DNV_VERSION_STRING='"535.113.01"'
+    -DNV_VERSION_STRING='"620.85.02"'
     -D__NV_UNIX_VERSION_H__
 )
 if [[ "${NVX_TRACE_FUNCTIONS:-0}" == 1 ]]; then
@@ -75,7 +75,8 @@ compile_arch() {
         -DNV_CPU_INTRINSICS_KERNEL -DNVKMS_INCLUDE_HEADSURFACE=1
         -DNVT_USE_NVKMS -DSOFTFLOAT_ROUND_ODD
         -DSOFTFLOAT_FAST_DIV32TO16 -DSOFTFLOAT_FAST_DIV64TO32
-        -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNV_PUSH_IN_KERNEL
+        -DNVHDMIPKT_RM_CALLS_INTERNAL=0 -DNVHDMIPKT_NVKMS -DNV_SMG_IN_NVKMS
+        -DNV_PUSH_IN_KERNEL
         -DNV_XZ_CUSTOM_MEM_HOOKS -DNV_XZ_USE_NVTYPES -DXZ_DEC_SINGLE
         "${include_flags[@]}"
         -include "$OPEN_GPU_DIR/src/common/sdk/nvidia/inc/cpuopsys.h"
@@ -89,6 +90,9 @@ compile_arch() {
     )
 
     if [[ "$arch" == x64 ]]; then
+        # 620 nv_smg.c (MIG partition probe, never reached without a MIG
+        # device) has a >4 KiB frame; kernel stacks need no __chkstk probe.
+        c_flags+=(-mno-stack-arg-probe)
         c_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
         cxx_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
     fi
