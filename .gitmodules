@@ -1,9 +1,6 @@
 [submodule "open-gpu-kernel-modules"]
 	path = submodules/open-gpu-kernel-modules
 	url = https://github.com/NVIDIA/open-gpu-kernel-modules.git
-[submodule "mesa"]
-	path = submodules/x64/mesa
-	url = https://gitlab.freedesktop.org/mesa/mesa.git
 [submodule "wine"]
 	path = submodules/x64/wine
 	url = https://github.com/wine-mirror/wine.git
@@ -16,3 +13,7 @@
 [submodule "submodules/vmhal9x"]
 	path = submodules/vmhal9x
 	url = https://github.com/JHRobotics/vmhal9x.git
+[submodule "submodules/mesa"]
+	path = submodules/mesa
+	url = https://github.com/sanjayseshan/mesa.git
+	branch = nvx/25.1
