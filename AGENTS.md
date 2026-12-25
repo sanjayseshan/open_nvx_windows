@@ -37,6 +37,7 @@ Open-source NVIDIA Turing, Ampere, and Ada display/3D driver port built around u
   - Experimental NT 3.1 NVX shim miniport package: `make -C src_nt31 clean all dist-nvx`
   - XP display DDIs: `make -C src_disp NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 all`
   - Experimental Windows 2000/XP Microsoft-runtime D3D9 XDDM bundle (kept out of normal packaging): `src_disp/xddm_d3d9/stage_xp_d3d9_experimental.sh`. Set `NVX_BUILD_WIN2000_NINE=1` to build an isolated Windows 2000 API-floor `mesa99.dll` into the bundle.
+  - WineD3D runtimes (from `submodules/wine`, fork `sanjayseshan/wine` branch `nvx/1.7.55`; NVX changes are commits there, never patches applied at build time): `build/build_wine.sh --os xp|nt4|win98 --arch x86|x64` (XP x64 uses Wine's configure build; XP x86, NT4 and Win98 use the fork's `nvx/wine9x` build, compiled with `-DWINE9X`). Work trees go to `build/cache/wine-<os>-<arch>`.
   - WDDM: `make -C src_wddm dist dist32` (first run also builds the x64 Gallium Nine libraries for `nvx_umd64.dll` into the gitignored `build/cache/` via `build/build_wddm_nine64.sh`; nothing persistent lives in `/tmp`)
   - WDDM UMD caps check (Wine, no VM): `make -C src_wddm check-umd`
   - Win98 standard package and Gallium Nine bundle: `(source src_win98/owenv.sh && src_win98/build.sh)` and `./build/build_win98_nine.sh`

@@ -403,9 +403,8 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 ├── submodules/
 │   ├── open-gpu-kernel-modules/ # NVIDIA OpenRM upstream source
 │   ├── x64/mesa/          # Mesa source used for XP x64/x86 ICD builds
-│   ├── x64/wine/          # Wine source used for XP x64 WineD3D
-│   ├── mesa9x/            # Mesa 25 and Gallium Nine source
-│   └── wine9x/            # Wine9x switcher and runtime source
+│   ├── wine/              # Wine 1.7.55 fork (sanjayseshan/wine nvx/1.7.55): WineD3D for XP x64 and wine9x runtime for XP x86/NT4/Win98 (build/build_wine.sh)
+│   └── mesa9x/            # Mesa 25 and Gallium Nine source
 ├── patches/               # Project patch series kept outside submodules
 ├── test/                  # Test cases and test infrastructure
 ├── vm/                    # Ignored local VM images, runners, logs, and automation

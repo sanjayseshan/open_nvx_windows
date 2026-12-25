@@ -2,15 +2,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WINE9X="$ROOT/submodules/wine9x"
+WINE="$ROOT/submodules/wine"
+NINE="$ROOT/dist_win98/nine"
 OUT="$ROOT/dist_win98/legacy"
 
 "$ROOT/build/build_win98_nine.sh"
 "$ROOT/build/build_win98_graphics_tests.sh"
-make -C "$WINE9X" -j"${JOBS:-4}"
+# build_win98_nine.sh built the Wine9x Win98 runtime into dist_win98/nine.
 mkdir -p "$OUT"
-cp "$WINE9X/ddraw_98.dll" "$OUT/ddraw.dll"
-cp "$WINE9X/winedd.dll" "$WINE9X/wined3d.dll" "$OUT/"
+cp "$NINE/ddraw.dll" "$OUT/ddraw.dll"
+cp "$NINE/winedd.dll" "$NINE/wined3d.dll" "$OUT/"
 cp "$ROOT/vm/test_outputs/win98/legacy_ddraw.exe" "$OUT/"
 cp "$ROOT/vm/test_outputs/win98/nine_d3d9.exe" "$OUT/"
 
@@ -38,12 +39,8 @@ and application DDraw calls to WineD3D.
 EOF
 
 {
-    printf 'Wine9x: '
-    git -C "$WINE9X" rev-parse HEAD
-    printf 'Wine9x no-CRT: '
-    git -C "$WINE9X/nocrt" rev-parse HEAD
-    printf 'Wine9x pthread9x: '
-    git -C "$WINE9X/pthread9x" rev-parse HEAD
+    printf 'Wine (nvx/1.7.55, wine9x flavor): '
+    git -C "$WINE" rev-parse HEAD
     sha256sum "$OUT"/*.dll "$OUT"/*.exe
 } > "$OUT/build-manifest.txt"
 echo "Win98 legacy DDraw test bundle staged: $OUT"
