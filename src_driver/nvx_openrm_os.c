@@ -649,7 +649,6 @@ NV_STATUS osMapPciMemoryUser(OS_GPU_INFO *osGpuInfo, RmPhysAddr busAddress,
 
 /* OpenRM 620 BAR1 user mappings arrive as a MemoryArea. Only single-range
  * areas are supported (what a contiguous BAR1 aperture mapping produces). */
-#if 0
 NV_STATUS osMapPciMemoryAreaUser(OS_GPU_INFO *osGpuInfo, MemoryArea memArea,
                                  NvU32 protect, NvU32 modeFlag,
                                  NvP64 *virtualAddress, NvP64 *priv)
@@ -665,7 +664,6 @@ NV_STATUS osMapPciMemoryAreaUser(OS_GPU_INFO *osGpuInfo, MemoryArea memArea,
                               virtualAddress, priv, modeFlag);
 }
 
-#endif
 void osUnmapPciMemoryUser(OS_GPU_INFO *osGpuInfo, NvP64 virtualAddress,
                           NvU64 length, NvP64 priv)
 {
