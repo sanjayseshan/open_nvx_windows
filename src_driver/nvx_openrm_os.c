@@ -32,6 +32,7 @@ extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
 #include <g_chipset_nvoc.h>
 #include <g_event_nvoc.h>
 #include <os-interface.h>
+#include <nvrm_registry.h>
 
 extern UCHAR NTAPI VideoPortGetCurrentIrql(VOID);
 extern VP_STATUS NTAPI VideoPortCreateSpinLock(PVOID, PVOID *);
@@ -297,11 +298,27 @@ NV_STATUS NV_API_CALL os_queue_work_item(struct os_work_queue *queueHandle,
     return NV_OK;
 }
 
-NV_STATUS NV_API_CALL os_flush_work_queue(struct os_work_queue *queueHandle)
+static volatile LONG g_nvxOpenRmUnloadFlushOngoing;
+
+NV_STATUS NV_API_CALL os_flush_work_queue(struct os_work_queue *queueHandle,
+                                          NvBool isUnload)
 {
     NVX_OPENRM_WORK_QUEUE *queue = queueHandle ?
         (NVX_OPENRM_WORK_QUEUE *)queueHandle : &g_nvxOpenRmSystemWorkQueue;
-    return nvx_openrm_work_queue_flush(queue) ? NV_OK : NV_ERR_INVALID_STATE;
+    NvBool flushed;
+
+    /* 620: os_is_queue_flush_ongoing() reports an unload flush to work items
+     * so they can skip work that would touch a GPU being torn down. */
+    g_nvxOpenRmUnloadFlushOngoing = isUnload ? 1 : 0;
+    flushed = nvx_openrm_work_queue_flush(queue);
+    g_nvxOpenRmUnloadFlushOngoing = 0;
+    return flushed ? NV_OK : NV_ERR_INVALID_STATE;
+}
+
+NvBool NV_API_CALL os_is_queue_flush_ongoing(struct os_work_queue *queueHandle)
+{
+    (void)queueHandle;
+    return g_nvxOpenRmUnloadFlushOngoing ? NV_TRUE : NV_FALSE;
 }
 
 /* XP driver settings are read and written through VideoPort registry
@@ -423,7 +440,6 @@ static NvBool nvx_rm_video_mapping_flags(NvU32 mode, NvU32 *flags)
     switch (mode) {
     case NV_MEMORY_CACHED:
     case NV_MEMORY_UNCACHED:
-    case NV_MEMORY_DEFAULT:
         *flags = 0;
         return NV_TRUE;
     case NV_MEMORY_WRITECOMBINED:
@@ -787,11 +803,16 @@ NvBool osNumaOnliningEnabled(OS_GPU_INFO *osGpuInfo)
 }
 
 NV_STATUS osGetFbNumaInfo(OBJGPU *gpu, NvU64 *physicalAddress,
+                          NvU64 *physicalSize, NvU64 *reservedAddress,
                           NvS32 *nodeId)
 {
     (void)gpu;
     if (physicalAddress)
         *physicalAddress = 0;
+    if (physicalSize)
+        *physicalSize = 0;
+    if (reservedAddress)
+        *reservedAddress = 0;
     if (nodeId)
         *nodeId = -1;
     return NV_ERR_NOT_SUPPORTED;
@@ -911,19 +932,20 @@ NV_STATUS osCondAcquireRmSema(void *sema)
     return NV_OK;
 }
 
-NvU32 osReleaseRmSema(void *sema, OBJGPU *gpu)
+void osReleaseRmSema(void *sema, OBJGPU *gpu)
 {
     (void)sema;
     (void)gpu;
-    return NV_SEMA_RELEASE_SUCCEED;
 }
 
 /* Preserve upstream kernel-callback event delivery for OpenRM's engines.
  * RM client OS-event handles have no XP control ABI yet, so those explicitly
  * report unsupported instead of being mistaken for delivered notifications. */
 NV_STATUS osNotifyEvent(OBJGPU *gpu, PEVENTNOTIFICATION notification,
-                        NvU32 method, NvU32 data, NV_STATUS status)
+                        NvU32 method, NvU32 data, NV_STATUS status,
+                        NvBool isUserOsEvent)
 {
+    (void)isUserOsEvent;
     if (!gpu || !notification)
         return NV_ERR_INVALID_ARGUMENT;
     if (notification->NotifyType == NV01_EVENT_KERNEL_CALLBACK) {
@@ -1067,11 +1089,14 @@ NvU32 NV_API_CALL nv_get_dev_minor(nv_state_t *nv)
  * memory under its normal ownership and does not enter the Linux NUMA path.
  */
 NV_STATUS NV_API_CALL nv_get_device_memory_config(
-    nv_state_t *nv, NvU64 *base, NvU64 *size, NvU32 *flags, NvS32 *nodeId)
+    nv_state_t *nv, NvU64 *base, NvU64 *size, NvU64 *reservedBase,
+    NvU64 *reservedSize, NvU32 *flags, NvS32 *nodeId)
 {
     (void)nv;
     (void)base;
     (void)size;
+    (void)reservedBase;
+    (void)reservedSize;
     (void)flags;
     if (nodeId)
         *nodeId = NV0000_CTRL_NO_NUMA_NODE;
@@ -1173,6 +1198,15 @@ NV_STATUS NV_API_CALL os_offline_page_at_address(NvU64 address)
 }
 
 NvBool os_dma_buf_enabled = NV_FALSE;
+/* 620 os-interface.h globals read by the Unix osInitSystemStaticConfig and
+ * friends. XP has no confidential computing, TDISP or IMEX channels. */
+NvBool os_cc_enabled = NV_FALSE;
+NvBool os_cc_sev_snp_enabled = NV_FALSE;
+NvBool os_cc_sme_enabled = NV_FALSE;
+NvBool os_cc_snp_vtom_enabled = NV_FALSE;
+NvBool os_cc_tdx_enabled = NV_FALSE;
+NvBool os_tdisp_enabled = NV_FALSE;
+NvBool os_imex_channel_is_supported = NV_FALSE;
 
 /* Linux clips the x86 emulator's standard VGA/ROM windows against its global
  * iomem_resource tree. XP has no equivalent resource tree in the miniport
@@ -1440,8 +1474,6 @@ static NvBool nvx_rm_cache_type(NvU32 cacheAttrib, ULONG *wdmCacheType)
         return NV_FALSE;
     switch (cacheAttrib) {
     case NV_MEMORY_CACHED:
-    case NV_MEMORY_WRITEBACK:
-    case NV_MEMORY_DEFAULT:
         *wdmCacheType = NVX_WDM_CACHE_CACHED;
         return NV_TRUE;
     case NV_MEMORY_UNCACHED:
@@ -2121,7 +2153,7 @@ NV_STATUS osInitMapping(OBJGPU *gpu)
     {
         OBJOS *os = sys ? SYS_GET_OS(sys) : NULL;
         if (os)
-            os->setProperty(os, PDB_PROP_OS_PAT_UNSUPPORTED, NV_TRUE);
+            (void)os; /* 620 removed PDB_PROP_OS_PAT_UNSUPPORTED (no PAT query). */
     }
 #endif
     return NV_OK;
@@ -2259,7 +2291,6 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
         maxAddress = addressBits >= 63 ? 0x7fffffffffffffffULL :
                      ((1ULL << addressBits) - 1ULL);
     }
-    memdescSetAddress(memDesc, NvP64_NULL);
     memdescSetMemData(memDesc, NULL, NULL);
 
     backing = (NVX_RM_PAGE_BACKING *)VideoPortAllocatePool(
@@ -2465,7 +2496,6 @@ void osFreePagesInternal(MEMORY_DESCRIPTOR *memDesc)
     if (!backing)
         return;
     memdescSetMemData(memDesc, NULL, NULL);
-    memdescSetAddress(memDesc, NvP64_NULL);
     if (backing->DmaCommonBuffer)
         NvxMdlFreeRmDmaBacking(backing->Owner,
             ((PNVX_DEVICE_EXTENSION)backing->Owner)->DmaAdapter,
@@ -2680,11 +2710,10 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
 }
 
 void osUnmapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvBool kernel,
-                        NvU32 processId, NvP64 address, NvP64 priv)
+                        NvP64 address, NvP64 priv)
 {
     NVX_RM_PAGE_BACKING *backing = nvx_rm_page_backing(memDesc);
     PVOID mapped = NvP64_VALUE(priv);
-    (void)processId;
     (void)address;
 #if defined(NVX_OPENRM_OS_WIN98)
     if (!kernel && priv == NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL)
@@ -2803,9 +2832,9 @@ NV_STATUS NV_API_CALL nvx_xp_os_map_system_memory(
 { return osMapSystemMemory(memDesc, offset, length, kernel, protect, address, priv); }
 
 void NV_API_CALL nvx_xp_os_unmap_system_memory(
-    MEMORY_DESCRIPTOR *memDesc, NvBool kernel, NvU32 processId,
+    MEMORY_DESCRIPTOR *memDesc, NvBool kernel,
     NvP64 address, NvP64 priv)
-{ osUnmapSystemMemory(memDesc, kernel, processId, address, priv); }
+{ osUnmapSystemMemory(memDesc, kernel, address, priv); }
 
 NV_STATUS NV_API_CALL nvx_xp_os_dma_map_pages(
     OS_GPU_INFO *osGpuInfo, MEMORY_DESCRIPTOR *memDesc)
@@ -2981,26 +3010,8 @@ NV_STATUS osWriteRegistryDword(OBJGPU *pGpu, const char *name, NvU32 value)
  * miniport. OS callbacks that need NT services must be added explicitly as
  * those services are ported.
  */
-#if defined(NVCPU_X86)
-static NvS32 nvx_x86_cpuid(OBJOS *pOS, NvS32 op, NvS32 subop,
-                           NvU32 *eax, NvU32 *ebx, NvU32 *ecx, NvU32 *edx)
-{
-    (void)pOS;
-    __asm__ __volatile__("cpuid"
-                         : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
-                         : "a"(op), "c"(subop)
-                         : "cc");
-    return 1;
-}
-
-static NvU32 nvx_x86_rdcr4(OBJOS *pOS)
-{
-    NvU32 val = 0;
-    (void)pOS;
-    __asm__ __volatile__("movl %%cr4, %0" : "=r"(val));
-    return val;
-}
-#endif
+/* 620: osNv_cpuid/osNv_rdcr4 are plain functions (fork nv_cpuid.c,
+ * nv_rdcr.c), no longer OBJOS hooks. */
 
 void osInitObjOS(OBJOS *pOS)
 {
@@ -3008,18 +3019,11 @@ void osInitObjOS(OBJOS *pOS)
     if (!pOS)
         return;
 
-#if defined(NVCPU_X86)
-    pOS->osNv_cpuid = nvx_x86_cpuid;
-    pOS->osNv_rdcr4 = nvx_x86_rdcr4;
-#endif
-
     /*
      * Match the conservative Windows RM defaults: do not enable on-demand
      * vblank handling or cached ACPI mappings through the Unix policy. The
      * properties below are common OS policy consumed by shared RM code.
      */
-    pOS->setProperty(pOS, PDB_PROP_OS_ONDEMAND_VBLANK_CONTROL_ENABLE_DEFAULT,
-                     NV_FALSE);
     pOS->setProperty(pOS, PDB_PROP_OS_CACHED_MEMORY_MAPPINGS_FOR_ACPI_TABLE,
                      NV_FALSE);
     pOS->setProperty(pOS, PDB_PROP_OS_LIMIT_GPU_RESET, NV_TRUE);
@@ -3031,7 +3035,7 @@ void osInitObjOS(OBJOS *pOS)
  * OpenRM 535's Unix osRmInitRm while leaving OS registry reads to the direct
  * VideoPort-backed osReadRegistryDwordBase implementation below.
  */
-NvBool osRmInitRm(OBJOS *pOS)
+NV_STATUS osRmInitRm(void)
 {
     OBJSYS *pSys = SYS_GET_INSTANCE();
     NvU32 initializeSystemMemory = 0;
@@ -3039,8 +3043,8 @@ NvBool osRmInitRm(OBJOS *pOS)
     extern NV_STATUS RmInitRegistry(void);
 
     LogStr("NVX [OPENRM-INIT]: osRmInitRm entered.\n");
-    if (!pOS || !pSys)
-        return NV_FALSE;
+    if (!pSys)
+        return NV_ERR_INVALID_STATE;
 
     /* Upstream Unix osRmInitRm initializes the RM registry before RM APIs
      * can package registry entries for the GSP. This XP lifecycle override
@@ -3050,14 +3054,14 @@ NvBool osRmInitRm(OBJOS *pOS)
         LogStr("NVX [OPENRM-INIT]: RmInitRegistry failed status=");
         LogHex(status);
         LogStr("\n");
-        return NV_FALSE;
+        return status;
     }
     LogStr("NVX [OPENRM-INIT]: RmInitRegistry returned success.\n");
 
     LogStr("NVX [OPENRM-INIT]: HAL registration begin.\n");
     status = nvx_openrm_register_supported_hals();
     if (status != NV_OK)
-        return NV_FALSE;
+        return status;
     LogStr("NVX [OPENRM-INIT]: HAL registration complete.\n");
 
     if (osReadRegistryDword(NULL,
@@ -3073,7 +3077,7 @@ NvBool osRmInitRm(OBJOS *pOS)
                               THREAD_STATE_SETUP_FLAGS_SLI_LOGIC_ENABLED |
                               THREAD_STATE_SETUP_FLAGS_DO_NOT_INCLUDE_SLEEP_TIME_ENABLED);
     LogStr("NVX [OPENRM-INIT]: osRmInitRm complete.\n");
-    return NV_TRUE;
+    return NV_OK;
 }
 
 /* OpenRM receives nv_state_t; os_state links it to this miniport extension. */
@@ -3157,8 +3161,11 @@ void osInitSystemStaticConfig(SYS_STATIC_CONFIG *config)
         return;
     config->bIsNotebook = NV_FALSE;
     config->initialSliFlags = 0;
-    config->osType = 0;
+    /* 620 dropped osType; every confidential-compute mode stays off. */
     config->bOsCCEnabled = NV_FALSE;
+    config->bOsCCSevSnpEnabled = NV_FALSE;
+    config->bOsCCSmeEnabled = NV_FALSE;
+    config->bOsCCSnpVtomEnabled = NV_FALSE;
     config->bOsCCTdxEnabled = NV_FALSE;
 }
 
@@ -3244,27 +3251,73 @@ void NV_API_CALL os_unref_dynamic_power(nv_state_t *nv,
 /* The upstream Unix RM body retains a few lower-case os-interface calls.
  * Route those through the XP services already used by the public RM hooks,
  * keeping time units and CPU identity consistent across both layers. */
-NvU64 NV_API_CALL os_get_current_tick(void)
+NvU64 NV_API_CALL os_get_monotonic_time_ns(void)
 {
     NvU64 nanoseconds = 0;
     return osGetCurrentTick(&nanoseconds) == NV_OK ? nanoseconds : 0;
 }
 
-NvU64 NV_API_CALL os_get_current_tick_hr(void)
+NvU64 NV_API_CALL os_get_monotonic_time_ns_hr(void)
 {
     NvU64 nanoseconds = 0;
     return osGetPerformanceCounter(&nanoseconds) == NV_OK ? nanoseconds : 0;
 }
 
-NvU64 NV_API_CALL os_get_tick_resolution(void)
+NvU64 NV_API_CALL os_get_monotonic_tick_resolution_ns(void)
 {
     return osGetTickResolution();
 }
 
-NV_STATUS NV_API_CALL os_get_current_time(NvU32 *seconds,
-                                           NvU32 *microseconds)
+NV_STATUS NV_API_CALL os_get_system_time(NvU32 *seconds,
+                                          NvU32 *microseconds)
 {
     return osGetCurrentTime(seconds, microseconds);
+}
+
+/* NvPort time module (620 enables it: CPER, FSP and tmrGetCurrentTime use
+ * it). Same arithmetic as upstream time_unix_kernel_os.c over the XP clocks
+ * above; time_generic.c supplies the wall-time conversions. */
+NvU64 portTimeGetMicroseconds(void)
+{
+    NvU32 sec = 0, usec = 0;
+    if (os_get_system_time(&sec, &usec) != NV_OK)
+        return 0;
+    return (NvU64)sec * 1000000ULL + usec;
+}
+
+NvU32 portTimeGetSeconds(void)
+{
+    return (NvU32)(portTimeGetMicroseconds() / 1000000ULL);
+}
+
+NvU64 portTimeGetMilliseconds(void)
+{
+    return portTimeGetMicroseconds() / 1000ULL;
+}
+
+NvU64 portTimeGetNanoseconds(void)
+{
+    return portTimeGetMicroseconds() * 1000ULL;
+}
+
+NvU64 portTimeGetUptimeNanoseconds(void)
+{
+    return os_get_monotonic_time_ns();
+}
+
+NvU64 portTimeGetUptimeMicroseconds(void)
+{
+    return portTimeGetUptimeNanoseconds() / 1000ULL;
+}
+
+NvU64 portTimeGetUptimeNanosecondsHighPrecision(void)
+{
+    return os_get_monotonic_time_ns_hr();
+}
+
+NvU64 portTimeGetUptimeResolution(void)
+{
+    return os_get_monotonic_tick_resolution_ns();
 }
 
 NV_STATUS NV_API_CALL os_delay(NvU32 milliseconds)
@@ -3512,10 +3565,7 @@ NvU64 osGetMaxUserVa(void)
     return os_get_max_user_va();
 }
 
-NvU32 osApiLockAcquireConfigureFlags(NvU32 flags)
-{
-    return flags;
-}
+/* 620: osApiLockAcquireConfigureFlags is a macro in g_os_nvoc.h. */
 
 void osModifyGpuSwStatePersistence(OS_GPU_INFO *osGpuInfo, NvBool enable)
 {
@@ -3673,3 +3723,180 @@ void NV_API_CALL os_io_write_dword(NvU32 port, NvU32 value)
 {
     __asm__ __volatile__("outl %0, %w1" :: "a"(value), "Nd"((NvU16)port));
 }
+
+/*
+ * OpenRM 620 OS callbacks with no Windows counterpart.
+ *
+ * 620's os.c/osinit.c/osapi.c call these unconditionally. Tegra SoC display,
+ * BPMP clocks, DCE IPC, IMP, I2C adapters owned by the Linux kernel, IOMMU
+ * SVA, IMEX channels, cgroups, TDISP/CXL, vGPU/VFIO and the UVM P2P hooks do
+ * not exist in the legacy Windows hosts, so each one reports "not supported"
+ * (or the Linux default for a plain dGPU) instead of inventing data.
+ */
+NV_STATUS NV_API_CALL os_get_is_openrm(NvBool *bOpenRm)
+{
+    if (bOpenRm == NULL)
+        return NV_ERR_INVALID_ARGUMENT;
+    *bOpenRm = NV_TRUE;
+    return NV_OK;
+}
+/* Same answer as os_is_administrator(): no capability model here. */
+NvBool NV_API_CALL os_check_access(RsAccessRight accessRight)
+{ (void)accessRight; return os_is_administrator(); }
+/* One namespace: every caller is in the "init" namespace. */
+NvBool NV_API_CALL os_is_init_ns(void) { return NV_TRUE; }
+/* Neither a kernel worker nor an exiting process from RM's point of view. */
+NvU32 NV_API_CALL os_get_current_process_flags(void) { return 0; }
+void *NV_API_CALL os_cgroup_for_pid(int pid, void *pidInfo, int impl)
+{ (void)pid; (void)pidInfo; (void)impl; return NULL; }
+NvU64 NV_API_CALL os_get_reclaimable_memory_usage(void) { return 0; }
+void NV_API_CALL os_disable_console_access(void) { }
+void NV_API_CALL os_enable_console_access(void) { }
+NvBool NV_API_CALL os_is_bif_reset_supported(void *pOsGpuInfo)
+{ (void)pOsGpuInfo; return NV_FALSE; }
+NvBool NV_API_CALL os_supports_kernel_suspend_notifiers(void)
+{ return NV_FALSE; }
+NvBool NV_API_CALL os_is_tdisp_tdi_run_state(void *nv_state)
+{ (void)nv_state; return NV_FALSE; }
+void *NV_API_CALL os_map_device_paddr_range_protected(NvU64 start, NvU64 size)
+{ (void)start; (void)size; return NULL; }
+NV_STATUS NV_API_CALL os_read_device_certificate(void *nv_state,
+    NvU8 *pBuffer, NvU32 *pBufferSize)
+{ (void)nv_state; (void)pBuffer; (void)pBufferSize; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL os_read_device_cert_digests(void *nv_state,
+    const NvU8 *pCertChain, NvU32 certChainSize, NvU8 *pTsmDigest,
+    NvU8 *pLocalDigest, NvU32 *pDigestSize)
+{
+    (void)nv_state; (void)pCertChain; (void)certChainSize;
+    (void)pTsmDigest; (void)pLocalDigest; (void)pDigestSize;
+    return NV_ERR_NOT_SUPPORTED;
+}
+NV_STATUS NV_API_CALL os_get_tegra_platform(NvU32 *mode)
+{ (void)mode; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL os_tegra_igpu_perf_boost(void *nv, NvBool enable,
+                                               NvU32 duration, int boost)
+{ (void)nv; (void)enable; (void)duration; (void)boost; return NV_ERR_NOT_SUPPORTED; }
+NvS32 NV_API_CALL os_imex_channel_count(void) { return 0; }
+NvS32 NV_API_CALL os_imex_channel_get(NvU64 descriptor)
+{ (void)descriptor; return -1; }
+NV_STATUS NV_API_CALL os_iommu_sva_bind(void *arg, void **handle, NvU32 *pasid)
+{ (void)arg; (void)handle; (void)pasid; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL os_iommu_sva_unbind(void *handle) { (void)handle; }
+
+nv_alloc_mapping_list_node_t **NV_API_CALL nv_acquire_file_va(
+    nv_file_private_t *nvfp, NvBool bWrite)
+{ (void)nvfp; (void)bWrite; return NULL; }
+void NV_API_CALL nv_release_file_va(nv_file_private_t *nvfp, NvBool bWrite)
+{ (void)nvfp; (void)bWrite; }
+NV_STATUS NV_API_CALL nv_bpmp_send_mrq(nv_state_t *nv, NvU32 mrq,
+    const void *request, NvU32 requestSize, void *response,
+    NvU32 responseSize, NvS32 *ret, NvS32 *apiRet)
+{
+    (void)nv; (void)mrq; (void)request; (void)requestSize; (void)response;
+    (void)responseSize; (void)ret; (void)apiRet;
+    return NV_ERR_NOT_SUPPORTED;
+}
+NV_STATUS NV_API_CALL nv_enable_clk(nv_state_t *nv, TEGRASOC_WHICH_CLK clk)
+{ (void)nv; (void)clk; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_disable_clk(nv_state_t *nv, TEGRASOC_WHICH_CLK clk)
+{ (void)nv; (void)clk; }
+NV_STATUS NV_API_CALL nv_get_max_freq(nv_state_t *nv, TEGRASOC_WHICH_CLK clk,
+                                      NvU32 *freq)
+{ (void)nv; (void)clk; (void)freq; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_set_freq(nv_state_t *nv, TEGRASOC_WHICH_CLK clk,
+                                  NvU32 freq)
+{ (void)nv; (void)clk; (void)freq; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_get_disp_smmu_stream_ids(nv_state_t *nv,
+    NvU32 *dispIsoStreamId, NvU32 *dispNisoStreamId)
+{
+    (void)nv;
+    if (dispIsoStreamId) *dispIsoStreamId = 0;
+    if (dispNisoStreamId) *dispNisoStreamId = 0;
+}
+NV_STATUS NV_API_CALL nv_dma_init_sysmem_window_for_fabric_access(
+    nv_state_t *nv, NvU64 size, NvU64 *base, NvU64 *limit, NvBool *coherent)
+{ (void)nv; (void)size; (void)base; (void)limit; (void)coherent; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_dma_destroy_sysmem_window_for_fabric_access(
+    nv_state_t *nv, NvU64 base, NvU64 size)
+{ (void)nv; (void)base; (void)size; }
+NV_STATUS NV_API_CALL nv_emit_tracepoint_gpu_op_event(nv_state_t *nv,
+    const nv_gpu_op_event_t *op_event)
+{ (void)nv; (void)op_event; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_get_carveout_info(NvU64 *base, NvU64 *size)
+{ (void)base; (void)size; return NV_ERR_NOT_SUPPORTED; }
+/* Only SoC display interrupts have a type; a PCIe dGPU never asks. */
+nv_soc_irq_type_t NV_API_CALL nv_get_current_irq_type(nv_state_t *nv)
+{ (void)nv; return NV_SOC_IRQ_INVALID_TYPE; }
+NV_STATUS NV_API_CALL nv_get_current_irq_priv_data(nv_state_t *nv,
+                                                   NvU32 *priv)
+{ (void)nv; (void)priv; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_get_num_dpaux_instances(nv_state_t *nv,
+                                                 NvU32 *num_instances)
+{ (void)nv; if (num_instances) *num_instances = 0; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_get_syncpoint_aperture(NvU32 syncpointId,
+    NvU64 *physAddr, NvU64 *limit, NvU32 *offset)
+{ (void)syncpointId; (void)physAddr; (void)limit; (void)offset; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_get_tegra_brightness_level(nv_state_t *nv,
+                                                    NvU32 *level)
+{ (void)nv; (void)level; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_set_tegra_brightness_level(nv_state_t *nv,
+                                                    NvU32 level)
+{ (void)nv; (void)level; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_i2c_transfer(nv_state_t *nv, NvU32 physicalPort,
+    NvU8 address, nv_i2c_msg_t *messages, int num_messages)
+{
+    (void)nv; (void)physicalPort; (void)address; (void)messages;
+    (void)num_messages;
+    return NV_ERR_NOT_SUPPORTED;
+}
+NV_STATUS NV_API_CALL nv_i2c_bus_status(nv_state_t *nv, NvU32 port,
+                                        NvS32 *scl, NvS32 *sda)
+{ (void)nv; (void)port; (void)scl; (void)sda; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_i2c_unregister_clients(nv_state_t *nv) { (void)nv; }
+NV_STATUS NV_API_CALL nv_imp_enable_disable_rfl(nv_state_t *nv, NvBool bEnable)
+{ (void)nv; (void)bEnable; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_imp_get_import_data(TEGRA_IMP_IMPORT_DATA *data)
+{ (void)data; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_imp_get_uefi_data(nv_state_t *nv,
+    NvU32 *iso_bw_kbps, NvU32 *floor_bw_kbps)
+{ (void)nv; (void)iso_bw_kbps; (void)floor_bw_kbps; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_imp_icc_set_bw(nv_state_t *nv, NvU32 avg_bw_kbps,
+                                        NvU32 floor_bw_kbps)
+{ (void)nv; (void)avg_bw_kbps; (void)floor_bw_kbps; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_pci_cxl_set_caching(nv_state_t *nv, NvBool enable)
+{ (void)nv; (void)enable; }
+/* No PCIe DVSEC PDI read; RmGetGpuUuid then reports failure as on Linux
+ * without the capability. */
+NV_STATUS NV_API_CALL nv_pci_read_gpu_pdi_from_dvsec(nv_state_t *nv,
+                                                     NvU64 *pdi)
+{ (void)nv; (void)pdi; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_schedule_uvm_drain_p2p(NvU8 *pUuid)
+{ (void)pUuid; return NV_ERR_NOT_SUPPORTED; }
+void NV_API_CALL nv_schedule_uvm_resume_p2p(NvU8 *pUuid) { (void)pUuid; }
+NV_STATUS NV_API_CALL nv_tegra_dce_client_ipc_send_recv(NvU32 clientId,
+    void *msg, NvU32 msgLength)
+{ (void)clientId; (void)msg; (void)msgLength; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_tegra_dce_register_ipc_client(NvU32 interfaceType,
+    void *usrCtx, nvTegraDceClientIpcCallback callback, NvU32 *handle)
+{ (void)interfaceType; (void)usrCtx; (void)callback; (void)handle; return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS NV_API_CALL nv_tegra_dce_unregister_ipc_client(NvU32 clientId)
+{ (void)clientId; return NV_ERR_NOT_SUPPORTED; }
+NvU32 NV_API_CALL nv_tegra_get_rm_interface_type(NvU32 clientIdType)
+{ (void)clientIdType; return 0; }
+
+/* os-hypervisor.c (excluded with the hypervisor module) equivalents. */
+NvBool osIsGridSupported(OBJGPU *pGpu) { (void)pGpu; return NV_FALSE; }
+NvU32 osGetGridCspSupport(void) { return 0; }
+NvBool osReadAdminProfilingRegkey(OBJGPU *pGpu, NvU32 *pData32)
+{
+    return osReadRegistryDword(pGpu, NV_REG_STR_RM_PROFILING_ADMIN_ONLY,
+                               pData32) == NV_OK;
+}
+NV_STATUS osIsVgpuVfioPresent(void) { return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS osIsVfioPciCorePresent(void) { return NV_ERR_NOT_SUPPORTED; }
+NV_STATUS osIsVgpuDeviceVmPresent(void) { return NV_ERR_NOT_SUPPORTED; }
+void osWakeRemoveVgpu(NvU32 gpuId, NvU32 returnStatus)
+{ (void)gpuId; (void)returnStatus; }
+/* escape.c (Linux ioctl validation) is not built: no RM escape device. */
+NV_STATUS RmValidateIoctl(NvU32 cmd, NvU32 size)
+{ (void)cmd; (void)size; return NV_ERR_NOT_SUPPORTED; }

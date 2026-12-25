@@ -55,7 +55,7 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
     ULONG release[4]={dev->GspClientHandle,0,0,0};
     c->Ready=FALSE;
     if(c->OpenRmObjects) {
-        NVC36F_CTRL_GPFIFO_SCHEDULE_PARAMS unschedule={NV_FALSE,NV_FALSE};
+        NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS unschedule={NV_FALSE,NV_FALSE};
         BOOLEAN gone=FALSE;
         ULONG clientHandle,deviceHandle,subdeviceHandle,vaSpaceHandle;
         if(!Nvx3dOpenRmGetSessionHandles(dev,c->ClientToken,&clientHandle,
@@ -64,7 +64,7 @@ static BOOLEAN NvxGrDestroyClient(PNVX_DEVICE_EXTENSION dev,NVX_GR_CLIENT_CHANNE
         (void)clientHandle;(void)subdeviceHandle;(void)vaSpaceHandle;
         if(c->Scheduled) {
             if(!gone && !Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
-                    NVC36F_CTRL_CMD_GPFIFO_SCHEDULE,&unschedule,
+                    NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,&unschedule,
                     sizeof(unschedule)) && !(gone||(gone=NVX_GR_RM_GONE())))
                 goto unsafe;
             c->Scheduled=FALSE;
@@ -234,7 +234,7 @@ static BOOLEAN NvxGrOpenRmGetClassEngineId(PNVX_DEVICE_EXTENSION dev,
         return FALSE;
     params.hObject=object;
     if (!Nvx3dOpenRmControlObject(dev,token,channel,
-            NVC36F_CTRL_GET_CLASS_ENGINEID,&params,sizeof(params)) ||
+            NV906F_CTRL_GET_CLASS_ENGINEID,&params,sizeof(params)) ||
         !params.classEngineID || params.classID != classId)
         return FALSE;
     *engineId=params.classEngineID;
@@ -508,7 +508,7 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
     stage="bind";
     if(openRm) {
         if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
-                NVC36F_CTRL_CMD_BIND,&bind,sizeof(bind))) goto fail;
+                NVA06F_CTRL_CMD_BIND,&bind,sizeof(bind))) goto fail;
     } else
     if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_BIND,&bind,sizeof(bind))) goto fail;
     if(!openRm) {
@@ -566,9 +566,9 @@ BOOLEAN NvxGspOpenClientChannel(PVOID extension,NVX_3D_CHANNEL_LEASE *lease,
     c->SubmitToken=expectedToken;
     stage="schedule";
     if(openRm) {
-        NVC36F_CTRL_GPFIFO_SCHEDULE_PARAMS rmSchedule={NV_TRUE,NV_FALSE};
+        NVA06F_CTRL_GPFIFO_SCHEDULE_PARAMS rmSchedule={NV_TRUE,NV_FALSE};
         if(!Nvx3dOpenRmControlObject(dev,c->ClientToken,c->Channel,
-                NVC36F_CTRL_CMD_GPFIFO_SCHEDULE,&rmSchedule,
+                NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,&rmSchedule,
                 sizeof(rmSchedule))) goto fail;
     } else
     if(!NvxGspControl(dev,c->Channel,NVA06F_CTRL_CMD_GPFIFO_SCHEDULE,

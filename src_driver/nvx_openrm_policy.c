@@ -12,7 +12,7 @@ NV_STATUS nvx_openrm_work_submit_token(NvU32 chid,NvU32 runlist,NvU32 *token)
     OBJGPU gpu={0};
     KernelFifo fifo={0};
     if(!token||chid>=4096U||runlist>=128U) return NV_ERR_INVALID_ARGUMENT;
-    return kfifoGenerateWorkSubmitToken_TU102(&gpu,&fifo,&channel,token,NV_TRUE);
+    return kfifoGenerateWorkSubmitTokenHal_TU102(&gpu,&fifo,&channel,token,NV_TRUE);
 }
 
 NV_STATUS nvx_openrm_context_init_entry(NvU32 id,NvU64 physical,NvU64 size,
@@ -64,8 +64,10 @@ NV_STATUS nvx_openrm_kick(void *bar0,NvU32 barBytes,NvU32 runlistBase,
     /* Preserve the proven XP/GSP sequence: publish queue memory, ring the
      * host-RM doorbell, then notify the active runlist channel slot. */
     __sync_synchronize();
-    if(kfifoUpdateUsermodeDoorbell_TU102(&gpu,&fifo,token,0)!=NV_OK)
-        return NV_ERR_INVALID_STATE;
+    /* kfifoUpdateUsermodeDoorbell_TU102 (535) body; 620 folded the doorbell
+     * into kfifoUpdateUsermodeDoorbell_IMPL, which needs full RM state. */
+    (void)fifo;
+    GPU_VREG_WR32(&gpu,NV_VIRTUAL_FUNCTION_DOORBELL,token);
     nvx_reg_write32(bar0,runlistBase+0x90U,channelId);
     return NV_OK;
 }

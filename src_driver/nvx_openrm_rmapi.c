@@ -26,10 +26,10 @@ _Static_assert(sizeof(NVOS34_PARAMETERS) == 32,
                "NVOS34 must retain its cross-architecture layout");
 _Static_assert(sizeof(NVOS02_PARAMETERS) == 48,
                "NVOS02 must retain its cross-architecture layout");
-_Static_assert(sizeof(NVOS46_PARAMETERS) == 56,
-               "NVOS46 must retain its cross-architecture layout");
-_Static_assert(sizeof(NVOS47_PARAMETERS) == 40,
-               "NVOS47 must retain its cross-architecture layout");
+_Static_assert(sizeof(NVX_OPENRM_WIRE_NVOS46) == 56,
+               "NVOS46 wire layout (535) must stay fixed");
+_Static_assert(sizeof(NVX_OPENRM_WIRE_NVOS47) == 40,
+               "NVOS47 wire layout (535) must stay fixed");
 _Static_assert(sizeof(NVOS55_PARAMETERS) == 28,
                "NVOS55 must retain its cross-architecture layout");
 
@@ -58,9 +58,9 @@ nvx_openrm_api_result_status(const NVX_OPENRM_RMAPI_REQUEST *request)
     case NVX_OPENRM_RMAPI_ALLOC_MEMORY:
         return ((const NVOS02_PARAMETERS *)request->Api)->status;
     case NVX_OPENRM_RMAPI_MAP_MEMORY_DMA:
-        return ((const NVOS46_PARAMETERS *)request->Api)->status;
+        return ((const NVX_OPENRM_WIRE_NVOS46 *)request->Api)->status;
     case NVX_OPENRM_RMAPI_UNMAP_MEMORY_DMA:
-        return ((const NVOS47_PARAMETERS *)request->Api)->status;
+        return ((const NVX_OPENRM_WIRE_NVOS47 *)request->Api)->status;
     default:
         return 0;
     }
@@ -157,10 +157,10 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         expectedBytes = sizeof(NVOS02_PARAMETERS);
         break;
     case NVX_OPENRM_RMAPI_MAP_MEMORY_DMA:
-        expectedBytes = sizeof(NVOS46_PARAMETERS);
+        expectedBytes = sizeof(NVX_OPENRM_WIRE_NVOS46);
         break;
     case NVX_OPENRM_RMAPI_UNMAP_MEMORY_DMA:
-        expectedBytes = sizeof(NVOS47_PARAMETERS);
+        expectedBytes = sizeof(NVX_OPENRM_WIRE_NVOS47);
         break;
     case NVX_OPENRM_RMAPI_BIND_CLIENT:
         expectedBytes = sizeof(NVX_OPENRM_BIND_CLIENT);
@@ -291,19 +291,39 @@ ULONG nvx_openrm_dispatch_rmapi(const void *input, ULONG inputBytes,
         break;
     }
     case NVX_OPENRM_RMAPI_MAP_MEMORY_DMA: {
+        NVX_OPENRM_WIRE_NVOS46 wire;
         NVOS46_PARAMETERS api;
+        VideoPortMoveMemory(&wire, request.Api, sizeof(wire));
         VideoPortZeroMemory(&api, sizeof(api));
-        VideoPortMoveMemory(&api, request.Api, sizeof(api));
+        api.hClient = wire.hClient;
+        api.hDevice = wire.hDevice;
+        api.hDma = wire.hDma;
+        api.hMemory = wire.hMemory;
+        api.offset = wire.offset;
+        api.length = wire.length;
+        api.flags = wire.flags;
+        api.dmaOffset = wire.dmaOffset;
         Nv04MapMemoryDmaUser(&api);
-        VideoPortMoveMemory(request.Api, &api, sizeof(api));
+        wire.dmaOffset = api.dmaOffset;
+        wire.status = api.status;
+        VideoPortMoveMemory(request.Api, &wire, sizeof(wire));
         break;
     }
     case NVX_OPENRM_RMAPI_UNMAP_MEMORY_DMA: {
+        NVX_OPENRM_WIRE_NVOS47 wire;
         NVOS47_PARAMETERS api;
+        VideoPortMoveMemory(&wire, request.Api, sizeof(wire));
         VideoPortZeroMemory(&api, sizeof(api));
-        VideoPortMoveMemory(&api, request.Api, sizeof(api));
+        api.hClient = wire.hClient;
+        api.hDevice = wire.hDevice;
+        api.hDma = wire.hDma;
+        api.hMemory = wire.hMemory;
+        api.flags = wire.flags;
+        api.dmaOffset = wire.dmaOffset;
+        api.size = 0; /* whole mapping, as in 535 */
         Nv04UnmapMemoryDmaUser(&api);
-        VideoPortMoveMemory(request.Api, &api, sizeof(api));
+        wire.status = api.status;
+        VideoPortMoveMemory(request.Api, &wire, sizeof(wire));
         break;
     }
     case NVX_OPENRM_RMAPI_MAP_MEMORY: {

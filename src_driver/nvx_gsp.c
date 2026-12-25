@@ -18,7 +18,7 @@
 #include <class/cl0002.h>
 #include <class/cl0090.h>
 #include <class/clc369.h>
-#include <class/clc097tex.h>
+#include <class/clc597tex.h> /* 620 dropped clc097tex.h; the Turing TEXHEAD_BL/TEXSAMP layout is identical */
 #include <class/clb069.h>
 #include <ctrl/ctrlb069.h>
 #include <ctrl/ctrl2080/ctrl2080internal.h>
@@ -402,32 +402,32 @@ static VOID NvxGspBuildProbeTexture(PULONG sampler, PULONG header, ULONG64 gpuVa
 {
     VideoPortZeroMemory(sampler,8*sizeof(ULONG));
     VideoPortZeroMemory(header,8*sizeof(ULONG));
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_COMPONENTS,_SIZES_A8B8G8R8,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_R_DATA_TYPE,_NUM_UNORM,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_G_DATA_TYPE,_NUM_UNORM,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_B_DATA_TYPE,_NUM_UNORM,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_A_DATA_TYPE,_NUM_UNORM,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_X_SOURCE,_IN_R,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_Y_SOURCE,_IN_G,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_Z_SOURCE,_IN_B,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_W_SOURCE,_IN_A,header);
-    FLD_SET_DRF_NUM_MW(C097,_TEXHEAD_BL,_ADDRESS_BITS31TO9,(ULONG)(gpuVa>>9),header);
-    FLD_SET_DRF_NUM_MW(C097,_TEXHEAD_BL,_ADDRESS_BITS48TO32,(ULONG)(gpuVa>>32),header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_HEADER_VERSION,_SELECT_BLOCKLINEAR,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_GOBS_PER_BLOCK_WIDTH,_ONE_GOB,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_GOBS_PER_BLOCK_HEIGHT,_ONE_GOB,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_GOBS_PER_BLOCK_DEPTH,_ONE_GOB,header);
-    FLD_SET_DRF_NUM_MW(C097,_TEXHEAD_BL,_WIDTH_MINUS_ONE,0,header);
-    FLD_SET_DRF_NUM_MW(C097,_TEXHEAD_BL,_HEIGHT_MINUS_ONE,0,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_TEXTURE_TYPE,_TWO_D_NO_MIPMAP,header);
-    FLD_SET_DRF_DEF_MW(C097,_TEXHEAD_BL,_BORDER_SIZE,_BORDER_SAMPLER_COLOR,header);
-    FLD_SET_DRF_NUM_MW(C097,_TEXHEAD_BL,_NORMALIZED_COORDS,0,header);
-    sampler[0]=DRF_DEF(C097,_TEXSAMP0,_ADDRESS_U,_CLAMP_TO_EDGE)|
-                DRF_DEF(C097,_TEXSAMP0,_ADDRESS_V,_CLAMP_TO_EDGE)|
-                DRF_DEF(C097,_TEXSAMP0,_ADDRESS_P,_CLAMP_TO_EDGE);
-    sampler[1]=DRF_DEF(C097,_TEXSAMP1,_MAG_FILTER,_MAG_POINT)|
-                DRF_DEF(C097,_TEXSAMP1,_MIN_FILTER,_MIN_POINT)|
-                DRF_DEF(C097,_TEXSAMP1,_MIP_FILTER,_MIP_NONE);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_COMPONENTS,_SIZES_A8B8G8R8,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_R_DATA_TYPE,_NUM_UNORM,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_G_DATA_TYPE,_NUM_UNORM,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_B_DATA_TYPE,_NUM_UNORM,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_A_DATA_TYPE,_NUM_UNORM,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_X_SOURCE,_IN_R,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_Y_SOURCE,_IN_G,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_Z_SOURCE,_IN_B,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_W_SOURCE,_IN_A,header);
+    FLD_SET_DRF_NUM_MW(C597,_TEXHEAD_BL,_ADDRESS_BITS31TO9,(ULONG)(gpuVa>>9),header);
+    FLD_SET_DRF_NUM_MW(C597,_TEXHEAD_BL,_ADDRESS_BITS48TO32,(ULONG)(gpuVa>>32),header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_HEADER_VERSION,_SELECT_BLOCKLINEAR,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_GOBS_PER_BLOCK_WIDTH,_ONE_GOB,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_GOBS_PER_BLOCK_HEIGHT,_ONE_GOB,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_GOBS_PER_BLOCK_DEPTH,_ONE_GOB,header);
+    FLD_SET_DRF_NUM_MW(C597,_TEXHEAD_BL,_WIDTH_MINUS_ONE,0,header);
+    FLD_SET_DRF_NUM_MW(C597,_TEXHEAD_BL,_HEIGHT_MINUS_ONE,0,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_TEXTURE_TYPE,_TWO_D_NO_MIPMAP,header);
+    FLD_SET_DRF_DEF_MW(C597,_TEXHEAD_BL,_BORDER_SIZE,_BORDER_SAMPLER_COLOR,header);
+    FLD_SET_DRF_NUM_MW(C597,_TEXHEAD_BL,_NORMALIZED_COORDS,0,header);
+    sampler[0]=DRF_DEF(C597,_TEXSAMP0,_ADDRESS_U,_CLAMP_TO_EDGE)|
+                DRF_DEF(C597,_TEXSAMP0,_ADDRESS_V,_CLAMP_TO_EDGE)|
+                DRF_DEF(C597,_TEXSAMP0,_ADDRESS_P,_CLAMP_TO_EDGE);
+    sampler[1]=DRF_DEF(C597,_TEXSAMP1,_MAG_FILTER,_MAG_POINT)|
+                DRF_DEF(C597,_TEXSAMP1,_MIN_FILTER,_MIN_POINT)|
+                DRF_DEF(C597,_TEXSAMP1,_MIP_FILTER,_MIP_NONE);
 }
 
 #endif
@@ -1179,7 +1179,7 @@ static BOOLEAN __attribute__((unused)) NvxGspGetClassEngineId(PNVX_DEVICE_EXTENS
     const NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS *reply;
     if(!dev||!channel||!object||!classEngineId) return FALSE;
     params.hObject=object;
-    if(!NvxGspControl(dev,channel,NVA06F_CTRL_GET_CLASS_ENGINEID,
+    if(!NvxGspControl(dev,channel,NV906F_CTRL_GET_CLASS_ENGINEID,
                       &params,sizeof(params))) return FALSE;
     reply=(const NV906F_CTRL_GET_CLASS_ENGINEID_PARAMS *)(dev->RpcRxRecord+104);
     if(!reply->classEngineID) return FALSE;
@@ -2730,7 +2730,7 @@ static BOOLEAN NvxGspSubmitClientGrStream(PVOID HwDeviceExtension,
     ULONG64 fenceValue)
 {
     PNVX_DEVICE_EXTENSION dev=(PNVX_DEVICE_EXTENSION)HwDeviceExtension;
-    NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS faultInfo={0};
+    NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS faultInfo={0};
     NVX_GR_CLIENT_CHANNEL *channel=NULL;
     PUCHAR scratch;
     volatile ULONG *userd,*fence;
@@ -2917,10 +2917,10 @@ static BOOLEAN NvxGspSubmitClientGrStream(PVOID HwDeviceExtension,
         ULONG faultChanHandle=channel?channel->Channel:dev->GspGraphicsChannelHandle;
         if(faultChanHandle&&
            NvxGspControl(dev,faultChanHandle,
-                         NVA06F_CTRL_CMD_GET_MMU_FAULT_INFO,
+                         NV906F_CTRL_CMD_GET_MMU_FAULT_INFO,
                          &faultInfo,sizeof(faultInfo))) {
-            const NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS *reply=
-                (const NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS *)(dev->RpcRxRecord+104);
+            const NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS *reply=
+                (const NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS *)(dev->RpcRxRecord+104);
             LogStr("NVX [GR-FAULT]: GET_MMU_FAULT_INFO addr=");
             LogHex(((ULONG64)reply->addrHi<<32)|reply->addrLo);
             LogStr(" type=");LogHex(reply->faultType);
@@ -3820,7 +3820,7 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
         }
     }
     if(timeoutMs>=5000U&&ownerChannel&&!ownerChannel->Faulted) {
-        NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS faultInfo={0};
+        NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS faultInfo={0};
         ownerChannel->Faulted=TRUE;
         LogStr("NVX [NVC0-FENCE]: completion timeout fence=");
         LogHex(fenceValue);LogStr(" channel=");LogHex(ownerChannel->Channel);
@@ -4070,7 +4070,7 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
             }
             if(ownerChannel->Channel &&
                nvx_openrm_core_control(dev,ownerChannel->Channel,
-                   NVA06F_CTRL_CMD_GET_MMU_FAULT_INFO,&faultInfo,sizeof(faultInfo))) {
+                   NV906F_CTRL_CMD_GET_MMU_FAULT_INFO,&faultInfo,sizeof(faultInfo))) {
                 ULONG64 faultVa=((ULONG64)faultInfo.addrHi<<32)|faultInfo.addrLo;
                 LogStr("NVX [NVC0-FENCE-FAULT]: addr=");
                 LogHex(faultVa);
@@ -4092,10 +4092,10 @@ BOOLEAN NvxGspWaitUserFence(PVOID HwDeviceExtension,ULONG64 fenceValue,
         ULONG64 faultVa=0;
         if(ownerChannel->Channel&&
            NvxGspControl(dev,ownerChannel->Channel,
-                         NVA06F_CTRL_CMD_GET_MMU_FAULT_INFO,
+                         NV906F_CTRL_CMD_GET_MMU_FAULT_INFO,
                          &faultInfo,sizeof(faultInfo))) {
-            const NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS *reply=
-                (const NVA06F_CTRL_GET_MMU_FAULT_INFO_PARAMS *)(dev->RpcRxRecord+104);
+            const NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS *reply=
+                (const NV906F_CTRL_GET_MMU_FAULT_INFO_PARAMS *)(dev->RpcRxRecord+104);
             faultVa=((ULONG64)reply->addrHi<<32)|reply->addrLo;
             LogStr("NVX [NVC0-FENCE-FAULT]: addr=");
             LogHex(faultVa);

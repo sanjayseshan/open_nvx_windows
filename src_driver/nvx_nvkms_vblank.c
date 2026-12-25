@@ -38,7 +38,7 @@ int nvx_nvkms_vblank_register(unsigned head)
             NvU32 i;
             FOR_ALL_EVO_DISPLAYS(pDispEvo, i, pDevEvo) {
                 if (head < pDevEvo->numApiHeads && nvApiHeadIsActive(pDispEvo, head)) {
-                    g_NvxVblankCb[head] = nvApiHeadRegisterVBlankCallback(pDispEvo, head, NvxVblankProc, NULL);
+                    g_NvxVblankCb[head] = nvApiHeadRegisterVBlankCallback(pDispEvo, head, NvxVblankProc, NULL, 1);
                     break;
                 }
             }
