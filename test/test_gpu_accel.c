@@ -1076,6 +1076,8 @@ static void Test2D(HWND hwnd, HDC hdc)
     LogMsg("-> Expected fill pixels: black=0x000000 white=0xFFFFFF\n");
 
 #if defined(NVX_WIN98_TEST_BUILD)
+    /* The readback goes through the Win9x VxD; NT 4.0 runs this binary too. */
+    if (GetVersion() & 0x80000000UL)
     {
         DWORD scanoutWhite = 0, scanoutBlack = 0;
         BOOL whiteOk = ReadbackScanoutPixel(hwnd, 15, 15, 0xFFFFFFFFUL,
@@ -4896,7 +4898,15 @@ static BOOL CALLBACK FindSecondary(HMONITOR monitor, HDC dc, LPRECT rect, LPARAM
     MONITORINFO info;
     (void)dc; (void)rect;
     memset(&info,0,sizeof(info)); info.cbSize=sizeof(info);
-    if (GetMonitorInfo(monitor,&info) && !(info.dwFlags & MONITORINFOF_PRIMARY)) {
+    {
+        /* Multi-monitor APIs are resolved at run time: NT 4.0 has none. */
+        typedef BOOL (WINAPI *Fn)(HMONITOR, MONITORINFO *);
+        Fn getInfo = (Fn)(void *)GetProcAddress(GetModuleHandleA("user32.dll"),
+                                                "GetMonitorInfoA");
+        if (!getInfo || !getInfo(monitor,&info))
+            return TRUE;
+    }
+    if (!(info.dwFlags & MONITORINFOF_PRIMARY)) {
         *(RECT *)data=info.rcMonitor;
         return FALSE;
     }
@@ -4971,7 +4981,11 @@ int main(int argc, char **argv)
     if (mesaGpuBridgeProbe)
         DeleteFileA("C:\\test_accel\\mesa_bridge.log");
     if (secondary) {
-        EnumDisplayMonitors(NULL,NULL,FindSecondary,(LPARAM)&target);
+        typedef BOOL (WINAPI *Fn)(HDC, LPCRECT, MONITORENUMPROC, LPARAM);
+        Fn enumMonitors = (Fn)(void *)GetProcAddress(
+            GetModuleHandleA("user32.dll"), "EnumDisplayMonitors");
+        if (enumMonitors)
+            enumMonitors(NULL,NULL,FindSecondary,(LPARAM)&target);
         if (target.right <= target.left) {
             LogMsg("[FAIL] Secondary desktop monitor not attached.\n");
             CloseLogging(); return 1;

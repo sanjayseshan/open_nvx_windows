@@ -113,7 +113,8 @@ PTHREAD_DIR=""
 if [[ "$OS" == nt4 ]]; then
     # NT4 never enables SSE (CR4.OSFXSR): any SSE instruction raises #UD.
     EXTRA_MESON+=(-Dsse2=false)
-    NT4_COMPAT_OBJ="$BUILD_DIR/nvx-nt4-user-compat.o"
+    NT4_COMPAT_OBJ="$BUILD_DIR.nvx-nt4-user-compat.o"  # outside: meson --wipe clears BUILD_DIR
+    mkdir -p "$(dirname "$BUILD_DIR")"
     i686-w64-mingw32-gcc -O2 -c "$ROOT/src_nt4/nvx_nt4_user_compat.c" -o "$NT4_COMPAT_OBJ"
     WGL_LINK_ARGS="'$NT4_COMPAT_OBJ'"
 elif [[ "$OS" == win98 ]]; then

@@ -1,8 +1,25 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0400
 #include <windows.h>
+#include <stdlib.h>
 #include <winioctl.h>
 #include <tlhelp32.h>
+
+/* NT 4.0 kernel32 has no ToolHelp: resolve it at run time so the runner loads
+ * there; the diagnostics that use it just see no snapshot. */
+static HANDLE runner_snapshot(DWORD flags, DWORD pid)
+{
+    typedef HANDLE (WINAPI *Fn)(DWORD, DWORD);
+    Fn fn = (Fn)GetProcAddress(GetModuleHandleA("kernel32.dll"),
+                               "CreateToolhelp32Snapshot");
+    return fn ? fn(flags, pid) : INVALID_HANDLE_VALUE;
+}
+static BOOL runner_module(const char *name, HANDLE snapshot, MODULEENTRY32 *entry)
+{
+    typedef BOOL (WINAPI *Fn)(HANDLE, MODULEENTRY32 *);
+    Fn fn = (Fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), name);
+    return fn ? fn(snapshot, entry) : FALSE;
+}
 #include <string.h>
 
 static void write_complete_marker(const char *text);
@@ -72,7 +89,7 @@ static void report_file(const char *path, DWORD max_bytes)
 
 static void report_process_modules(DWORD process_id)
 {
-    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, process_id);
+    HANDLE snapshot = runner_snapshot(TH32CS_SNAPMODULE, process_id);
     MODULEENTRY32 module;
     char line[320];
     DWORD count = 0;
@@ -85,7 +102,7 @@ static void report_process_modules(DWORD process_id)
     }
     ZeroMemory(&module, sizeof(module));
     module.dwSize = sizeof(module);
-    if (Module32First(snapshot, &module)) {
+    if (runner_module("Module32First", snapshot, &module)) {
         do {
             wsprintfA(line,
                 "[WIN98-MODULE] base=%08lX size=%08lX name=%s path=%s\r\n",
@@ -94,7 +111,7 @@ static void report_process_modules(DWORD process_id)
             report(line);
             ++count;
             module.dwSize = sizeof(module);
-        } while (Module32Next(snapshot, &module));
+        } while (runner_module("Module32Next", snapshot, &module));
     }
     wsprintfA(line, "[WIN98-GFX-TEST] module snapshot count=%lu\r\n", count);
     report(line);
@@ -121,7 +138,6 @@ static void report_debug_exception(const DEBUG_EVENT *event, HANDLE process,
                                    DEBUG_THREAD_ENTRY *threads,
                                    DWORD thread_count)
 {
-    static DWORD first_chance_count;
     const EXCEPTION_RECORD *record = &event->u.Exception.ExceptionRecord;
     char line[192];
     BYTE code[16];
@@ -130,8 +146,26 @@ static void report_debug_exception(const DEBUG_EVENT *event, HANDLE process,
     DEBUG_THREAD_ENTRY *thread;
     CONTEXT context;
 
-    if (event->u.Exception.dwFirstChance && first_chance_count++ >= 16)
-        return;
+    /* Log each fault address a few times: a repeated handled probe must not
+       hide a later, different fault. */
+    if (event->u.Exception.dwFirstChance) {
+        static DWORD addresses[64], counts[64], used;
+        DWORD at = (DWORD)(ULONG_PTR)record->ExceptionAddress, k;
+        for (k = 0; k < used && addresses[k] != at; ++k) { }
+        if (k == used) {
+            if (used == 64) return;
+            addresses[used++] = at;
+        }
+        if (counts[k]++ >= 64) {
+            /* Past the cap keep one short line, so the last fault before a
+             * silent process death is still visible. */
+            char brief[96];
+            wsprintfA(brief, "[WIN98-DEBUG] capped code=%08lX at=%08lX thread=%lu\r\n",
+                record->ExceptionCode, at, event->dwThreadId);
+            report(brief);
+            return;
+        }
+    }
 
     wsprintfA(line,
         "[WIN98-DEBUG] exception code=%08lX address=%08lX first_chance=%lu thread=%lu\r\n",
@@ -143,6 +177,34 @@ static void report_debug_exception(const DEBUG_EVENT *event, HANDLE process,
             (DWORD)record->ExceptionInformation[0],
             (DWORD)record->ExceptionInformation[1]);
         report(line);
+    }
+
+    if (record->ExceptionCode == 0xE06D7363UL && record->NumberParameters >= 3) {
+        /* MSVC C++ throw: print the thrown type and any message string. */
+        DWORD object[8], info[4], array[2], type[2], k;
+        SIZE_T got = 0;
+        char text[96];
+        ZeroMemory(object, sizeof(object));
+        ReadProcessMemory(process, (LPCVOID)record->ExceptionInformation[1],
+                          object, sizeof(object), &got);
+        if (ReadProcessMemory(process, (LPCVOID)record->ExceptionInformation[2],
+                              info, sizeof(info), &got) &&
+            ReadProcessMemory(process, (LPCVOID)info[3], array, sizeof(array), &got) &&
+            ReadProcessMemory(process, (LPCVOID)array[1], type, sizeof(type), &got)) {
+            ZeroMemory(text, sizeof(text));
+            ReadProcessMemory(process, (LPCVOID)(type[1] + 8), text, 64, &got);
+            wsprintfA(line, "[WIN98-THROW] type=%.64s\r\n", text);
+            report(line);
+        }
+        for (k = 0; k < 8; ++k) {
+            ZeroMemory(text, sizeof(text));
+            if (object[k] > 0x10000UL && ReadProcessMemory(process,
+                    (LPCVOID)object[k], text, 80, &got) &&
+                text[0] >= 32 && text[0] < 127 && text[1] >= 32 && text[2] >= 32) {
+                wsprintfA(line, "[WIN98-THROW]  +%lu \"%.80s\"\r\n", k * 4, text);
+                report(line);
+            }
+        }
     }
 
     thread = find_debug_thread(threads, thread_count, event->dwThreadId);
@@ -162,6 +224,27 @@ static void report_debug_exception(const DEBUG_EVENT *event, HANDLE process,
                 for (i = 0; i < copied; ++i) {
                     wsprintfA(line, "%02X%s", code[i],
                         (i + 1 == copied) ? "\r\n" : " ");
+                    report(line);
+                }
+            }
+            if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+                /* Deep stack at the fault so the caller of a system-DLL
+                   crash can be attributed. */
+                DWORD deep[256];
+                SIZE_T got = 0;
+                ZeroMemory(deep, sizeof(deep));
+                /* Read in chunks: Win9x fails a read that crosses the top. */
+                for (i = 0; i < 256; i += 16) {
+                    if (!ReadProcessMemory(process,
+                            (LPCVOID)(context.Esp + i * 4), &deep[i], 64, &got))
+                        break;
+                    wsprintfA(line, "[WIN98-AV]  %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX\r\n",
+                        deep[i], deep[i+1], deep[i+2], deep[i+3],
+                        deep[i+4], deep[i+5], deep[i+6], deep[i+7]);
+                    report(line);
+                    wsprintfA(line, "[WIN98-AV]  %08lX %08lX %08lX %08lX %08lX %08lX %08lX %08lX\r\n",
+                        deep[i+8], deep[i+9], deep[i+10], deep[i+11],
+                        deep[i+12], deep[i+13], deep[i+14], deep[i+15]);
                     report(line);
                 }
             }
@@ -196,6 +279,83 @@ static void report_debug_exception(const DEBUG_EVENT *event, HANDLE process,
     report_process_modules(event->dwProcessId);
 }
 
+/* Deep-stack sampler: Win9x cannot deliver a stack overflow to the debugger,
+ * so record the main thread's call chain while it is still getting deeper. */
+typedef struct { HANDLE process, thread; } STACK_SAMPLER;
+
+static DWORD WINAPI sample_main_stack(LPVOID arg)
+{
+    static const DWORD depth[] = { 0x80000, 0xB0000, 0xE0000 };
+    static DWORD words[1024];
+    STACK_SAMPLER *s = (STACK_SAMPLER *)arg;
+    DWORD top = 0, level = 0, deepest = 0, failures = 0, samples = 0;
+    char status[112];
+
+    report("[WIN98-DEEP] sampler start\r\n");
+    while (level < 3) {
+        CONTEXT c;
+        Sleep(1);
+        if (SuspendThread(s->thread) == (DWORD)-1) {
+            wsprintfA(status, "[WIN98-DEEP] suspend failed error=%lu after=%lu\r\n",
+                GetLastError(), samples);
+            report(status);
+            break;
+        }
+        ZeroMemory(&c, sizeof(c));
+        c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        if (GetThreadContext(s->thread, &c)) {
+            ++samples;
+            if (samples <= 3 || samples % 20000 == 0) {
+                wsprintfA(status, "[WIN98-DEEP] sample=%lu esp=%08lX eip=%08lX top=%08lX\r\n",
+                    samples, c.Esp, c.Eip, top);
+                report(status);
+            }
+            /* VirtualQueryEx does not report another process's stack on
+             * Win9x. The first sample is near the base of a fresh thread. */
+            /* Only a user-mode stack address can seed the top. */
+            if (!top && c.Esp >= 0x00400000 && c.Esp < 0x80000000)
+                top = (c.Esp + 0xFFFF) & ~0xFFFFUL;
+            if (top && c.Esp < top && top - c.Esp >= deepest + 0x10000) {
+                deepest = top - c.Esp;
+                wsprintfA(status, "[WIN98-DEEP] depth=%lu esp=%08lX eip=%08lX samples=%lu\r\n",
+                    deepest, c.Esp, c.Eip, samples);
+                report(status);
+            }
+            if (top && c.Esp < top && top - c.Esp >= depth[level]) {
+                DWORD at, i, shown = 0;
+                char line[96];
+                wsprintfA(line, "[WIN98-DEEP] level=%lu esp=%08lX top=%08lX\r\n",
+                    level, c.Esp, top);
+                report(line);
+                for (at = c.Esp; at < top && shown < 600; at += sizeof(words)) {
+                    SIZE_T got = 0;
+                    if (!ReadProcessMemory(s->process, (LPCVOID)at, words,
+                                           sizeof(words), &got) && !got)
+                        break;
+                    for (i = 0; i < got / 4 && shown < 600; ++i) {
+                        DWORD v = words[i];
+                        if ((v >= 0x00401000 && v < 0x00670000) ||
+                            (v >= 0x02130000 && v < 0x02258000) ||
+                            (v >= 0x6AF40000 && v < 0x70000000)) {
+                            wsprintfA(line, "[WIN98-DEEP] %lu %08lX %08lX\r\n",
+                                level, at + i * 4, v);
+                            report(line);
+                            ++shown;
+                        }
+                    }
+                }
+                ++level;
+            }
+        }
+        else if (failures++ < 3) {
+            wsprintfA(status, "[WIN98-DEEP] context failed error=%lu\r\n", GetLastError());
+            report(status);
+        }
+        ResumeThread(s->thread);
+    }
+    return 0;
+}
+
 static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
                                       DWORD report_after_ms)
 {
@@ -204,22 +364,25 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
     DWORD thread_count = 0;
     DWORD start = GetTickCount();
     BOOL reported_running = FALSE;
-    BOOL dumped_hang = FALSE;
+    DWORD hang_dumps = 0;
+    DWORD dumped_event = 0;
     DWORD last_event = GetTickCount();
     ZeroMemory(threads, sizeof(threads));
 
     for (;;) {
         DWORD status;
         if (!WaitForDebugEvent(&event, 1000)) {
-            if (!dumped_hang && thread_count && GetTickCount() - start > 60000 &&
+            if (hang_dumps < 4 && thread_count && dumped_event != last_event && GetTickCount() - start > 60000 &&
                 GetTickCount() - last_event >= 20000) {
                 /* No debug events for 20 s: dump every thread's EIP/ESP and
                  * stack so a Win16Mutex / wait deadlock can be attributed. */
                 DWORD i;
-                dumped_hang = TRUE;
+                ++hang_dumps;
+                dumped_event = last_event;
+                report("[WIN98-HANG] ---- quiet for 20 s ----\r\n");
                 for (i = 0; i < thread_count; ++i) {
                     CONTEXT ctx;
-                    DWORD stack[24], got = 0, k;
+                    DWORD stack[96], got = 0, k;
                     char hl[160];
                     if (!threads[i].handle) continue;
                     ZeroMemory(&ctx, sizeof(ctx));
@@ -232,7 +395,7 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
                         ZeroMemory(stack, sizeof(stack));
                         if (ReadProcessMemory(process->hProcess, (LPCVOID)ctx.Esp,
                                               stack, sizeof(stack), &got)) {
-                            for (k = 0; k + 4 <= got / 4 && k < 24; k += 4) {
+                            for (k = 0; k + 4 <= got / 4 && k < 96; k += 4) {
                                 wsprintfA(hl, "[WIN98-HANG]  stack %08lX %08lX %08lX %08lX\r\n",
                                     stack[k], stack[k+1], stack[k+2], stack[k+3]);
                                 report(hl);
@@ -270,6 +433,16 @@ static BOOL wait_for_debugged_process(const PROCESS_INFORMATION *process,
             }
             break;
         case CREATE_PROCESS_DEBUG_EVENT:
+            {
+                static STACK_SAMPLER sampler;
+                DWORD tid;
+                HANDLE h;
+                sampler.process = process->hProcess;
+                sampler.thread = event.u.CreateProcessInfo.hThread;
+                h = CreateThread(NULL, 0, sample_main_stack, &sampler, 0, &tid);
+                if (h)
+                    CloseHandle(h);
+            }
             if (thread_count < sizeof(threads) / sizeof(threads[0])) {
                 threads[thread_count].id = event.dwThreadId;
                 threads[thread_count].handle = event.u.CreateProcessInfo.hThread;
