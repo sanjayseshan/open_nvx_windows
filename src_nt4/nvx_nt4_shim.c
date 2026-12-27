@@ -258,6 +258,15 @@ int32_t __stdcall PsGetProcessExitStatus(void *Process)
 }
 NT4_IMP(PsGetProcessExitStatus@4);
 
+/* NT4 cannot resolve kernel exports at run time (that export is newer). The
+ * callers only look up optional routines and fall back when given NULL. */
+void *__stdcall MmGetSystemRoutineAddress(void *SystemRoutineName)
+{
+    (void)SystemRoutineName;
+    return NULL;
+}
+NT4_IMP(MmGetSystemRoutineAddress@4);
+
 /* --- videoprt.sys XP-only shims --- */
 
 void *__stdcall VideoPortAllocatePool(void *HwDeviceExtension,

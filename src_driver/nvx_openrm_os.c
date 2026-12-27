@@ -657,11 +657,30 @@ NV_STATUS osMapPciMemoryAreaUser(OS_GPU_INFO *osGpuInfo, MemoryArea memArea,
         *virtualAddress = NvP64_NULL;
     if (priv)
         *priv = NvP64_NULL;
+    {
+        static volatile LONG areaTrace;
+        if (__sync_fetch_and_add(&areaTrace, 1) < 8) {
+            LogStr("NVX [OPENRM-MAP-AREA]: ranges=");LogHex(memArea.numRanges);
+            if (memArea.pRanges && memArea.numRanges) {
+                LogStr(" start=");LogHex(memArea.pRanges[0].start);
+                LogStr(" size=");LogHex(memArea.pRanges[0].size);
+            }
+            LogStr(" protect=");LogHex(protect);LogStr(" mode=");LogHex(modeFlag);
+            LogStr("\n");
+        }
+    }
     if (memArea.numRanges != 1 || !memArea.pRanges)
         return NV_ERR_NOT_SUPPORTED;
-    return osMapPciMemoryUser(osGpuInfo, memArea.pRanges[0].start,
+    {
+        NV_STATUS st = osMapPciMemoryUser(osGpuInfo, memArea.pRanges[0].start,
                               memArea.pRanges[0].size, protect,
                               virtualAddress, priv, modeFlag);
+        static volatile LONG areaFail;
+        if (st != NV_OK && __sync_fetch_and_add(&areaFail, 1) < 8) {
+            LogStr("NVX [OPENRM-MAP-AREA]: user map status=");LogHex(st);LogStr("\n");
+        }
+        return st;
+    }
 }
 
 void osUnmapPciMemoryUser(OS_GPU_INFO *osGpuInfo, NvP64 virtualAddress,
@@ -2407,6 +2426,19 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
                 LogStr(" firstPA=");
                 LogHex(((NvU64)pfns[0]) << NVX_RM_PAGE_SHIFT);
                 LogStr("\n");
+            } else if (!contiguous &&
+                       NvxMdlAllocateRmBacking((ULONG)bytes64, maxAddress,
+                                               NV_FALSE, wdmCacheType,
+                                               &backing->Mdl,
+                                               &backing->ContiguousVirtual,
+                                               (void **)&pfns)) {
+                /* Small guests (NT 4.0) have no physical run this long. The
+                 * descriptor does not ask for contiguity: GSP walks the image
+                 * through radix3, as on Linux. */
+                backing->BackingBytes = (NvU32)bytes64;
+                LogStr("NVX [OPENRM-DMA]: GSP image using scattered backing bytes=");
+                LogHex(bytes64);
+                LogStr("\n");
             } else {
                 LogStr("NVX [OPENRM-DMA]: GSP image common buffer and contiguous fallback failed bytes=");
                 LogHex(bytes64);
@@ -2587,13 +2619,14 @@ NV_STATUS osGetMemoryPages(MEMORY_DESCRIPTOR *memDesc, void *pages,
     return NV_OK;
 }
 
-#if defined(NVX_OPENRM_OS_WIN98)
 /* A miniport IOCTL can be executing in a user RM client's process while it
  * calls Nv04MapMemoryKernel on that client's system-memory object. RM then
  * classifies the OS mapping as user-space from the client privilege, even
- * though the VxD itself needs the already-existing global VMM mapping. Scope
- * this exception to the synchronous miniport call; ordinary user mappings
- * must still use the unimplemented per-process mapper and fail closed. */
+ * though the driver itself needs a mapping it can read from any process
+ * (channel fences, present sampling). Scope this exception to the synchronous
+ * miniport call; ordinary user mappings still use the per-process mapper.
+ * The priv token is the sentinel for a borrowed mapping, or the alias address
+ * with bit 0 set when unmap has to release it. */
 #define NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL ((NvP64)0x4b4d584eUL)
 static volatile LONG g_nvx_openrm_kernel_map_override_state;
 static volatile ULONG g_nvx_openrm_kernel_map_override_pid;
@@ -2634,7 +2667,6 @@ static NvBool nvx_openrm_kernel_map_override_matches(
         length == g_nvx_openrm_kernel_map_override_length &&
         offset <= backing->Bytes && length <= backing->Bytes - offset;
 }
-#endif
 
 NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
                             NvU64 length, NvBool kernel, NvU32 protect,
@@ -2693,30 +2725,23 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
         }
         return NV_OK;
     }
-#if defined(NVX_OPENRM_OS_WIN98)
     if (!kernel && nvx_openrm_kernel_map_override_matches(backing,
                                                           offset, length)) {
-        mapped = NvxMdlMapRmBacking(backing->Mdl, 0,
-                                    backing->WdmCacheType);
+        if (backing->Contiguous || backing->DmaCommonBuffer) {
+            *address = NV_PTR_TO_NvP64((PUCHAR)backing->ContiguousVirtual +
+                                       (SIZE_T)offset);
+            *priv = NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL;
+            return NV_OK;
+        }
+        mapped = NvxMdlMapRmBacking(backing->Mdl, 0, backing->WdmCacheType);
         if (!mapped) {
-            LogStr("NVX [OPENRM-MAP-SYS]: scoped VxD kernel alias unavailable\n");
+            LogStr("NVX [OPENRM-MAP-SYS]: scoped kernel alias unavailable\n");
             return NV_ERR_NO_MEMORY;
         }
         *address = NV_PTR_TO_NvP64((PUCHAR)mapped + (SIZE_T)offset);
-        *priv = NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL;
-        {
-            static ULONG s_scopedAliasLogs = 0;
-            if (s_scopedAliasLogs < 8U) {
-                s_scopedAliasLogs++;
-                LogStr("NVX [OPENRM-MAP-SYS]: scoped kernel alias pid=");
-                LogHex((ULONG64)(ULONG_PTR)PsGetCurrentProcessId());
-                LogStr(" bytes=");LogHex(length);
-                LogStr(" va=");LogHex((ULONG64)(ULONG_PTR)mapped);LogStr("\n");
-            }
-        }
+        *priv = NV_PTR_TO_NvP64((ULONG_PTR)mapped | 1U);
         return NV_OK;
     }
-#endif
     if (!kernel) {
         NVX_RM_USER_MDL_MAP *record;
         PVOID process = IoGetCurrentProcess();
@@ -2725,12 +2750,18 @@ NV_STATUS osMapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvU64 offset,
         record = (NVX_RM_USER_MDL_MAP *)VideoPortAllocatePool(
             backing->Owner, VpNonPagedPool, sizeof(*record),
             NVX_RM_USER_MDL_MAP_MAGIC);
-        if (!record)
+        if (!record) {
+            LogStr("NVX [OPENRM-MAP-SYS]: user map record alloc failed owner=");
+            LogHex((ULONG64)(ULONG_PTR)backing->Owner);LogStr("\n");
             return NV_ERR_NO_MEMORY;
+        }
         VideoPortZeroMemory(record, sizeof(*record));
         mapped = NvxMdlMapRmBacking(backing->Mdl, 1,
                                     backing->WdmCacheType);
         if (!mapped) {
+            LogStr("NVX [OPENRM-MAP-SYS]: user MDL map failed mdl=");
+            LogHex((ULONG64)(ULONG_PTR)backing->Mdl);LogStr(" bytes=");
+            LogHex(backing->Bytes);LogStr("\n");
             VideoPortFreePool(backing->Owner, record);
             return NV_ERR_NO_MEMORY;
         }
@@ -2775,10 +2806,22 @@ void osUnmapSystemMemory(MEMORY_DESCRIPTOR *memDesc, NvBool kernel,
     NVX_RM_PAGE_BACKING *backing = nvx_rm_page_backing(memDesc);
     PVOID mapped = NvP64_VALUE(priv);
     (void)address;
-#if defined(NVX_OPENRM_OS_WIN98)
     if (!kernel && priv == NVX_OPENRM_KERNEL_MAP_PRIV_SENTINEL)
         return;
-#endif
+    if (!kernel && ((ULONG_PTR)mapped & 1U)) {
+        if (!backing && memDesc) {
+            NvU64 rootOffset = 0;
+            MEMORY_DESCRIPTOR *root =
+                memdescGetRootMemDesc(memDesc, &rootOffset);
+            if (root && root != memDesc)
+                backing = nvx_rm_page_backing(root);
+        }
+        if (backing)
+            NvxMdlUnmapRmBacking(backing->Mdl,
+                                 (PVOID)((ULONG_PTR)mapped & ~(ULONG_PTR)1U),
+                                 0, backing->Contiguous);
+        return;
+    }
     if (backing && mapped && kernel) {
         NvxMdlUnmapRmBacking(backing->Mdl, mapped, 0,
                              backing->Contiguous);

@@ -33,6 +33,12 @@ COMMON=(
     -include "$OPEN_GPU/src/common/nvlink/interface/nvlink.h"
     -include "$OPEN_GPU/src/common/sdk/nvidia/inc/ctrl/ctrl0000/ctrl0000unix.h"
 )
+# NT 3.1 and NT 4.0 cannot load a PE containing tens of MiB of firmware; those
+# builds read the payloads from System32 instead.
+[[ "${NVX_NT31:-0}" == 1 ]] && NVX_FW_EXTERNAL=1
+if [[ "${NVX_FW_EXTERNAL:-0}" == 1 ]]; then
+    COMMON+=(-DNVX_FW_EXTERNAL=1)
+fi
 if [[ "${NVX_NT31:-0}" == 1 ]]; then
     COMMON+=(
         -DNVX_NT31=1
@@ -197,6 +203,12 @@ mapfile -t SOURCES < <(sed -n 's/^SRCS += //p' "$OPEN_GPU/src/nvidia/srcs.mk" \
 
 compile_arch() {
     local cc=$1 arch=$2
+    # Kernel code must not touch FPU state (as in Linux). See extra_flags below.
+    local -a common_saved=("${COMMON[@]}")
+    local -a COMMON=("${common_saved[@]}")
+    if [[ "$arch" == x86 ]]; then
+        COMMON+=(-mno-80387 -mno-mmx -mno-sse)
+    fi
     local index=0 failures=0 source
     # NVX_OPENRM_JOBS=N compiles the upstream manifest N files at a time.
     local jobs_max=${NVX_OPENRM_JOBS:-1}
@@ -549,9 +561,7 @@ for arch in "${ARCHES[@]}"; do
         firmware_objects=()
         if [[ "${NVX_OPENRM_WIN98:-0}" != 1 ]]; then
             firmware_families=(gsp_ga10x gsp_tu10x ucodes_ga10x ucodes_tu10x)
-            if [[ "${NVX_NT31:-0}" == 1 ]]; then
-                # NT 3.1 cannot load a PE containing tens of MiB of firmware.
-                # The NT31 callback reads the matching payload from System32.
+            if [[ "${NVX_FW_EXTERNAL:-0}" == 1 ]]; then
                 firmware_families=()
             fi
             for family in "${firmware_families[@]}"; do
@@ -666,7 +676,9 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
             fi
         else
             cc=i686-w64-mingw32-gcc
-            extra_flags=(-m32)
+            # Kernel code must not touch FPU state (as in Linux): GCC otherwise
+            # does 64-bit atomics with x87 fild/fistp, corrupting user registers.
+            extra_flags=(-m32 -mno-80387 -mno-mmx -mno-sse)
             entry=_DriverEntry@8
             import_paths=()
             definition_files=()
@@ -696,7 +708,7 @@ if [[ "${NVX_OPENRM_BUILD_FULL_DRIVER:-0}" == 1 ]]; then
         fi
         firmware_objects=()
         firmware_families=(gsp_ga10x gsp_tu10x ucodes_ga10x ucodes_tu10x)
-        if [[ "${NVX_NT31:-0}" == 1 ]]; then
+        if [[ "${NVX_FW_EXTERNAL:-0}" == 1 ]]; then
             firmware_families=()
         fi
         for family in "${firmware_families[@]}"; do

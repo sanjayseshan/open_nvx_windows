@@ -24,6 +24,7 @@ extern void *__stdcall MmAllocateContiguousMemory(size_t NumberOfBytes, PA_T Hig
 extern void __stdcall MmFreeContiguousMemory(void *BaseAddress);
 extern PA_T __stdcall MmGetPhysicalAddress(void *BaseAddress);
 extern void __stdcall KeStallExecutionProcessor(uint32_t Microseconds);
+extern uint8_t __stdcall MmIsAddressValid(void *VirtualAddress);
 extern uint64_t __stdcall KeQueryPerformanceCounter(uint64_t *PerformanceFrequency);
 extern uint8_t __stdcall KeGetCurrentIrql(void);
 extern void __stdcall KeInitializeEvent(void *Event, uint32_t Type, uint8_t State);
@@ -46,10 +47,17 @@ extern void __stdcall KeInitializeDpc(void *Dpc, void *DeferredRoutine, void *De
 extern uint8_t __stdcall KeInsertQueueDpc(void *Dpc, void *SystemArgument1, void *SystemArgument2);
 
 static inline void KeInitializeSpinLock(uint64_t *SpinLock) { *SpinLock = 0; }
-/* x64 KUSER_SHARED_DATA.SystemTime (KSYSTEM_TIME at +0x14). */
+/* KUSER_SHARED_DATA.SystemTime (KSYSTEM_TIME { LowPart, High1Time, High2Time } at +0x14). */
 static inline void KeQuerySystemTime(uint64_t *CurrentTime)
 {
+#if defined(__i386__)
+    volatile uint32_t *t = (volatile uint32_t *)0xFFDF0014u;
+    uint32_t hi, lo;
+    do { hi = t[1]; lo = t[0]; } while (hi != t[2]);
+    *CurrentTime = ((uint64_t)hi << 32) | lo;
+#else
     *CurrentTime = *(volatile uint64_t *)0xFFFFF78000000014ULL;
+#endif
 }
 
 extern NTSTATUS_T __stdcall PsCreateSystemThread(void **ThreadHandle, uint32_t DesiredAccess, void *ObjectAttributes,
@@ -141,8 +149,8 @@ typedef int32_t (__stdcall *PFN_DXGKCB_READDEVSPACE)(void *DeviceHandle, uint32_
 typedef int32_t (__stdcall *PFN_DXGKCB_WRITEDEVSPACE)(void *DeviceHandle, uint32_t DataType, void *Buffer,
                                                        uint32_t Offset, uint32_t Length, uint32_t *BytesWritten);
 
-/* Offsets into DXGKRNL_INTERFACE on x64 (Size,Version,DeviceHandle = 0x10; then 8-byte callbacks). */
-#define DXGKRNL_CB(iface, idx) (((void **)((uint8_t *)(iface) + 0x10))[(idx)])
+/* DXGKRNL_INTERFACE: ULONG Size, ULONG Version, HANDLE DeviceHandle, then pointer-sized callbacks. */
+#define DXGKRNL_CB(iface, idx) (((void **)((uint8_t *)(iface) + 8 + sizeof(void *)))[(idx)])
 enum { /* same order as NVX_DXGKRNL_INTERFACE in nvx_wddm_vidpn.c */
     NVX_CB_EVAL_ACPI = 0, NVX_CB_GET_DEVICE_INFO, NVX_CB_INDICATE_CHILD_STATUS, NVX_CB_MAP_MEMORY,
     NVX_CB_QUEUE_DPC, NVX_CB_QUERY_SERVICES, NVX_CB_READ_DEVICE_SPACE, NVX_CB_SYNCHRONIZE_EXECUTION,
@@ -157,15 +165,15 @@ void NvxVpSetDxgkInterface(void *DxgkInterface, void *DeviceHandle, void *Pdo)
 }
 
 #pragma pack(push, 4) /* CM_RESOURCE_LIST structures are 4-byte packed */
-/* CM_PARTIAL_RESOURCE_DESCRIPTOR layout on x64: Type(1) Share(1) Flags(2) then union (16). */
+/* CM_PARTIAL_RESOURCE_DESCRIPTOR: Type(1) Share(1) Flags(2) then union (16 bytes on x64, 12 on x86). */
 typedef struct _NVX_CM_PARTIAL {
     uint8_t Type;
     uint8_t ShareDisposition;
     uint16_t Flags;
     union {
         struct { PA_T Start; uint32_t Length; } Generic;
-        struct { uint32_t Level; uint32_t Vector; uint64_t Affinity; } Interrupt;
-        struct { uint16_t Group; uint16_t MessageCount; uint32_t Vector; uint64_t Affinity; } MsgInterrupt;
+        struct { uint32_t Level; uint32_t Vector; uintptr_t Affinity; } Interrupt;
+        struct { uint16_t Group; uint16_t MessageCount; uint32_t Vector; uintptr_t Affinity; } MsgInterrupt;
         uint32_t Raw[3];
     } u;
 } NVX_CM_PARTIAL;
@@ -212,7 +220,12 @@ static void LoadTranslatedResources(void)
     for (i = 0; i < 12; ++i) {
         uint8_t *cand = ((uint8_t **)&info)[i];
         NVX_CM_LIST *c;
-        if ((uintptr_t)cand < 0xFFFF800000000000ULL)
+        /* kernel addresses only; some neighbouring fields are integers, so check the page too */
+#if defined(__i386__)
+        if ((uintptr_t)cand < 0x80000000u || !MmIsAddressValid(cand))
+#else
+        if ((uintptr_t)cand < 0xFFFF800000000000ULL || !MmIsAddressValid(cand))
+#endif
             continue;
         c = (NVX_CM_LIST *)cand;
         if (c->Count == 1 && c->List[0].InterfaceType == 5 && c->List[0].PartialResourceList.Count >= 2 &&
@@ -328,13 +341,12 @@ static void NvxVpBringUpSecondary(void)
     if (g_Vp.DxgkInterface) {
         typedef long (__stdcall *IND)(void *, void *);
         struct { uint32_t Type; uint32_t ChildUid; uint32_t Connected; uint32_t pad[5]; } cs;
-        void **t = (void **)g_Vp.DxgkInterface;
         long r;
         for (i = 0; i < 8; ++i) ((uint32_t *)&cs)[i] = 0;
         cs.Type = 1; /* StatusConnection */
         cs.ChildUid = 1;
         cs.Connected = 1;
-        r = ((IND)t[4])(g_Vp.DeviceHandle, &cs); /* slots: Size+Version, DeviceHandle, EvalAcpi, GetDeviceInfo, IndicateChildStatus */
+        r = ((IND)DXGKRNL_CB(g_Vp.DxgkInterface, 2 /* IndicateChildStatus */))(g_Vp.DeviceHandle, &cs);
         nvx_wddm_serial_puts("NVX-WDDM: IndicateChildStatus(1) st="); nvx_wddm_serial_hex((unsigned)r); nvx_wddm_serial_puts("\n");
     }
 }
@@ -544,6 +556,16 @@ static int NvxVpEnsureMode(uint32_t head, uint32_t w, uint32_t h)
     return 1;
 }
 
+#define NVX_IOCTL_WDDM_SEGCOPY      0x002308C8u
+/* Copy-engine rectangle copy inside the VRAM segment (NVX_WDDM_SEGCOPY). Returns 1 when done. */
+int NvxVpSegmentCopy(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned bytesPerLine, unsigned lines)
+{
+    struct { uint64_t Dst, Src; uint32_t Pitch, Bpl, Lines, Reserved; } c;
+    uint64_t info = 0;
+    c.Dst = dstOff; c.Src = srcOff; c.Pitch = pitch; c.Bpl = bytesPerLine; c.Lines = lines; c.Reserved = 0;
+    return NvxVpIoctl(0, NVX_IOCTL_WDDM_SEGCOPY, &c, sizeof(c), 0, 0, &info) == VP_NO_ERROR;
+}
+
 #define NVX_IOCTL_WDDM_FLIP         0x00230878u
 /* Scans head `head` out in place from `off` inside the RM video-memory object backing the memory segment (miniport IOCTL_NVX_WDDM_FLIP:
  * NVKMS register-surface + NVKMS_IOCTL_FLIP). Returns 1 on success. Passive level (worker thread). */
@@ -731,16 +753,66 @@ void __stdcall VideoPortFreeDeviceBase(void *HwDeviceExtension, void *MappedAddr
     (void)MappedAddress; /* length unknown; leaked until unload */
 }
 
+/* User-mode mappings, as XP's videoprt makes them: a view of
+ * \Device\PhysicalMemory in the calling process. Process teardown removes any
+ * view a client leaves behind. NVK maps its BAR1 buffers this way. */
+typedef struct {
+    uint16_t Length, MaximumLength;
+    const uint16_t *Buffer;
+} NVX_USTR;
+typedef struct {
+    uint32_t Length;
+    void *RootDirectory;
+    NVX_USTR *ObjectName;
+    uint32_t Attributes;
+    void *SecurityDescriptor, *SecurityQualityOfService;
+} NVX_OBJATTR;
+extern int32_t __stdcall ZwOpenSection(void **Handle, uint32_t Access, NVX_OBJATTR *Attributes);
+extern int32_t __stdcall ZwMapViewOfSection(void *Section, void *Process, void **Base, uintptr_t ZeroBits,
+                                            size_t CommitSize, int64_t *Offset, size_t *ViewSize,
+                                            uint32_t Inherit, uint32_t AllocationType, uint32_t Protect);
+extern int32_t __stdcall ZwUnmapViewOfSection(void *Process, void *Base);
+extern int32_t __stdcall ZwClose(void *Handle);
+#define NVX_CURRENT_PROCESS ((void *)(intptr_t)-1)
+
+static void *nvx_map_user_physical(uint64_t physical, uint32_t length, int writeCombined)
+{
+    static const uint16_t name[] = L"\\Device\\PhysicalMemory";
+    NVX_USTR ustr = { sizeof(name) - 2, sizeof(name), name };
+    NVX_OBJATTR attr = { sizeof(attr), NULL, &ustr,
+                         0x40 /* case insensitive */ | 0x200 /* kernel handle */, NULL, NULL };
+    void *section = NULL, *base = NULL;
+    uint32_t delta = (uint32_t)(physical & 0xffffULL); /* views start on 64 KiB */
+    int64_t offset = (int64_t)(physical - delta);
+    size_t size = (size_t)length + delta;
+    int32_t st;
+
+    if (!length || ZwOpenSection(&section, 0x6 /* map read|write */, &attr) < 0)
+        return NULL;
+    st = ZwMapViewOfSection(section, NVX_CURRENT_PROCESS, &base, 0, size, &offset, &size,
+                            2 /* ViewUnmap */, 0,
+                            0x04 /* RW */ | (writeCombined ? 0x400u : 0x200u /* no cache */));
+    ZwClose(section);
+    if (st < 0 || !base) {
+        nvx_wddm_serial_puts("NVX-WDDM: user map failed status=");
+        nvx_wddm_serial_hex((uint32_t)st);
+        nvx_wddm_serial_puts("\n");
+        return NULL;
+    }
+    return (uint8_t *)base + delta;
+}
+
 uint32_t __stdcall VideoPortMapMemory(void *HwDeviceExtension, PA_T PhysicalAddress, uint32_t *Length,
                                       uint32_t *InIoSpace, void **VirtualAddress)
 {
     (void)HwDeviceExtension;
     if (!VirtualAddress || !Length)
         return VP_ERROR_INVALID_PARAMETER;
-    /* Bit 0x1 = in I/O space; 0x2 = user mode (unsupported here); 0x4 = do not map (caller owns). */
+    /* Bit 0x1 = in I/O space; 0x2 = user mode; 0x4 = dense; 0x8 = write combined. */
     if (InIoSpace && (*InIoSpace & 0x2)) {
-        *VirtualAddress = NULL;
-        return VP_ERROR_INVALID_PARAMETER;
+        *VirtualAddress = nvx_map_user_physical(PhysicalAddress, *Length,
+                                                (*InIoSpace & 0x8) != 0);
+        return *VirtualAddress ? VP_NO_ERROR : VP_ERROR_INVALID_PARAMETER;
     }
     *VirtualAddress = MmMapIoSpace(PhysicalAddress, *Length, (InIoSpace && (*InIoSpace & 0x8)) ? 2 /* WC */ : 0);
     return *VirtualAddress ? VP_NO_ERROR : VP_ERROR_INVALID_PARAMETER;
@@ -749,8 +821,13 @@ uint32_t __stdcall VideoPortMapMemory(void *HwDeviceExtension, PA_T PhysicalAddr
 uint32_t __stdcall VideoPortUnmapMemory(void *HwDeviceExtension, void *VirtualAddress, void *ProcessHandle)
 {
     (void)HwDeviceExtension;
-    (void)VirtualAddress;
     (void)ProcessHandle;
+    /* Kernel mappings stay (length unknown); user views are removed from the
+       current process, which the caller has attached to. */
+    if (VirtualAddress && (uintptr_t)VirtualAddress <
+            (sizeof(void *) == 8 ? (uintptr_t)0x0000800000000000ULL : (uintptr_t)0x80000000UL))
+        return ZwUnmapViewOfSection(NVX_CURRENT_PROCESS, VirtualAddress) < 0 ?
+                   VP_ERROR_INVALID_PARAMETER : VP_NO_ERROR;
     return VP_NO_ERROR;
 }
 

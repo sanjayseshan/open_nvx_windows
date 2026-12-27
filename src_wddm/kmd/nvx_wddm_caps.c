@@ -113,7 +113,9 @@ ULONGLONG NvxSegOffsetFromUserVa(void *va, ULONGLONG bytes)
 
 static int NvxSegTryVram(void)
 {
-    static const ULONG mb[] = { 224, 192, 160, 128, 96, 64 };
+    /* The whole segment stays mapped in BAR1 (256 MB without resizable BAR), next to the scanout
+     * buffers. NVK maps its host-visible VRAM from the same window, so leave room for it. */
+    static const ULONG mb[] = { 96, 80, 64 };
     UINT t;
     for (t = 0; t < sizeof(mb) / sizeof(mb[0]); t++) {
         SIZE_T sz = (SIZE_T)mb[t] << 20, off;
@@ -606,6 +608,7 @@ typedef struct NVX_PRIV {
 
 long NvxPresentFill(void *arg)
 {
+    { static LONG nPf; if (InterlockedIncrement(&nPf) <= 40) NvxDbg("NVX-TDR: present t_ms=", KeQueryInterruptTime() / 10000); }
     DXGKARG_PRESENT *p = (DXGKARG_PRESENT *)arg;
     UINT *d = (UINT *)p->pDmaBuffer;
     NVX_PRIV *priv = (NVX_PRIV *)p->pDmaBufferPrivateData;
@@ -728,16 +731,20 @@ long NvxPatchFill(void *arg)
 }
 
 typedef BOOLEAN (APIENTRY *DXGKCB_QUEUE_DPC)(HANDLE);
-typedef LONG (APIENTRY *DXGKCB_SYNCHRONIZE_EXECUTION)(HANDLE, BOOLEAN (*)(PVOID), PVOID, ULONG, PBOOLEAN);
+typedef LONG (APIENTRY *DXGKCB_SYNCHRONIZE_EXECUTION)(HANDLE, BOOLEAN (APIENTRY *)(PVOID), PVOID, ULONG, PBOOLEAN);
 #define NVX_CB(iface, idx) (((void **)((UCHAR *)(iface) + 8 + sizeof(void *)))[(idx)]) /* Size,Version,DeviceHandle, then the callbacks */
 
 typedef struct { void *iface; UINT fence; } NVX_FENCE_CTX;
 
-static BOOLEAN NvxSyncSignal(PVOID ctx)
+/* Last fence reported to dxgkrnl as completed (DxgkDdiQueryCurrentFence). */
+volatile UINT g_NvxDoneFence;
+
+static BOOLEAN APIENTRY NvxSyncSignal(PVOID ctx)
 {
     NVX_FENCE_CTX *c = (NVX_FENCE_CTX *)ctx;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA n;
     zero(&n, sizeof(n));
+    g_NvxDoneFence = c->fence;
     n.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
     n.DmaCompleted.SubmissionFenceId = c->fence;
     n.DmaCompleted.NodeOrdinal = 0;
@@ -748,6 +755,7 @@ static BOOLEAN NvxSyncSignal(PVOID ctx)
 }
 
 extern int NvxVpQueueJob(void (*fn)(void *), void *ctx);
+extern int NvxVpSegmentCopy(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned bytesPerLine, unsigned lines);
 extern unsigned NvxVpScanoutUpload(unsigned head, unsigned w, unsigned h, const unsigned char *base, unsigned pitch, unsigned top, unsigned bottom);
 
 typedef struct { void *iface; UINT fence; NVX_PRIV p; } NVX_JOBCTX;
@@ -758,8 +766,16 @@ static void NvxSignalFenceNow(void *iface, UINT fence)
     BOOLEAN ret = FALSE;
     c.iface = iface;
     c.fence = fence;
-    if (iface)
-        ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(iface, 7))(*(HANDLE *)((UCHAR *)iface + 8), NvxSyncSignal, &c, 0, &ret);
+    {
+        static LONG nSig;
+        LONG st = -1;
+        if (iface)
+            st = ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(iface, 7))(*(HANDLE *)((UCHAR *)iface + 8), NvxSyncSignal, &c, 0, &ret);
+        if (InterlockedIncrement(&nSig) <= 40) {
+            NvxDbg("NVX-TDR: t_ms=", KeQueryInterruptTime() / 10000); NvxDbg("NVX-TDR: signal fence=", fence);
+            NvxDbg("NVX-TDR:   sync st,ret=", ((ULONGLONG)(ULONG)st << 8) | ret);
+        }
+    }
 }
 
 static int NvxSegOk(ULONGLONG voff, ULONGLONG bytes)
@@ -940,6 +956,9 @@ static void NvxPresentJob(void *ctx)
                 if (!gpuDone && w > 0 && h > 0 && p->sl >= 0 && p->st >= 0 && p->dl >= 0 && p->dt >= 0 &&
                     (UINT)(p->sl + w) <= W && (UINT)(p->st + h) <= H && (UINT)(p->dl + w) <= W && (UINT)(p->dt + h) <= H &&
                     NvxSegOk(srcOff, (ULONGLONG)pitch * H) && NvxSegOk(dstOff, (ULONGLONG)pitch * H)) {
+                    if (!g_SegVram || !NvxVpSegmentCopy(dstOff + (ULONGLONG)p->dt * pitch + (ULONGLONG)p->dl * 4,
+                                                      srcOff + (ULONGLONG)p->st * pitch + (ULONGLONG)p->sl * 4,
+                                                      pitch, (UINT)w * 4, (UINT)h))
                     for (y = 0; y < h; y++)
                         NvxStreamCopy(NvxVPtr(dstOff, 0) + (ULONGLONG)(p->dt + y) * pitch + (ULONGLONG)p->dl * 4,
                                       NvxVPtr(srcOff, 0) + (ULONGLONG)(p->st + y) * pitch + (ULONGLONG)p->sl * 4,
@@ -1036,6 +1055,9 @@ UINT NvxSubmitCommandComplete(void *iface, void *arg)
         (NVX_PRIV *)((UCHAR *)s->pDmaBufferPrivateData + s->DmaBufferPrivateDataSubmissionStartOffset) : NULL;
     UINT fence = s->SubmissionFenceId;
     LONG n = InterlockedIncrement(&g_SubmitCount);
+    if (n <= 40) {
+        NvxDbg("NVX-TDR: t_ms=", KeQueryInterruptTime() / 10000); NvxDbg("NVX-TDR: submit fence=", fence);
+    }
     if (n <= 12) {
         NvxDbg("NVX-WDDM: submit n=", n);
         NvxDbg("NVX-WDDM:   magic=", priv ? priv->magic : 0);
@@ -1065,7 +1087,7 @@ static volatile LONG g_VsyncOn;
 static void *g_VsyncIface;
 typedef struct { void *iface; UINT id; } NVX_VSYNC_CTX;
 
-static BOOLEAN NvxSyncVsync(PVOID ctx)
+static BOOLEAN APIENTRY NvxSyncVsync(PVOID ctx)
 {
     NVX_VSYNC_CTX *c = (NVX_VSYNC_CTX *)ctx;
     DXGKARGCB_NOTIFY_INTERRUPT_DATA n;
@@ -1139,6 +1161,9 @@ long NvxFillScanLine(void *out)
 
 void NvxNotifyDpc(void *iface)
 {
+    static LONG nDpc;
+    if (InterlockedIncrement(&nDpc) <= 40)
+        NvxDbg("NVX-TDR: DpcForIsr n=", nDpc);
     if (iface)
         ((DXGKCB_NOTIFY_DPC)NVX_CB(iface, 15))(*(HANDLE *)((UCHAR *)iface + 8));
 }

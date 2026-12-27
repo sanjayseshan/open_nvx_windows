@@ -874,6 +874,12 @@ ServiceBinary = %12%\nvx_wddm64.sys
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, nvx_umd64
 HKR,, UserModeDriverName,      %REG_MULTI_SZ%, nvx_umd64.dll
 HKR,, UserModeDriverNameWow,   %REG_MULTI_SZ%, nvx_umd32.dll
+HKR,, OpenGLDriverName,        %REG_MULTI_SZ%, nvxogl64.dll
+HKR,, OpenGLDriverNameWow,     %REG_MULTI_SZ%, nvxogl32.dll
+HKR,, OpenGLVersion,           %REG_DWORD%,    1
+HKR,, OpenGLFlags,             %REG_DWORD%,    1
+HKR,, OpenGLVersionWow,        %REG_DWORD%,    1
+HKR,, OpenGLFlagsWow,          %REG_DWORD%,    1
 HKR,, VgaCompatible,           %REG_DWORD%,    0
 
 [NvxWddm_x86]
@@ -893,6 +899,9 @@ ServiceBinary = %12%\nvx_wddm32.sys
 [NvxWddm_Reg_x86]
 HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, nvx_umd32
 HKR,, UserModeDriverName,      %REG_MULTI_SZ%, nvx_umd32.dll
+HKR,, OpenGLDriverName,        %REG_MULTI_SZ%, nvxogl32.dll
+HKR,, OpenGLVersion,           %REG_DWORD%,    1
+HKR,, OpenGLFlags,             %REG_DWORD%,    1
 HKR,, VgaCompatible,           %REG_DWORD%,    0
 
 [NvxWddm.Files.x64]
@@ -900,15 +909,28 @@ nvx_wddm64.sys
 
 [NvxWddm.UMD.x64]
 nvx_umd64.dll
+nvxogl64.dll
+nvx_nvk.dll
+nvx_d3d9w.dll
+wined3d.dll
+libwine.dll
 
 [NvxWddm.UMD.Wow64]
 nvx_umd32.dll
+nvxogl32.dll
+nvx_nvk.dll,nvx_nvk32.dll
+nvx_d3d9w.dll,nvx_d3d9w32.dll
+wined3d.dll,wined3d32.dll
 
 [NvxWddm.Files.x86]
 nvx_wddm32.sys
 
 [NvxWddm.UMD.x86]
 nvx_umd32.dll
+nvxogl32.dll
+nvx_nvk.dll,nvx_nvk32.dll
+nvx_d3d9w.dll,nvx_d3d9w32.dll
+wined3d.dll,wined3d32.dll
 
 [Strings]
 ManufacturerName = "NVX OpenRM WDDM"

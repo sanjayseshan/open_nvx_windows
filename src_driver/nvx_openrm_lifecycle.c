@@ -138,7 +138,7 @@ extern const unsigned char *g_pNvxFirmwareStart;
 extern const unsigned char *g_pNvxFirmwareEnd;
 extern const unsigned char *g_pNvxUcodesStart;
 extern const unsigned char *g_pNvxUcodesEnd;
-#elif !defined(NVX_NT31)
+#elif !defined(NVX_FW_EXTERNAL)
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_start[];
 extern const unsigned char _binary_dist_full_gsp_ga10x_bin_end[];
 extern const unsigned char _binary_dist_full_gsp_tu10x_bin_start[];
@@ -149,7 +149,7 @@ extern const unsigned char _binary_dist_full_ucodes_tu10x_bin_start[];
 extern const unsigned char _binary_dist_full_ucodes_tu10x_bin_end[];
 #endif
 
-#if defined(NVX_NT31)
+#if defined(NVX_FW_EXTERNAL)
 typedef struct _NVX_NT31_OBJECT_ATTRIBUTES {
     ULONG Length;
     HANDLE RootDirectory;
@@ -184,7 +184,8 @@ static const NvU32 g_Nt31FirmwareSize[NVX_FW_COUNT] = {
 
 static const NvU8 *NvxNt31LoadFirmware(NvU32 index, NvU32 *size)
 {
-    /* 8.3 names: NT 3.1 Setup copies these into System32 (OEMSETUP.INF). */
+    /* 8.3 names: NT 3.1 Setup copies these into System32 (OEMSETUP.INF);
+     * the NT 4.0 installer copies the same names. */
     static WCHAR gspGa10xPath[] = L"\\SystemRoot\\System32\\GSP_GA10X.BIN";
     static WCHAR gspTu10xPath[] = L"\\SystemRoot\\System32\\GSP_TU10X.BIN";
     static WCHAR ucGa10xPath[] = L"\\SystemRoot\\System32\\UC_GA10X.BIN";
@@ -217,7 +218,11 @@ static const NvU8 *NvxNt31LoadFirmware(NvU32 index, NvU32 *size)
     attributes.Length = sizeof(attributes);
     attributes.RootDirectory = NULL;
     attributes.ObjectName = &name;
+#if defined(NVX_NT31)
     attributes.Attributes = 0x240; /* OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE */
+#else
+    attributes.Attributes = 0x40; /* NT 4.0 has no OBJ_KERNEL_HANDLE */
+#endif
     attributes.SecurityDescriptor = NULL;
     attributes.SecurityQualityOfService = NULL;
     status = ZwCreateFile(&file, 0x00100081UL, &attributes, &io, NULL,
@@ -229,6 +234,8 @@ static const NvU8 *NvxNt31LoadFirmware(NvU32 index, NvU32 *size)
         return NULL;
     }
     buffer = ExAllocatePool(0, g_Nt31FirmwareSize[index]);
+    if (!buffer) /* NonPagedPool is small on NT 4.0; RM copies at PASSIVE. */
+        buffer = ExAllocatePool(1, g_Nt31FirmwareSize[index]);
     if (!buffer) {
         (void)ZwClose(file);
         LogStr("NVX [FIRMWARE-CB]: NT31 firmware buffer allocation failed.\n");
@@ -315,7 +322,7 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
         return NULL;
     }
 
-#if defined(NVX_NT31)
+#if defined(NVX_FW_EXTERNAL)
     {
         NvU32 externalSize = 0;
         start = NvxNt31LoadFirmware((NvU32)index, &externalSize);
@@ -369,8 +376,20 @@ const void *NV_API_CALL nv_get_firmware(nv_state_t *nv,
 
 void NV_API_CALL nv_put_firmware(const void *firmware_handle)
 {
+#if defined(NVX_FW_EXTERNAL)
+    /* File-backed payloads are only needed until RM releases them. */
+    NvU32 i;
+
+    for (i = 0; i < NVX_FW_COUNT; ++i) {
+        if (firmware_handle && firmware_handle == g_Nt31Firmware[i]) {
+            ExFreePool((PVOID)g_Nt31Firmware[i]);
+            g_Nt31Firmware[i] = NULL;
+        }
+    }
+#else
     /* Embedded firmware remains resident for the lifetime of the driver. */
     (void)firmware_handle;
+#endif
 }
 
 #define NVX_OPENRM_LIFECYCLE_TAG 0x4c52584eUL
@@ -602,6 +621,8 @@ static NvBool nvx_openrm_create_rmapi_objects(
     VideoPortZeroMemory(&deviceParams, sizeof(deviceParams));
     deviceParams.deviceId = gpuGetDeviceInstance(gpu);
     deviceParams.hClientShare = state->RmClient;
+    /* 620: client GPU VA page tables must come from PMA; the 60 MB RM internal heap cannot back NVK's large VAS */
+    deviceParams.flags |= NV_DEVICE_ALLOCATION_FLAGS_VASPACE_PTABLE_PMA_MANAGED;
     rmStatus = state->RmApi->Alloc(state->RmApi, state->RmClient,
             state->RmClient, &state->RmDevice, NV01_DEVICE_0,
             &deviceParams, sizeof(deviceParams));
@@ -1076,18 +1097,39 @@ BOOLEAN nvx_openrm_core_alloc(PNVX_DEVICE_EXTENSION owner, ULONG parent,
 }
 
 #if defined(__i386__)
+extern int nvx_i386_call_expanded(void (__attribute__((stdcall)) *fn)(void *),
+                                  void *ctx);
+typedef struct {
+    void *rmApi, *parameters;
+    NvHandle client, object;
+    NvU32 command, parametersSize;
+    NV_STATUS (*fn)(void *, NvHandle, NvHandle, NvU32, void *, NvU32);
+    NV_STATUS status;
+} NVX_I386_RM_CTL_CTX;
+static void __attribute__((stdcall)) nvx_i386_rm_control_thunk(void *p)
+{
+    NVX_I386_RM_CTL_CTX *c = (NVX_I386_RM_CTL_CTX *)p;
+    c->status = c->fn(c->rmApi, c->client, c->object, c->command,
+                      c->parameters, c->parametersSize);
+}
+
 static NV_STATUS nvx_i386_call_rmapi_control_on_stack(
     PNVX_DEVICE_EXTENSION owner, void *rmApi, NvHandle client, NvHandle object,
     NvU32 command, void *parameters, NvU32 parametersSize,
     NV_STATUS (*fn)(void *, NvHandle, NvHandle, NvU32, void *, NvU32))
 {
     enum { NVX_RM_CTL_STACK_BYTES = 65536U };
-    UCHAR *stackMem = (UCHAR *)VideoPortAllocatePool(
-        owner, VpNonPagedPool, NVX_RM_CTL_STACK_BYTES, 0x53544B32UL);
+    UCHAR *stackMem;
     NvU32 stackTop;
     NvU32 *args;
     NV_STATUS status;
+    NVX_I386_RM_CTL_CTX ctx = { rmApi, parameters, client, object, command,
+                                parametersSize, fn, NV_ERR_GENERIC };
 
+    if (nvx_i386_call_expanded(nvx_i386_rm_control_thunk, &ctx))
+        return ctx.status;
+    stackMem = (UCHAR *)VideoPortAllocatePool(
+        owner, VpNonPagedPool, NVX_RM_CTL_STACK_BYTES, 0x53544B32UL);
     if (!stackMem)
         return fn(rmApi, client, object, command, parameters, parametersSize);
     stackTop = ((NvU32)(ULONG_PTR)(stackMem + NVX_RM_CTL_STACK_BYTES)) & ~15U;
@@ -3541,6 +3583,31 @@ static void nvx_openrm_shutdown_adapter(nv_state_t *nv)
     threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
     if (rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE, RM_LOCK_MODULES_DESTROY) == NV_OK) {
         RmShutdownAdapter(nv);
+        rmapiLockRelease();
+    }
+    threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);
+}
+
+/* GSP-RM events (Xid text, RC notification) are otherwise drained only while
+ * an RPC is waiting; call this when a channel stops making progress. */
+extern void nvx_kgsp_recv_events(OBJGPU *gpu);
+
+void nvx_openrm_drain_gsp_events(void)
+{
+    THREAD_STATE_NODE threadState;
+    OBJGPU *gpu;
+
+    threadStateInit(&threadState, THREAD_STATE_FLAGS_NONE);
+    if (rmapiLockAcquire(RMAPI_LOCK_FLAGS_NONE, RM_LOCK_MODULES_GPU) == NV_OK) {
+        if (rmGpuLocksAcquire(GPUS_LOCK_FLAGS_NONE, RM_LOCK_MODULES_GPU) == NV_OK) {
+            gpu = gpumgrGetGpu(0);
+            if (gpu != NULL) {
+                LogStr("NVX [GSP-DRAIN]: receiving events.\n");
+                nvx_kgsp_recv_events(gpu);
+                LogStr("NVX [GSP-DRAIN]: done.\n");
+            }
+            rmGpuLocksRelease(GPUS_LOCK_FLAGS_NONE, NULL);
+        }
         rmapiLockRelease();
     }
     threadStateFree(&threadState, THREAD_STATE_FLAGS_NONE);

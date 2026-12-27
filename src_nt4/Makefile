@@ -28,6 +28,10 @@ dist: all
 	cp -f $(NT4_MINIPORT) $(DIST_DIR)/nvxmp.sys
 	cp -f $(NT4_DISPLAY) $(DIST_DIR)/nvxdisp.dll
 	python3 tools/pe_nt4.py $(DIST_DIR)/nvxmp.sys
+	cp -f ../dist_full/gsp_ga10x.bin $(DIST_DIR)/GSP_GA10X.BIN
+	cp -f ../dist_full/gsp_tu10x.bin $(DIST_DIR)/GSP_TU10X.BIN
+	cp -f ../dist_full/ucodes_ga10x.bin $(DIST_DIR)/UC_GA10X.BIN
+	cp -f ../dist_full/ucodes_tu10x.bin $(DIST_DIR)/UC_TU10X.BIN
 	python3 tools/pe_nt4.py $(DIST_DIR)/nvxdisp.dll
 	rm -rf $(DIST_DIR)/3d
 	@if [ -s $(NT4_3D_DIR)/nvxogl32.dll ] && [ -s $(NT4_3D_DIR)/nvx_nvk.dll ] && \

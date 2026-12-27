@@ -521,6 +521,21 @@ NvxXpdmD3d9BrokerAckValid(const NVX_XPDM_D3D9_BROKER_ACK *request)
         request->Sequence && !request->Reserved;
 }
 
+/* 0 <= MinZ <= MaxZ <= 1 on the IEEE-754 bit patterns: the kernel is built
+ * without FPU code. NaN and negative values fail; -0.0 counts as 0. */
+static inline int
+NvxXpdmD3d9BrokerDepthRangeValid(const float *minZ, const float *maxZ)
+{
+    union { float f; uint32_t u; } lo, hi;
+    lo.f = *minZ;
+    hi.f = *maxZ;
+    if (lo.u == 0x80000000U)
+        lo.u = 0;
+    if (hi.u == 0x80000000U)
+        hi.u = 0;
+    return lo.u <= hi.u && hi.u <= 0x3f800000U;
+}
+
 static inline int
 NvxXpdmD3d9BrokerRequestValid(const NVX_XPDM_D3D9_BROKER_SLOT *slot)
 {
@@ -613,9 +628,8 @@ NvxXpdmD3d9BrokerRequestValid(const NVX_XPDM_D3D9_BROKER_SLOT *slot)
             (const NVX_XPDM_D3D9_BROKER_DEPTH_RANGE *)slot->Payload;
         return slot->ContextId && slot->TargetToken && slot->Width &&
             slot->Height && slot->Format &&
-            slot->PayloadBytes == sizeof(*range) && range->MinZ == range->MinZ &&
-            range->MaxZ == range->MaxZ && range->MinZ >= 0.0f &&
-            range->MaxZ <= 1.0f && range->MinZ <= range->MaxZ;
+            slot->PayloadBytes == sizeof(*range) &&
+            NvxXpdmD3d9BrokerDepthRangeValid(&range->MinZ, &range->MaxZ);
     }
     case NVX_XPDM_D3D9_OP_SET_SCISSOR_RECT: {
         const NVX_XPDM_D3D9_BROKER_SCISSOR_RECT *rect =

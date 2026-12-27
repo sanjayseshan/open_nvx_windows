@@ -302,10 +302,12 @@ static NTSTATUS EnsurePath(const DXGK_VIDPN_INTERFACE *vp, D3DKMDT_HVIDPN hVidPn
     st = ti->pfnGetNumPaths(hTopo, &paths);
     if (!NT_SUCCESS(st))
         return st;
+    nvx_wddm_serial_puts("NVX-WDDM:   topology paths="); nvx_wddm_serial_hex(paths); nvx_wddm_serial_puts("\n");
     if (paths)
         return STATUS_SUCCESS;
     for (id = 0; id < g_NvxHeadCount; ++id) {
         st = AddHeadPath(ti, hTopo, id);
+        nvx_wddm_serial_puts("NVX-WDDM:   add path st="); nvx_wddm_serial_hex((ULONG)st); nvx_wddm_serial_puts("\n");
         if (!NT_SUCCESS(st))
             return st;
     }
@@ -417,7 +419,12 @@ long NvxVidPnRecommendTopology(void *dxgk, void *arg)
     NTSTATUS st = GetVidPn(dxgk, a->hVidPn, &vp);
     if (!NT_SUCCESS(st))
         return st;
-    return EnsurePath(vp, a->hVidPn);
+    st = EnsurePath(vp, a->hVidPn);
+    /* Recommending a topology is optional. Vista rejects our added path (VIDPN_MODALITY_NOT_SUPPORTED) and then stops the
+     * adapter, so report "no recommendation" and let dxgkrnl build the topology itself, as it does on Windows 7. */
+    if (!NT_SUCCESS(st))
+        return (long)0xC01E031A; /* STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY */
+    return st;
 }
 
 long NvxVidPnCommit(void *dxgk, void *arg, unsigned *outW, unsigned *outH)

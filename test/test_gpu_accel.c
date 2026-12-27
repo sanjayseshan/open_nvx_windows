@@ -5027,7 +5027,14 @@ int main(int argc, char **argv)
     }
 
     /* Run Tests */
-    if (!openglOnly && !only2d &&
+    /* The private 3D escapes exist only with an XDDM display driver; WDDM
+       (Vista+) has none, so there is no path to round-trip there. */
+    NVX_3D_QUERY_CAPS escapeCaps = {0};
+    const int have3dEscape = ExtEscape(hdc, NVX_ESCAPE_3D_QUERY_CAPS, 0, NULL,
+                                       sizeof(escapeCaps), (LPSTR)&escapeCaps) > 0;
+    if (!have3dEscape && LOBYTE(LOWORD(GetVersion())) >= 6)
+        LogMsg("[NVX_BUFFER_ROUNDTRIP_RESULT] UNAVAILABLE\n");
+    else if (!openglOnly && !only2d &&
         (!TestNvxBufferRoundTrip(hdc,1U,"VRAM")||
          !TestNvxBufferRoundTrip(hdc,NVX_3D_USAGE_GART_BUFFER,"GART")||
          !TestNvxGartMaximumUpload(hdc)))

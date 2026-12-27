@@ -1035,17 +1035,38 @@ static BOOLEAN nvx_nvkms_set_mode_impl(PNVX_DEVICE_EXTENSION owner,
     NvU32 displayIndex, NvU32 head, const NVX_DISPLAY_TIMING *timing,
     NvU32 width, NvU32 height, NvU32 pitch, NvU64 framebufferAddress);
 
+extern int nvx_i386_call_expanded(void (__attribute__((stdcall)) *fn)(void *),
+                                  void *ctx);
+typedef struct {
+    PNVX_DEVICE_EXTENSION owner;
+    const NVX_DISPLAY_TIMING *timing;
+    NvU32 displayIndex, head, width, height, pitch;
+    NvU64 framebufferAddress;
+    BOOLEAN result;
+} NVX_I386_SET_MODE_CTX;
+static void __attribute__((stdcall)) nvx_i386_set_mode_thunk(void *p)
+{
+    NVX_I386_SET_MODE_CTX *c = (NVX_I386_SET_MODE_CTX *)p;
+    c->result = nvx_nvkms_set_mode_impl(c->owner, c->displayIndex, c->head,
+        c->timing, c->width, c->height, c->pitch, c->framebufferAddress);
+}
+
 BOOLEAN nvx_nvkms_set_mode(PNVX_DEVICE_EXTENSION owner, NvU32 displayIndex,
                            NvU32 head, const NVX_DISPLAY_TIMING *timing,
                            NvU32 width, NvU32 height, NvU32 pitch,
                            NvU64 framebufferAddress)
 {
     enum { NVX_NVKMS_STACK_BYTES = 65536U };
-    UCHAR *stackMem = (UCHAR *)nvx_nvkms_alloc(NVX_NVKMS_STACK_BYTES, NV_FALSE);
+    UCHAR *stackMem;
     NvU32 stackTop;
     NvU32 *args;
     BOOLEAN result;
+    NVX_I386_SET_MODE_CTX ctx = { owner, timing, displayIndex, head, width,
+                                  height, pitch, framebufferAddress, FALSE };
 
+    if (nvx_i386_call_expanded(nvx_i386_set_mode_thunk, &ctx))
+        return ctx.result;
+    stackMem = (UCHAR *)nvx_nvkms_alloc(NVX_NVKMS_STACK_BYTES, NV_FALSE);
     if (!stackMem) {
         return nvx_nvkms_set_mode_impl(owner, displayIndex, head, timing,
                                        width, height, pitch, framebufferAddress);

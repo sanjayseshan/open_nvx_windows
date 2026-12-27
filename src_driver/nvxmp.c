@@ -101,6 +101,37 @@ extern VOID NTAPI PsTerminateSystemThread(LONG);
  * ZwWriteFile at DISPATCH_LEVEL (bugcheck 0xA in IopUpdateWriteOperationCount). */
 extern UCHAR NTAPI KeGetCurrentIrql(VOID);
 
+#if defined(__i386__)
+/* Run fn on a large stack that the kernel knows about. Exception dispatch only
+ * walks frames inside the thread's recorded stack limits, so on a hand-switched
+ * pool stack any raised status (even one the file system means to catch) is an
+ * unhandled-exception bugcheck. Returns 0 if fn was not run: XP and older have
+ * no KeExpandKernelStackAndCallout and keep the manual switch. */
+typedef LONG (NTAPI *NVX_PFN_EXPAND_KERNEL_STACK_I386)(
+    VOID (NTAPI *)(PVOID), PVOID, SIZE_T);
+
+int nvx_i386_call_expanded(VOID (NTAPI *fn)(PVOID), PVOID ctx)
+{
+#if !defined(NVX_NT31) && !defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
+    static WCHAR expandNameBuffer[] = L"KeExpandKernelStackAndCallout";
+    NVX_UNICODE_STRING expandName;
+    NVX_PFN_EXPAND_KERNEL_STACK_I386 expand;
+
+    if (KeGetCurrentIrql() > 1 /* APC_LEVEL */)
+        return 0;
+    expandName.Length = (USHORT)(sizeof(expandNameBuffer) - sizeof(WCHAR));
+    expandName.MaximumLength = sizeof(expandNameBuffer);
+    expandName.Buffer = expandNameBuffer;
+    expand = (NVX_PFN_EXPAND_KERNEL_STACK_I386)
+        MmGetSystemRoutineAddress(&expandName);
+    return expand && expand(fn, ctx, 0xC000) >= 0;
+#else
+    (void)fn; (void)ctx;
+    return 0;
+#endif
+}
+#endif
+
 #ifndef __VXDKERNEL__
 #if NVX_TRACE_FUNCTIONS
 #define NVX_LOG_RING_BYTES 2097152UL
@@ -280,6 +311,21 @@ static VOID NvxLogFlush(VOID)
     if (g_LogDeferFlush || KeGetCurrentIrql() != NVX_LOG_PASSIVE_LEVEL ||
         __sync_lock_test_and_set(&g_LogFlushBusy, 1))
         return;
+
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
+    {
+        /* No file I/O on a hand-switched stack (see nvx_i386_call_expanded):
+         * the text stays in the ring until the next flush. */
+        ULONG sp, top, limit;
+        __asm__ __volatile__("movl %%esp, %0" : "=r"(sp));
+        __asm__ __volatile__("movl %%fs:4, %0" : "=r"(top));
+        __asm__ __volatile__("movl %%fs:8, %0" : "=r"(limit));
+        if (sp < limit || sp >= top) {
+            __sync_lock_release(&g_LogFlushBusy);
+            return;
+        }
+    }
+#endif
 
     if (!g_LogFile) {
         if (g_LogOpenRetry) {
@@ -1710,6 +1756,9 @@ BOOLEAN NTAPI HwVidInitialize(PVOID HwDeviceExtension) {
     attributes.Attributes = 0x200; /* OBJ_KERNEL_HANDLE */
     status = PsCreateSystemThread(&thread, 0x00100000, &attributes,
         NULL, NULL, HwVidInitializeSystemThread, &ctx);
+    if (status < 0) /* NT 4.0 rejects OBJ_KERNEL_HANDLE. */
+        status = PsCreateSystemThread(&thread, 0x00100000, NULL,
+            NULL, NULL, HwVidInitializeSystemThread, &ctx);
     if (status < 0) {
         LogStr("NVX: HwVidInitialize system thread creation failed: ");
         LogHex((ULONG)status);
@@ -2235,6 +2284,7 @@ BOOLEAN Nvx3dOpenRmFilterSupportedClasses(PVOID HwDeviceExtension,
     return TRUE;
 }
 
+extern int nvx_nvkms_query_fb(unsigned long long out[4]);
 BOOLEAN Nvx3dOpenRmGetUserdLocation(PVOID HwDeviceExtension, ULONG64 token,
     ULONG *aperture, ULONG *attribute)
 {
@@ -2277,16 +2327,12 @@ static BOOLEAN Nvx3dMapOpenRmMemoryKernel(NVOS33_PARAMETERS *api)
 {
     if (!api)
         return FALSE;
-#if defined(NVX_OPENRM_OS_WIN98)
     if (!NvxOpenRmBeginKernelMapOverride(api->length)) {
         api->status = 0x51U; /* NV_ERR_NO_MEMORY */
         return FALSE;
     }
     Nv04MapMemoryKernel(api);
     NvxOpenRmEndKernelMapOverride();
-#else
-    Nv04MapMemoryKernel(api);
-#endif
     return api->status == 0 && api->pLinearAddress != 0;
 }
 
@@ -4717,7 +4763,8 @@ static BOOLEAN Nvx3dOpenGraphicsClientLocked(PNVX_DEVICE_EXTENSION engine,
             opened->ProcessId=(ULONG)(ULONG_PTR)PsGetCurrentProcessId();
             LogStr("NVX [3D-SESSION]: graphics channel opened process_id=");
             LogHex(opened->ProcessId);LogStr(" token=");
-            LogHex(lease->ClientToken);LogStr("\n");
+            LogHex(lease->ClientToken);
+            LogStr(" cpu_va=");LogHex((ULONG64)(ULONG_PTR)backing);LogStr("\n");
         }
     }
     if(!ok) {
@@ -4963,6 +5010,16 @@ static BOOLEAN NvxHwVidStartIOImpl(
     PVIDEO_REQUEST_PACKET RequestPacket
 );
 
+typedef struct _NVX_I386_IO_STACK_CTX {
+    PVOID ext;
+    PVIDEO_REQUEST_PACKET packet;
+    BOOLEAN result;
+} NVX_I386_IO_STACK_CTX;
+static VOID NTAPI NvxHwVidStartIOStackThunk(PVOID p) {
+    NVX_I386_IO_STACK_CTX *c = (NVX_I386_IO_STACK_CTX *)p;
+    c->result = NvxHwVidStartIOImpl(c->ext, c->packet);
+}
+
 BOOLEAN NTAPI HwVidStartIO(
     PVOID HwDeviceExtension,
     PVIDEO_REQUEST_PACKET RequestPacket
@@ -4981,6 +5038,15 @@ BOOLEAN NTAPI HwVidStartIO(
         RequestPacket->IoControlCode == IOCTL_NVX_3D_NVK_WAIT ||
         RequestPacket->IoControlCode == 0x00230810UL) {
         return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
+    }
+
+    {
+        NVX_I386_IO_STACK_CTX ctx;
+        ctx.ext = HwDeviceExtension;
+        ctx.packet = RequestPacket;
+        ctx.result = FALSE;
+        if (nvx_i386_call_expanded(NvxHwVidStartIOStackThunk, &ctx))
+            return ctx.result;
     }
 
     for (slot = 0; slot < NVX_IOCTL_STACK_SLOTS; ++slot) {
@@ -5036,7 +5102,52 @@ static BOOLEAN NvxHwVidStartIOImpl(
     PVIDEO_REQUEST_PACKET RequestPacket
 ) {
 #else
+static BOOLEAN NvxHwVidStartIOImpl(
+    PVOID HwDeviceExtension,
+    PVIDEO_REQUEST_PACKET RequestPacket
+);
+
+typedef LONG (NTAPI *NVX_PFN_EXPAND_KERNEL_STACK_X64)(
+    VOID (NTAPI *)(PVOID), PVOID, SIZE_T);
+typedef struct _NVX_X64_IO_STACK_CTX {
+    PVOID ext;
+    PVIDEO_REQUEST_PACKET packet;
+    BOOLEAN result;
+} NVX_X64_IO_STACK_CTX;
+static VOID NTAPI NvxHwVidStartIOStackThunk(PVOID p) {
+    NVX_X64_IO_STACK_CTX *c = (NVX_X64_IO_STACK_CTX *)p;
+    c->result = NvxHwVidStartIOImpl(c->ext, c->packet);
+}
+
+/* The display mode set runs the whole NVKMS modeset on the caller's win32k
+ * thread; with OpenRM's frame sizes that overflows the 24 KB x64 kernel stack
+ * (STOP 0x7F, double fault). Run it on an expanded stack. */
 BOOLEAN NTAPI HwVidStartIO(
+    PVOID HwDeviceExtension,
+    PVIDEO_REQUEST_PACKET RequestPacket
+) {
+    if (RequestPacket->IoControlCode == 0x0023040CUL) {
+        static WCHAR expandNameBuffer[] = L"KeExpandKernelStackAndCallout";
+        NVX_UNICODE_STRING expandName;
+        NVX_PFN_EXPAND_KERNEL_STACK_X64 expand;
+        expandName.Length = (USHORT)(sizeof(expandNameBuffer) - sizeof(WCHAR));
+        expandName.MaximumLength = sizeof(expandNameBuffer);
+        expandName.Buffer = expandNameBuffer;
+        expand = (NVX_PFN_EXPAND_KERNEL_STACK_X64)
+            MmGetSystemRoutineAddress(&expandName);
+        if (expand) {
+            NVX_X64_IO_STACK_CTX ctx;
+            ctx.ext = HwDeviceExtension;
+            ctx.packet = RequestPacket;
+            ctx.result = FALSE;
+            if (expand(NvxHwVidStartIOStackThunk, &ctx, 0x10000) >= 0)
+                return ctx.result;
+        }
+    }
+    return NvxHwVidStartIOImpl(HwDeviceExtension, RequestPacket);
+}
+
+static BOOLEAN NvxHwVidStartIOImpl(
     PVOID HwDeviceExtension,
     PVIDEO_REQUEST_PACKET RequestPacket
 ) {
@@ -6298,7 +6409,8 @@ BOOLEAN NTAPI HwVidStartIO(
         NvxMdlFlushGartBacking(saved.SystemMdl,FALSE);
         /* Sample the middle of an actual copied rectangle, not a possibly
          * black border. Keep source reads under the entry's Busy lifetime. */
-        samplePixels=s_presentCopyCount<5||s_presentCopyCount%600==0;
+        samplePixels=s_presentCopyCount<5||
+            (NVX_TRACE_HOTPATH&&s_presentCopyCount%600==0);
         if(samplePixels) {
             const NVX_3D_PRESENT_COPY *r=&copies[0];
             ULONG x=r->Width/2U,y=r->Height/2U,j;
@@ -6818,6 +6930,34 @@ BOOLEAN NTAPI HwVidStartIO(
         break;
     }
 
+    case IOCTL_NVX_WDDM_SEGCOPY: {
+        /* WDDM Blt present inside the segment: the copy engine does it (a CPU copy reads video memory through BAR1). */
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        const NVX_WDDM_SEGCOPY *c=(const NVX_WDDM_SEGCOPY *)RequestPacket->InputBuffer;
+        ULONG64 bytes=0,va=0,span;
+        if(!c||RequestPacket->InputBufferLength<sizeof(*c)) {
+            status=ERROR_INSUFFICIENT_BUFFER;break;
+        }
+#if !defined(NVX_NT31) && !defined(NVX_OPENRM_OS_WIN98)
+        if(engine&&engine->GspCopyVerified&&!engine->GspChannelFaulted)
+            va=nvx_openrm_segment_gpu_va(engine,&bytes);
+        if(!va||!c->Lines||c->Lines>0x10000UL||!c->BytesPerLine||c->Pitch<c->BytesPerLine) {
+            status=ERROR_NOT_SUPPORTED;break;
+        }
+        span=(ULONG64)(c->Lines-1)*c->Pitch+c->BytesPerLine;
+        if(span>bytes||c->SrcOffset>bytes-span||c->DstOffset>bytes-span) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        status=NvxGspSubmitCopy2D(engine,va+c->DstOffset,va+c->SrcOffset,c->Pitch,c->Pitch,
+            c->BytesPerLine,c->Lines) ? NO_ERROR : ERROR_DEVICE_NOT_READY;
+#else
+        (void)engine;(void)bytes;(void)va;(void)span;
+        status=ERROR_NOT_SUPPORTED;
+#endif
+        break;
+    }
+
     case IOCTL_NVX_WDDM_FLIP: {
         /* WDDM: scan the primary out in place from the memory segment (SetVidPnSourceAddress). */
         PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
@@ -7308,6 +7448,16 @@ BOOLEAN NTAPI HwVidStartIO(
                 if(end>engine->GspVramMapBytes) end=engine->GspVramMapBytes;
                 caps->VramApertureBytes=end>engine->GspFbFreeBase?
                     end-engine->GspFbFreeBase:0;
+            }
+            /* Report the card's real video memory (RM FB info), not the BAR1
+             * window: a 256 MB BAR1 maps only part of VRAM, as on Linux. */
+            {
+                unsigned long long fb[4];
+                if(nvx_nvkms_query_fb(fb)) {
+                    ULONG64 kib=fb[2]?fb[2]:fb[1];
+                    if(kib>=65536ULL&&kib*1024ULL>caps->VramApertureBytes)
+                        caps->VramApertureBytes=kib*1024ULL;
+                }
             }
             caps->GartBytes=engine->GspGartReady?NVX_GART_TOTAL_BYTES:0;
         }
@@ -9050,14 +9200,63 @@ submit_batch_done:
             retired=channel->CompletedFence>=request.FenceValue;
             tracked=engine->Nvx3dFenceSequence[fenceSlot]==request.FenceValue&&
                     engine->Nvx3dFenceOwner[fenceSlot]==request.ClientToken;
+            /* Another client may have taken the slot record. This channel's
+             * own semaphore page still shows whether the fence completed. */
+            if(!retired&&!tracked&&channel->Virtual&&
+               request.FenceValue<=channel->LastFence&&
+               ((volatile ULONG *)((PUCHAR)channel->Virtual+0x5000))[fenceSlot]==
+                   (ULONG)request.FenceValue) {
+                channel->CompletedFence=request.FenceValue;
+                retired=TRUE;
+            }
         }
         Nvx3dUnlockBuffers();
-        if(!retired&&!tracked) {status=ERROR_INVALID_PARAMETER;break;}
+        if(!retired&&!tracked) {
+            static ULONG s_nvkWaitRejectLogs;
+            if(s_nvkWaitRejectLogs<16U) {
+                s_nvkWaitRejectLogs++;
+                LogStr("NVX [NVK-WAIT]: rejected fence=");LogHex(request.FenceValue);
+                LogStr(" completed=");LogHex(channel?channel->CompletedFence:0);
+                LogStr(" last=");LogHex(channel?channel->LastFence:0);
+                LogStr(" slotSeq=");LogHex(engine->Nvx3dFenceSequence[fenceSlot]);
+                LogStr(" slotOwner=");LogHex(engine->Nvx3dFenceOwner[fenceSlot]);
+                LogStr(" token=");LogHex(request.ClientToken);LogStr("\n");
+            }
+            status=ERROR_INVALID_PARAMETER;break;
+        }
         if(!retired&&
            !NvxGspWaitUserFence(engine,request.FenceValue,request.TimeoutMs)) {
             static ULONG s_nvkWaitFailLogs;
-            /* Timed waits only: TimeoutMs=0 is a completion poll. */
-            if(request.TimeoutMs&&s_nvkWaitFailLogs<24U&&channel&&
+            /* A stall is one client still waiting on the same fence seconds
+             * later, mostly through polls (TimeoutMs=0). Tracked per client:
+             * another client's progress (the compositor) must not reset it. */
+            static struct { ULONG64 token,fence,since,seen; BOOLEAN hit; } s_stall[32];
+            LARGE_INTEGER nowTicks,hz;
+            ULONG k,pick=0;
+            BOOLEAN stalled=FALSE;
+            /* Not declared by the video miniport headers. */
+            extern LARGE_INTEGER NTAPI KeQueryPerformanceCounter(LARGE_INTEGER *);
+            nowTicks=KeQueryPerformanceCounter(&hz);
+            /* One entry per client and fence; the least recently polled
+             * entry is replaced. */
+            for(k=0;k<32U;k++) {
+                if(s_stall[k].token==request.ClientToken&&
+                   s_stall[k].fence==request.FenceValue) {pick=k;break;}
+                if(s_stall[k].seen<s_stall[pick].seen) pick=k;
+            }
+            s_stall[pick].seen=(ULONG64)nowTicks.QuadPart;
+            if(s_stall[pick].token!=request.ClientToken||
+               s_stall[pick].fence!=request.FenceValue) {
+                s_stall[pick].token=request.ClientToken;
+                s_stall[pick].fence=request.FenceValue;
+                s_stall[pick].since=(ULONG64)nowTicks.QuadPart;
+                s_stall[pick].hit=FALSE;
+            } else if(!s_stall[pick].hit&&hz.QuadPart&&
+                      (ULONG64)nowTicks.QuadPart-s_stall[pick].since>
+                          3ULL*(ULONG64)hz.QuadPart) {
+                s_stall[pick].hit=stalled=TRUE;
+            }
+            if(stalled&&s_nvkWaitFailLogs<8U&&channel&&
                channel->Virtual&&channel->UserdOffset) {
                 volatile ULONG *userd=(volatile ULONG *)
                     (channel->UserdMapping?channel->UserdMapping:
@@ -9073,6 +9272,51 @@ submit_batch_done:
                 LogStr(" gpGet=");LogHex(userd[NVX_RM_USERD_GP_GET_OFFSET/4]);
                 LogStr(" gpPut=");LogHex(userd[NVX_RM_USERD_GP_PUT_OFFSET/4]);
                 LogStr(" faulted=");LogHex(channel->Faulted);LogStr("\n");
+                {
+                    volatile ULONG *page=(volatile ULONG *)
+                        ((PUCHAR)channel->Virtual+0x5000);
+                    ULONG k;
+                    LogStr("NVX [NVK-WAIT]: sempage slot=");LogHex(fenceSlot);
+                    for(k=0;k<6U;k++){LogStr(" ");LogHex(page[(fenceSlot+
+                        NVX_3D_FENCE_TRACK_SLOTS-4U+k)%NVX_3D_FENCE_TRACK_SLOTS]);}
+                    LogStr("\n");
+                }
+                {
+                    ULONG i,g=userd[NVX_RM_USERD_GP_GET_OFFSET/4];
+                    volatile ULONG *fifo=(volatile ULONG *)((PUCHAR)channel->Virtual+0x9000);
+                    if(engine->Bar0MmioVirtual&&engine->Bar0Length>=0x401000UL) {
+                        static const ULONG regs[]={0x400700UL,0x400100UL,0x400108UL,
+                            0x002100UL,0x100E2CUL,0x100E30UL,0x100E34UL,0x100E60UL,
+                            0x100A2CUL,0x100A30UL,0x120000UL,0x002200UL,
+                            /* PGRAPH trapped method/data and FE HWW ESR */
+                            0x400704UL,0x400708UL,0x40070CUL,0x400110UL,0x404000UL,0x404600UL};
+                        LogStr("NVX [NVK-WAIT]: regs");
+                        for(i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
+                            LogStr(" ");LogHex(regs[i]);LogStr("=");
+                            LogHex(VideoPortReadRegisterUlong((PULONG)((PUCHAR)engine->Bar0MmioVirtual+regs[i])));
+                        }
+                        LogStr("\n");
+                    }
+                    {
+                        volatile ULONG *nt=(volatile ULONG *)((PUCHAR)channel->Virtual+0xE000);
+                        LogStr("NVX [NVK-WAIT]: errnotif");
+                        for(i=0;i<16U;i++){LogStr(" ");LogHex(nt[i]);}
+                        LogStr("\n");
+                    }
+                    {
+                        extern void nvx_openrm_drain_gsp_events(void);
+                        static BOOLEAN drained;
+                        if(!drained){drained=TRUE;nvx_openrm_drain_gsp_events();}
+                    }
+                    LogStr("NVX [NVK-WAIT]: userd:");
+                    for(i=0;i<0x20U;i++){LogStr(" ");LogHex(userd[i]);}
+                    LogStr("\n");
+                    for(i=0;i<4U;i++){
+                        ULONG idx=(g+i)&0x1FFU;
+                        LogStr("NVX [NVK-WAIT]: gpfifo[");LogHex(idx);LogStr("]=");
+                        LogHex(fifo[idx*2+1]);LogStr(":");LogHex(fifo[idx*2]);LogStr("\n");
+                    }
+                }
             }
             status=ERROR_DEVICE_NOT_READY;break;
         }

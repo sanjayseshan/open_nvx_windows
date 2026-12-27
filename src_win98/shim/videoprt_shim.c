@@ -2720,8 +2720,24 @@ static int NvxShimDispatchMiniportIoctlForProcess(uint32_t ioctlCode,
         *bytesReturned = (uint32_t)statusBlock.Information;
     __sync_lock_release(&g_NvxMiniportDispatchBusy);
     if (!(started && statusBlock.Status == NO_ERROR)) {
-        static uint32_t failLogs;
-        if (failLogs++ < 40U && ioctlCode != 0x00230984UL) {
+        static uint32_t failLogs, waitFails;
+        /* TEMP stall diagnosis: every failed timed wait (not the polls). */
+        if (ioctlCode == 0x00230984UL && inBytes == sizeof(NVX_3D_NVK_WAIT) &&
+            ((NVX_3D_NVK_WAIT *)inBuffer)->TimeoutMs) {
+            static uint32_t timedLogs;
+            const NVX_3D_NVK_WAIT *w = (const NVX_3D_NVK_WAIT *)inBuffer;
+            if (timedLogs++ < 40U) {
+                NvxShimLog("NVX [TIMED-WAIT-FAIL]: ms=");
+                NvxShimLogHex(w->TimeoutMs);
+                NvxShimLog(" fence=");NvxShimLogHex((uint32_t)w->FenceValue);
+                NvxShimLog(" status=");NvxShimLogHex(statusBlock.Status);
+                NvxShimLog(" started=");NvxShimLogHex((uint32_t)started);
+                NvxShimLog("\n");
+            }
+        }
+        /* Fence waits (0x230984) fail routinely while polling: sample them. */
+        if (ioctlCode == 0x00230984UL ? (++waitFails % 2000U) == 0U
+                                      : failLogs++ < 40U) {
             NvxShimLog("NVX [DISPATCH-FAIL]: code=");
             NvxShimLogHex(ioctlCode);
             NvxShimLog(" started=");

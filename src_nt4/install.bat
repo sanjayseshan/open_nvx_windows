@@ -13,6 +13,9 @@ if exist %SystemRoot%\system32\drivers\nvxmp.old del %SystemRoot%\system32\drive
 if exist %SystemRoot%\system32\drivers\nvxmp.sys ren %SystemRoot%\system32\drivers\nvxmp.sys nvxmp.old
 copy nvxmp.sys %SystemRoot%\system32\drivers\nvxmp.sys >nul
 if errorlevel 1 goto copy_failed
+for %%f in (GSP_GA10X.BIN GSP_TU10X.BIN UC_GA10X.BIN UC_TU10X.BIN) do if not exist %%f goto no_package
+for %%f in (GSP_GA10X.BIN GSP_TU10X.BIN UC_GA10X.BIN UC_TU10X.BIN) do copy %%f %SystemRoot%\system32\%%f >nul
+if errorlevel 1 goto copy_failed
 if exist %SystemRoot%\system32\nvxdisp.old del %SystemRoot%\system32\nvxdisp.old
 if exist %SystemRoot%\system32\nvxdisp.dll ren %SystemRoot%\system32\nvxdisp.dll nvxdisp.old
 copy nvxdisp.dll %SystemRoot%\system32\nvxdisp.dll >nul

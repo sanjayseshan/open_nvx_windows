@@ -21,7 +21,7 @@ $(OUT_DIR)/caps64.o: kmd/nvx_wddm_caps.c | $(OUT_DIR)
 	$(CC64) -c $(VIDPN_FLAGS) -D_AMD64_ -DDXGKDDI_INTERFACE_VERSION=0x1052 $(WDK_INC) -o $@ kmd/nvx_wddm_caps.c
 
 $(OUT_DIR)/caps32.o: kmd/nvx_wddm_caps.c | $(OUT_DIR)
-	$(CC32) -c $(VIDPN_FLAGS) -D_X86_ $(WDK_INC) -o $@ kmd/nvx_wddm_caps.c
+	$(CC32) -c $(VIDPN_FLAGS) -D_X86_ -DDXGKDDI_INTERFACE_VERSION=0x1052 $(WDK_INC) -o $@ kmd/nvx_wddm_caps.c
 
 $(OUT_DIR)/vidpn32.o: kmd/nvx_wddm_vidpn.c kmd/nvx_wddm_vidpn.h | $(OUT_DIR)
 	$(CC32) -c $(VIDPN_FLAGS) -D_X86_ $(WDK_INC) -o $@ kmd/nvx_wddm_vidpn.c

@@ -90,6 +90,16 @@ typedef struct NVX_WDDM_SEGMENT {
     uint32_t Memory;      /* out: RM memory handle */
 } NVX_WDDM_SEGMENT;
 
+/* IOCTL_NVX_WDDM_SEGCOPY: pitch-linear rectangle copy, offsets from the segment base. */
+typedef struct NVX_WDDM_SEGCOPY {
+    uint64_t DstOffset;
+    uint64_t SrcOffset;
+    uint32_t Pitch;        /* both surfaces */
+    uint32_t BytesPerLine;
+    uint32_t Lines;
+    uint32_t Reserved;
+} NVX_WDDM_SEGCOPY;
+
 
 /* IOCTL_NVX_WDDM_FLIP input: scan out Width x Height at Offset/Pitch of the RM memory object RmMemory (owned by RmClient). */
 typedef struct NVX_WDDM_FLIP {

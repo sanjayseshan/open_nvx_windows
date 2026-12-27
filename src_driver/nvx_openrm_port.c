@@ -37,6 +37,66 @@ NvU64 portAtomicExDecrementU64(volatile NvU64 *value)
 }
 #endif
 
+#if defined(__i386__)
+/* With x87/SSE code generation off, GCC calls these for 64-bit atomic loads
+ * and stores. Use cmpxchg8b, as Linux does, so ring 0 never touches the
+ * interrupted program's FPU registers. */
+unsigned long long NvxAtomicLoad8(const volatile void *p, int order)
+    __asm__("___atomic_load_8");
+void NvxAtomicStore8(volatile void *p, unsigned long long v, int order)
+    __asm__("___atomic_store_8");
+
+unsigned long long NvxAtomicLoad8(const volatile void *p, int order)
+{
+    (void)order;
+    return __sync_val_compare_and_swap((volatile unsigned long long *)p,
+                                       0ULL, 0ULL);
+}
+
+void NvxAtomicStore8(volatile void *p, unsigned long long v, int order)
+{
+    volatile unsigned long long *q = (volatile unsigned long long *)p;
+    unsigned long long old = *q, seen;
+    (void)order;
+    while ((seen = __sync_val_compare_and_swap(q, old, v)) != old)
+        old = seen;
+}
+
+unsigned char NvxAtomicCompareExchange8(volatile void *p, void *expected,
+    unsigned long long desired, int success, int failure)
+    __asm__("___atomic_compare_exchange_8");
+unsigned char NvxAtomicCompareExchange8(volatile void *p, void *expected,
+    unsigned long long desired, int success, int failure)
+{
+    unsigned long long want = *(unsigned long long *)expected, seen;
+    (void)success; (void)failure;
+    seen = __sync_val_compare_and_swap((volatile unsigned long long *)p,
+                                       want, desired);
+    if (seen == want) return 1;
+    *(unsigned long long *)expected = seen;
+    return 0;
+}
+
+#define NVX_ATOMIC_RMW8(fn, sym, expr)                                       \
+unsigned long long fn(volatile void *p, unsigned long long v, int order)     \
+    __asm__(sym);                                                            \
+unsigned long long fn(volatile void *p, unsigned long long v, int order)     \
+{                                                                            \
+    volatile unsigned long long *q = (volatile unsigned long long *)p;       \
+    unsigned long long old = *q, seen;                                       \
+    (void)order;                                                             \
+    while ((seen = __sync_val_compare_and_swap(q, old, (expr))) != old)      \
+        old = seen;                                                          \
+    return old;                                                              \
+}
+NVX_ATOMIC_RMW8(NvxAtomicExchange8, "___atomic_exchange_8", v)
+NVX_ATOMIC_RMW8(NvxAtomicFetchAdd8, "___atomic_fetch_add_8", old + v)
+NVX_ATOMIC_RMW8(NvxAtomicFetchSub8, "___atomic_fetch_sub_8", old - v)
+NVX_ATOMIC_RMW8(NvxAtomicFetchAnd8, "___atomic_fetch_and_8", old & v)
+NVX_ATOMIC_RMW8(NvxAtomicFetchOr8, "___atomic_fetch_or_8", old | v)
+#undef NVX_ATOMIC_RMW8
+#endif
+
 /* Same public NvPort wrapper layout used by the upstream Windows/Unix OS
  * backends. The XP backend only replaces the underlying native resource. */
 struct PORT_RWLOCK {
@@ -243,8 +303,6 @@ struct PORT_SPINLOCK {
     UCHAR OldIrql;
     UCHAR Created;
     PORT_MEM_ALLOCATOR *Allocator;
-    PVOID OwnerThread;
-    PVOID OwnerCaller;
 };
 NvLength portSyncSpinlockSize = sizeof(struct PORT_SPINLOCK);
 
@@ -1022,25 +1080,8 @@ void portSyncSpinlockAcquire(PORT_SPINLOCK *spinlock)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
     {
-        PVOID cur = NULL;
-#if defined(__x86_64__)
-        __asm__ volatile("movq %%gs:0x188,%0" : "=r"(cur));
-#elif defined(__i386__)
-        __asm__ volatile("movl %%fs:0x124,%0" : "=r"(cur));
-#endif
-        if (cur && spinlock->OwnerThread == cur) {
-            LogStr("NVX [SPINLOCK]: RECURSIVE acquire lock=");
-            LogHex((unsigned long long)(ULONG_PTR)spinlock);
-            LogStr(" first=");
-            LogHex((unsigned long long)(ULONG_PTR)spinlock->OwnerCaller);
-            LogStr(" again=");
-            LogHex((unsigned long long)(ULONG_PTR)__builtin_return_address(0));
-            LogStr("\n");
-        }
         VideoPortAcquireSpinLock(spinlock->Owner, spinlock->Lock,
                                  &spinlock->OldIrql);
-        spinlock->OwnerThread = cur;
-        spinlock->OwnerCaller = __builtin_return_address(0);
     }
 #endif
 }
@@ -1054,7 +1095,6 @@ void portSyncSpinlockRelease(PORT_SPINLOCK *spinlock)
 #if defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
     nvx_rm_assert(__FILE__, __LINE__);
 #else
-    spinlock->OwnerThread = NULL;
     VideoPortReleaseSpinLock(spinlock->Owner, spinlock->Lock,
                              spinlock->OldIrql);
 #endif

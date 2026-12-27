@@ -187,7 +187,8 @@ static NTSTATUS NvxDxgkInitializeShim(void *DriverObject, void *RegistryPath,
 }
 
 /* Hosted XP/OpenRM miniport (src_driver/nvxmp.c) via the VideoPort shim. */
-extern uint32_t NvxMiniportDriverEntry(void *DriverObject, void *RegistryPath) __attribute__((weak));
+/* stdcall: on x86 an undecorated weak reference would silently stay unresolved. */
+extern uint32_t NVX_API NvxMiniportDriverEntry(void *DriverObject, void *RegistryPath) __attribute__((weak));
 extern void nvx_openrm_prereserve_gsp_image(void) __attribute__((weak));
 extern void NvxVpSetDxgkInterface(void *DxgkInterface, void *DeviceHandle, void *Pdo) __attribute__((weak));
 extern uint32_t NvxVpStartAdapter(void) __attribute__((weak));
@@ -433,12 +434,17 @@ static NTSTATUS NVX_API NvxDxgkPatch(void *MiniportDeviceContext, void *Patch)
     return (NTSTATUS)NvxPatchFill(Patch);
 }
 
+extern volatile unsigned int g_NvxDoneFence;
 static NTSTATUS NVX_API NvxDxgkQueryCurrentFence(void *MiniportDeviceContext, uint32_t *CurrentFence)
 {
-    nvx_wddm_serial_puts("NVX-WDDM: QueryCurrentFence\n");
+    nvx_wddm_serial_puts("NVX-WDDM: QueryCurrentFence done=");
+    nvx_wddm_serial_hex(g_NvxDoneFence);
+    nvx_wddm_serial_puts(" submitted=");
+    nvx_wddm_serial_hex(g_NvxWddmFence);
+    nvx_wddm_serial_puts("\n");
     (void)MiniportDeviceContext;
     if (CurrentFence)
-        *CurrentFence = g_NvxWddmFence;
+        *CurrentFence = g_NvxDoneFence; /* completed, not merely submitted */
     return STATUS_SUCCESS;
 }
 
@@ -673,6 +679,9 @@ static NTSTATUS NVX_API NvxDxgkRecommendVidPnTopology(void *MiniportDeviceContex
     long st;
     nvx_wddm_serial_puts("NVX-WDDM: RecommendVidPnTopology\n");
     st = NvxVidPnRecommendTopology(dev ? dev->DxgkInterface : 0, RecommendVidPnTopology);
+    nvx_wddm_serial_puts("NVX-WDDM:   -> st=");
+    nvx_wddm_serial_hex((uint32_t)st);
+    nvx_wddm_serial_puts("\n");
     return (NTSTATUS)st;
 }
 
@@ -712,7 +721,8 @@ static void NVX_API NvxDxgkUnload(void)
     nvx_wddm_serial_puts("NVX-WDDM: Unload\n");
 }
 
-static NTSTATUS NVX_API NvxLog_DispatchIoRequest(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI DispatchIoRequest\n"); return (NTSTATUS)0xC00000BBL; }
+/* x86 is stdcall (the callee pops its arguments): every stub takes exactly what dxgkrnl pushes. */
+static NTSTATUS NVX_API NvxLog_DispatchIoRequest(void *a0, void *a1, void *a2) { (void)a0; (void)a1; (void)a2; nvx_wddm_serial_puts("NVX-WDDM: DDI DispatchIoRequest\n"); return (NTSTATUS)0xC00000BBL; }
 /* HwVidResetHw (src_driver/nvxmp.c) masks GPU interrupts and clears bus master,
  * like the upstream PCI shutdown handler. */
 extern uint8_t NVX_API HwVidResetHw(void *ext, uint32_t cols, uint32_t rows) __attribute__((weak));
@@ -733,8 +743,8 @@ static NTSTATUS NVX_API NvxDxgkSetPowerState(void *MiniportDeviceContext, uint32
     }
     return 0;
 }
-static NTSTATUS NVX_API NvxLog_NotifyAcpiEvent(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI NotifyAcpiEvent\n"); return (NTSTATUS)0xC00000BBL; }
-static NTSTATUS NVX_API NvxLog_ResetDevice(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI ResetDevice\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_NotifyAcpiEvent(void *a0, void *a1, void *a2, void *a3, void *a4) { (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; nvx_wddm_serial_puts("NVX-WDDM: DDI NotifyAcpiEvent\n"); return (NTSTATUS)0xC00000BBL; }
+static NTSTATUS NVX_API NvxLog_ResetDevice(void *a0) { (void)a0; nvx_wddm_serial_puts("NVX-WDDM: DDI ResetDevice\n"); return 0; }
 static NTSTATUS NVX_API NvxLog_QueryInterface(void *ctx, void *qi)
 {
     /* QUERY_INTERFACE: const GUID *InterfaceType; USHORT Size, Version; ... */
@@ -749,24 +759,24 @@ static NTSTATUS NVX_API NvxLog_QueryInterface(void *ctx, void *qi)
     nvx_wddm_serial_puts("\n");
     return (NTSTATUS)0xC00000BBL;
 }
-static NTSTATUS NVX_API NvxLog_ControlEtwLogging(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI ControlEtwLogging\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_GetStandardAllocationDriverData(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI GetStandardAllocationDriverData\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_AcquireSwizzlingRange(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI AcquireSwizzlingRange\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_ReleaseSwizzlingRange(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI ReleaseSwizzlingRange\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_PreemptCommand(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI PreemptCommand\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_SetPalette(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI SetPalette\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_ResetFromTimeout(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI ResetFromTimeout\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_RestartFromTimeout(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI RestartFromTimeout\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_CollectDbgInfo(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI CollectDbgInfo\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_StopCapture(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI StopCapture\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_CreateOverlay(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI CreateOverlay\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_UpdateOverlay(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI UpdateOverlay\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_FlipOverlay(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI FlipOverlay\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_DestroyOverlay(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI DestroyOverlay\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_Render(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI Render\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_ControlEtwLogging(void *a0, void *a1, void *a2) { (void)a0; (void)a1; (void)a2; nvx_wddm_serial_puts("NVX-WDDM: DDI ControlEtwLogging\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_GetStandardAllocationDriverData(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI GetStandardAllocationDriverData\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_AcquireSwizzlingRange(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI AcquireSwizzlingRange\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_ReleaseSwizzlingRange(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI ReleaseSwizzlingRange\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_PreemptCommand(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI PreemptCommand\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_SetPalette(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI SetPalette\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_ResetFromTimeout(void *a0) { (void)a0; nvx_wddm_serial_puts("NVX-WDDM: DDI ResetFromTimeout\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_RestartFromTimeout(void *a0) { (void)a0; nvx_wddm_serial_puts("NVX-WDDM: DDI RestartFromTimeout\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_CollectDbgInfo(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI CollectDbgInfo\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_StopCapture(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI StopCapture\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_CreateOverlay(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI CreateOverlay\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_UpdateOverlay(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI UpdateOverlay\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_FlipOverlay(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI FlipOverlay\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_DestroyOverlay(void *a0) { (void)a0; nvx_wddm_serial_puts("NVX-WDDM: DDI DestroyOverlay\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_Render(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI Render\n"); return 0; }
 static NTSTATUS NVX_API NvxDxgkPresent(void *hContext, void *arg) { (void)hContext; return (NTSTATUS)NvxPresentFill(arg); }
-static NTSTATUS NVX_API NvxLog_LinkDevice(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI LinkDevice\n"); return 0; }
-static NTSTATUS NVX_API NvxLog_SetDisplayPrivateDriverFormat(void) { nvx_wddm_serial_puts("NVX-WDDM: DDI SetDisplayPrivateDriverFormat\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_LinkDevice(void *a0, void *a1, void *a2) { (void)a0; (void)a1; (void)a2; nvx_wddm_serial_puts("NVX-WDDM: DDI LinkDevice\n"); return 0; }
+static NTSTATUS NVX_API NvxLog_SetDisplayPrivateDriverFormat(void *a0, void *a1) { (void)a0; (void)a1; nvx_wddm_serial_puts("NVX-WDDM: DDI SetDisplayPrivateDriverFormat\n"); return 0; }
 
 NTSTATUS NVX_API DriverEntry(void *DriverObject, void *RegistryPath)
 {

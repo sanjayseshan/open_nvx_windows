@@ -3330,7 +3330,6 @@ BOOLEAN NvxGspSubmitNvkExec(PVOID HwDeviceExtension,ULONG64 clientToken,
     PULONG tail;
     PUCHAR scratch;
     ULONG wait,put,entriesTotal,tailSlot,fenceSlot,i,spins;
-    ULONG semaphoreMethod,semaphoreRelease;
     ULONG64 retiredSlotFence;
     if(!dev||!clientToken||!entries||!count||!completedFence||
        !Nvx3dValidateNvkExecEntries(entries,count))
@@ -3351,9 +3350,7 @@ BOOLEAN NvxGspSubmitNvkExec(PVOID HwDeviceExtension,ULONG64 clientToken,
            NVX_RM_USERD_GP_PUT_OFFSET-sizeof(ULONG)||
        !channel->GpfifoEntries||channel->GpfifoEntries>NVX_NVK_TAIL_SLOTS||
        count+1U>=channel->GpfifoEntries||!channel->ClassIds[0]||
-       dev->Nvx3dLastFence>=0xffffffffULL||
-       !NvxGspGetGraphicsSemaphoreRelease(channel->ObjectClasses[0],
-            &semaphoreMethod,&semaphoreRelease)) {
+       dev->Nvx3dLastFence>=0xffffffffULL) {
         LogStr("NVX [NVK-EXEC]: channel unavailable ready=");
         LogHex(channel?channel->Ready:0U);LogStr(" faulted=");
         LogHex(channel?channel->Faulted:0U);LogStr(" openRm=");
@@ -3409,14 +3406,18 @@ BOOLEAN NvxGspSubmitNvkExec(PVOID HwDeviceExtension,ULONG64 clientToken,
     tailVa=channel->GpuVa+NVX_NVK_TAIL_OFFSET+
            (ULONG64)tailSlot*NVX_NVK_TAIL_SLOT_BYTES;
     VideoPortZeroMemory((PVOID)fence,sizeof(ULONG));
-    /* SET_OBJECT(subchannel 0) = 3D class-engine ID, then semaphore release. */
-    tail[0]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(1U<<16);
-    tail[1]=channel->ClassIds[0];
-    tail[2]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(4U<<16)|(semaphoreMethod>>2);
-    tail[3]=(ULONG)(fenceVa>>32);
-    tail[4]=(ULONG)fenceVa;
-    tail[5]=(ULONG)fenceValue;
-    tail[6]=semaphoreRelease;
+    /* Release the fence the way nouveau does on Linux: a host (channel)
+     * semaphore with wait-for-idle, so copy and compute work is complete too,
+     * not only the 3D pipeline. */
+    tail[0]=(NVC56F_DMA_INCR_OPCODE_VALUE<<29)|(5U<<16)|(NVC56F_SEM_ADDR_LO>>2);
+    tail[1]=(ULONG)fenceVa;
+    tail[2]=(ULONG)(fenceVa>>32);
+    tail[3]=(ULONG)fenceValue;
+    tail[4]=0;
+    tail[5]=DRF_DEF(C56F,_SEM_EXECUTE,_OPERATION,_RELEASE)|
+            DRF_DEF(C56F,_SEM_EXECUTE,_RELEASE_WFI,_EN)|
+            DRF_DEF(C56F,_SEM_EXECUTE,_PAYLOAD_SIZE,_32BIT);
+    tail[6]=0;
     tail[7]=0;
     for(i=0;i<NVX_NVK_TAIL_SLOT_BYTES;i+=32U)
         __asm__ __volatile__("clflush %0" : : "m"(*((PUCHAR)tail+i)) : "memory");

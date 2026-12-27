@@ -406,8 +406,8 @@ fi
 if [[ $WANT_NT4 -eq 1 ]]; then
     NT4="$WORK/nt4-x86"
     mkdir -p "$NT4"
-    # GSP firmware is linked into nvxmp.sys; no separate firmware files.
-    for f in nvx_nt4.inf install.bat nvx_nt4_driver.reg nvxmp.sys nvxdisp.dll; do
+    # nvxmp.sys reads the GSP firmware from System32 (NT 4.0 image limit).
+    for f in nvx_nt4.inf install.bat nvx_nt4_driver.reg nvxmp.sys nvxdisp.dll GSP_GA10X.BIN GSP_TU10X.BIN UC_GA10X.BIN UC_TU10X.BIN; do
         copy "$ROOT/dist_nt4/$f" "$NT4/$f"
     done
     mkdir -p "$NT4/3d"

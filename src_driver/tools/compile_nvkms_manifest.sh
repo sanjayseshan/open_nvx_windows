@@ -95,6 +95,9 @@ compile_arch() {
         c_flags+=(-mno-stack-arg-probe)
         c_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
         cxx_flags+=(-mno-sse -mno-sse2 -mno-mmx -mno-3dnow)
+    else
+        c_flags+=(-mno-80387 -mno-mmx -mno-sse)
+        cxx_flags+=(-mno-80387 -mno-mmx -mno-sse)
     fi
 
     local n=0 total=$((${#C_SOURCES[@]} + 1 + ${#CXX_SOURCES[@]}))

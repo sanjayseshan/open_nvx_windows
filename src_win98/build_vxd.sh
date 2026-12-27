@@ -27,7 +27,9 @@ NVX_ENABLE_GR_PROMOTE_PROBE="${NVX_ENABLE_GR_PROMOTE_PROBE:-1}"
 NVX_ENABLE_GR_SUBMISSION_PROBE="${NVX_ENABLE_GR_SUBMISSION_PROBE:-0}"
 NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE="${NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE:-0}"
 CONTAINER_DIR="$OPEN_GPU_DIR/src/nvidia/src/libraries/containers"
-CFLAGS="-m32 -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+# Ring 0 must not touch FPU state (as in Linux): GCC otherwise does 64-bit
+# atomics with x87 fild/fistp, corrupting the interrupted program's registers.
+CFLAGS="-m32 -mno-80387 -mno-mmx -mno-sse -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
 CFLAGS="$CFLAGS ${NVX_WIN98_EXTRA_CFLAGS:-}"
 
 OPENRM_OBJECTS=()
@@ -243,7 +245,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -I"$OPEN_GPU_DIR/src/common/displayport/inc"
         -I"$OPEN_GPU_DIR/src/common/displayport/inc/dptestutil"
     )
-    DPLIB_CXXFLAGS=(-m32 -O2 -ffunction-sections -fdata-sections
+    DPLIB_CXXFLAGS=(-m32 -mno-80387 -mno-mmx -mno-sse -O2 -ffunction-sections -fdata-sections
         -ffreestanding -fno-builtin -fno-stack-protector -fno-rtti
         -fno-exceptions -fno-operator-names -fcheck-new
         -DNDEBUG -D_LANGUAGE_C -DNV_CPU_INTRINSICS_KERNEL
@@ -302,7 +304,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         -I"$OPEN_GPU_DIR/src/nvidia-modeset/src/shaders"
     )
 
-    NVKMS_CFLAGS=(-m32 -O2 -ffunction-sections -fdata-sections
+    NVKMS_CFLAGS=(-m32 -mno-80387 -mno-mmx -mno-sse -O2 -ffunction-sections -fdata-sections
         -ffreestanding -fno-builtin -fno-stack-protector
         -DNDEBUG -D_LANGUAGE_C -D__NO_CTYPE
         -DNV_CPU_INTRINSICS_KERNEL -DNVKMS_INCLUDE_HEADSURFACE=1
@@ -384,6 +386,8 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     # Shared XP adapter sources, built as-is (no Win98 copy of NVKMS OS code).
     $CC $CFLAGS $NVKMS_XP_FLAGS "${NVKMS_XP_INCLUDES[@]}" -c "$ROOT_DIR/src_driver/nvx_nvkms_os.c" -o "$OBJ_DIR/nvx_nvkms_os.o"
     $CC $CFLAGS $NVKMS_XP_FLAGS "${NVKMS_XP_INCLUDES[@]}" -c "$ROOT_DIR/src_driver/nvx_nvkms_rm.c" -o "$OBJ_DIR/nvx_nvkms_rm.o"
+    # Real RM framebuffer size for 3D caps (same query as XP).
+    $CC $CFLAGS $NVKMS_XP_FLAGS "${NVKMS_XP_INCLUDES[@]}" -c "$ROOT_DIR/src_driver/nvx_nvkms_vblank.c" -o "$OBJ_DIR/nvx_nvkms_vblank.o"
     # NT kernel API compatibility shim over the Win98 import table.
     $CC $CFLAGS -c "$SCRIPT_DIR/shim/nt_kernel_win98.c" -o "$OBJ_DIR/nt_kernel_win98.o"
 
@@ -515,6 +519,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
         "$OBJ_DIR/nvxmp.o" "$OBJ_DIR/nvx_gsp.o" \
         "$OBJ_DIR/nvx_gr_context.o" \
         "$OBJ_DIR/nvx_nvkms_os.o" "$OBJ_DIR/nvx_nvkms_rm.o" \
+        "$OBJ_DIR/nvx_nvkms_vblank.o" \
         "$OBJ_DIR/nt_kernel_win98.o" \
         "$OBJ_DIR/nvx_fw.o" "$OBJ_DIR/nvx_rpc.o" "$OBJ_DIR/nvx_seq.o" \
         "$OBJ_DIR/nvx_mmu.o" "$OBJ_DIR/nvx_vbios.o" \

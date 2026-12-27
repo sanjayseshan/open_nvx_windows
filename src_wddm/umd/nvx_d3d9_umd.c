@@ -118,6 +118,7 @@ static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long 
     WriteFile(g_Log, line, (DWORD)n, &w, NULL);
 }
 
+
 /* Generic logging stub: x64 passes the first four arguments in registers, so one signature covers every DDI. */
 /* x86 is stdcall (the callee pops its arguments), so the stub must take exactly what the runtime pushes: every device DDI stubbed here is
  * (HANDLE hDevice, const ARGS *pData). */
@@ -1397,8 +1398,8 @@ static HRESULT APIENTRY NvxUmdSetTextureStageState(HANDLE hDevice, CONST D3DDDIA
     else if (a->Stage < 8 && a->State < 33 && a->State != D3DDDITSS_TEXTUREMAP)
         hr = NvxNineComSetTextureStageState(dev->nine, a->Stage,
             (D3DTEXTURESTAGESTATETYPE)a->State, a->Value);
-    else if (a->Stage >= 8)
-        hr = E_INVALIDARG;
+    /* Only the 8 fixed-function stages have stage states; the runtime still sends some for higher sampler slots, and
+     * failing one makes it drop the rest of the command batch (every following draw). */
     LeaveCriticalSection(&dev->lock);
     return hr;
 }
@@ -1408,10 +1409,14 @@ static HRESULT APIENTRY NvxUmdSetTexture(HANDLE hDevice, UINT stage, HANDLE hTex
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     NVX_UMD_RES *r = (NVX_UMD_RES *)hTex;
     HRESULT hr;
+    UINT slot;
     if (!dev)
         return E_INVALIDARG;
-    if (stage >= 32)
-        return E_INVALIDARG;
+    /* 0-15 pixel samplers, 256 displacement map, 257-260 vertex texture samplers (same numbers as the API). The
+     * runtime unbinds the high ones before the first draw; an error here makes it drop the whole command batch. */
+    slot = stage < 16 ? stage : stage - D3DDMAPSAMPLER + 16;
+    if (slot >= 32)
+        return S_OK;
     EnterCriticalSection(&dev->lock);
     if (r)
         NvxRefreshShared(dev, r);
@@ -1419,7 +1424,7 @@ static HRESULT APIENTRY NvxUmdSetTexture(HANDLE hDevice, UINT stage, HANDLE hTex
         (r && r->kind != NVX_RK_SURF) ?
             (IDirect3DBaseTexture9 *)r->obj : NULL);
     if (SUCCEEDED(hr))
-        dev->tex[stage] = r;
+        dev->tex[slot] = r;
     LeaveCriticalSection(&dev->lock);
     return hr;
 }
