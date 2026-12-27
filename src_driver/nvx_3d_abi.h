@@ -217,6 +217,7 @@ Nvx3dDepthModeForOperation(uint32_t operation)
  * VkDeviceMemory) as a linear GART BO so PRESENT_BATCH can copy from it.
  * The miniport never frees the imported RM object; FREE drops the entry. */
 #define NVX_ESCAPE_3D_IMPORT_RM      0x8022U
+#define NVX_ESCAPE_3D_SHARED_COPY    0x8023U
 #define NVX_3D_MAX_COPY_RECTS 64U
 #define NVX_3D_MAX_UPLOAD_SPANS 64U
 #define NVX_3D_STATUS_SUCCESS            0U
@@ -1481,6 +1482,29 @@ typedef struct NVX_3D_NVK_WAIT {
     uint32_t TimeoutMs;
     uint32_t Status;
 } NVX_3D_NVK_WAIT;
+
+/* IOCTL_NVX_3D_SHARED_COPY: GPU copy between two registered linear GART buffers, possibly of different processes. Both
+ * ids and tokens must be presented; the WDDM UMD passes them to the other process in the shared allocation's private data. */
+typedef struct NVX_3D_SHARED_COPY {
+    uint32_t Size;
+    uint32_t Version;
+    uint64_t SrcBufferId;
+    uint64_t SrcToken;
+    uint64_t DstBufferId;
+    uint64_t DstToken;
+    uint32_t BytesPerLine; /* also both pitches: the surfaces are tightly packed */
+    uint32_t Lines;
+} NVX_3D_SHARED_COPY;
+
+static inline int
+Nvx3dValidateSharedCopy(const NVX_3D_SHARED_COPY *request)
+{
+    return request && request->Size==sizeof(*request) && request->Version==NVX_3D_ABI_VERSION &&
+           request->SrcBufferId && request->SrcToken && request->DstBufferId && request->DstToken &&
+           request->SrcBufferId!=request->DstBufferId && request->BytesPerLine && request->Lines &&
+           !(request->BytesPerLine&3U) && request->BytesPerLine<=16384U*4U && request->Lines<=16384U &&
+           (uint64_t)request->BytesPerLine*request->Lines<=0x04000000ULL;
+}
 
 typedef struct NVX_3D_IMPORT_RM {
     uint32_t Size;

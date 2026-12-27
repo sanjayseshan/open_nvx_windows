@@ -99,6 +99,9 @@ static uint32_t NvxXddmCode(uint32_t esc, const void *pvIn, uint32_t cjIn, uint3
     case NVX_ESCAPE_3D_NVK_WAIT:
         if (cjIn != sizeof(NVX_3D_NVK_WAIT) || cjOut < sizeof(NVX_3D_NVK_WAIT)) return 0;
         return NVX_VIDEO_CTL(0x261);
+    case NVX_ESCAPE_3D_SHARED_COPY:
+        if (cjIn != sizeof(NVX_3D_SHARED_COPY) || cjOut) return 0;
+        return NVX_VIDEO_CTL(0x263);
     case NVX_ESCAPE_3D_IMPORT_RM:
         if (cjIn != sizeof(NVX_3D_IMPORT_RM) || cjOut < sizeof(NVX_3D_IMPORT_RM)) return 0;
         return NVX_VIDEO_CTL(0x262);
@@ -204,7 +207,7 @@ void NvxWddmXddmEscape(NVX_ESCAPE *e, uint32_t privBytes)
     e->status = st;
     if (st == 0)
         e->arg0 = info ? (uint32_t)info : 1u;
-    if (st != 0 || g_NvxXddmLogged < 24) {
+    if ((st != 0 && esc != NVX_ESCAPE_3D_NVK_WAIT) || g_NvxXddmLogged < 24) {   /* a wait timing out is normal */
         g_NvxXddmLogged++;
         nvx_wddm_serial_puts("NVX-WDDM: xddm esc=");
         nvx_wddm_serial_hex(esc);

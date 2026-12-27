@@ -18,4 +18,10 @@ int nvx_nine_is_zink(void);
 int nvx_nine_readback(void *dev9, void *surf9, unsigned w, unsigned h, void *dst, unsigned dstPitch);
 int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch, unsigned head);
 
+/* Surfaces shared between processes: a GPU buffer registered with the miniport (id/token name it there) and GPU copies
+ * between it and an IDirect3DSurface9. to_share: surface -> buffer, else buffer -> surface. */
+void *nvx_share_create(unsigned w, unsigned h, unsigned long long *id, unsigned long long *token);
+void nvx_share_destroy(void *share);
+int nvx_share_copy(void *surf9, void *share, int to_share);
+
 #endif

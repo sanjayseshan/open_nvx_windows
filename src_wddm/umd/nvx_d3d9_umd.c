@@ -11,7 +11,9 @@ extern int g_NvxPgWhy;
 #include <d3d9.h>
 #include <d3dumddi.h>
 #include <stdio.h>
+#include <stddef.h>
 #include "../include/nvx_escape.h"
+#include "../../src_driver/nvx_3d_abi.h"
 
 void NvxLogWs(const char *tag);
 
@@ -94,6 +96,8 @@ static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long 
         return;
     if (g_Log == INVALID_HANDLE_VALUE) {
         HANDLE h = CreateFileA("C:\\nvx_umd.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, NULL);
+        if (h == INVALID_HANDLE_VALUE) /* dwm.exe cannot write to C:\ on Vista once another user created the file */
+            h = CreateFileA("C:\\Users\\Public\\nvx_umd.log", FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_FLAG_WRITE_THROUGH, NULL);
         if (InterlockedCompareExchangePointer(&g_Log, h, INVALID_HANDLE_VALUE) != INVALID_HANDLE_VALUE && h != INVALID_HANDLE_VALUE)
             CloseHandle(h);
     }
@@ -110,9 +114,12 @@ static void NvxUmdLog(const char *fmt_name, unsigned long long a, unsigned long 
     }
     {
         char k[180];
-        CopyMemory(k, "UMD ", 4);
-        CopyMemory(k + 4, line, n);
-        NvxUmdKlog(k, n + 4);
+        DWORD pid = GetCurrentProcessId();
+        int i;
+        CopyMemory(k, "UMD[0000] ", 10);
+        for (i = 0; i < 4; i++) k[4 + i] = "0123456789abcdef"[(pid >> (12 - 4 * i)) & 15];
+        CopyMemory(k + 10, line, n);
+        NvxUmdKlog(k, n + 10);
     }
     line[n++] = '\r'; line[n++] = '\n';
     WriteFile(g_Log, line, (DWORD)n, &w, NULL);
@@ -293,6 +300,7 @@ typedef struct NVX_UMD_ADAPTER {
 
 typedef struct NVX_UMD_ALLOCINFO {
     UINT Type, Width, Height, Format, Bpp, Pitch, SizeBytes, RefreshNum, RefreshDen, SourceId;
+    unsigned long long ShareId, ShareToken;     /* shared surfaces: the creator's GPU buffer (0: none) */
 } NVX_UMD_ALLOCINFO;
 
 enum { NVX_RK_SURF, NVX_RK_TEX, NVX_RK_CUBE, NVX_RK_VOL, NVX_RK_VB, NVX_RK_IB, NVX_RK_SYSMEM };
@@ -303,6 +311,8 @@ typedef struct NVX_UMD_RES {
     UINT count;                         /* sub-resources */
     UINT nAlloc;                        /* kernel allocations (0 or count) */
     D3DKMT_HANDLE hAlloc[NVX_MAX_SUBRES];
+    void *share;                        /* this process's GPU buffer of a shared surface */
+    unsigned long long shareId, shareToken;
     NVX_UMD_ALLOCINFO info[NVX_MAX_SUBRES];
     D3DDDI_RESOURCEFLAGS flags;
     D3DDDIFORMAT format;
@@ -329,10 +339,14 @@ typedef struct NVX_UMD_DEVICE {
     const D3DDDI_DEVICECALLBACKS *cb;
     D3DDDI_DEVICECALLBACKS cbCopy; /* the runtime table may not outlive CreateDevice */
     HANDLE hContext;            /* kernel context created with pfnCreateContextCb */
+    void *cmdBuf;               /* its current command buffer */
+    BOOL redirected;            /* the window surface DWM shares with us was written since the last render */
     IDirect3DDevice9 *nine;
     CRITICAL_SECTION lock;
     D3DVIEWPORT9 vp;
+    RECT scissor;                  /* last DDI scissor rectangle; empty until set */
     UINT frame;
+    UINT sharedFrame;                   /* frame + 1 whose shared surfaces are refreshed */
     NVX_UMD_RES *rt[4];
     NVX_UMD_RES *ds;
     /* user-memory streams / indices */
@@ -340,12 +354,13 @@ typedef struct NVX_UMD_DEVICE {
     UINT umStride[NVX_MAX_STREAMS];
     IDirect3DVertexBuffer9 *umVb[NVX_MAX_STREAMS];
     UINT umVbSize[NVX_MAX_STREAMS];
+    UINT umVbPos[NVX_MAX_STREAMS];
     NVX_UMD_RES *stream[NVX_MAX_STREAMS];
     UINT streamOff[NVX_MAX_STREAMS], streamStride[NVX_MAX_STREAMS];
     const BYTE *umIndices;
     UINT umIndexSize;
     IDirect3DIndexBuffer9 *umIb;
-    UINT umIbSize;
+    UINT umIbSize, umIbPos;
     D3DFORMAT umIbFmt;
     NVX_UMD_RES *indices;
     UINT indexStride;
@@ -610,12 +625,63 @@ static void NvxCopyRowsFromKm(BYTE *dst, UINT dpitch, const BYTE *src, UINT spit
         NvxStreamRead(dst + (SIZE_T)y * dpitch, src + (SIZE_T)y * spitch, rowBytes);
 }
 
+/* Miniport copy-engine transfer between two processes' buffers of the same shared surface. */
+static BOOL NvxSharedKmCopy(unsigned long long src, unsigned long long srcToken, unsigned long long dst,
+                            unsigned long long dstToken, UINT bytesPerLine, UINT lines)
+{
+    struct { NVX_ESCAPE h; NVX_3D_SHARED_COPY c; } m;
+    NVX_KMT_ESCAPE e;
+    if (g_KmtState != 1 || !g_KmtEscape)
+        return FALSE;
+    ZeroMemory(&m, sizeof(m));
+    m.h.magic = NVX_ESC_MAGIC;
+    m.h.op = NVX_ESC_XDDM;
+    m.h.arg0 = NVX_ESCAPE_3D_SHARED_COPY;
+    m.h.arg1 = sizeof(m.c);
+    m.c.Size = sizeof(m.c);
+    m.c.Version = NVX_3D_ABI_VERSION;
+    m.c.SrcBufferId = src;
+    m.c.SrcToken = srcToken;
+    m.c.DstBufferId = dst;
+    m.c.DstToken = dstToken;
+    m.c.BytesPerLine = bytesPerLine;
+    m.c.Lines = lines;
+    ZeroMemory(&e, sizeof(e));
+    e.hAdapter = g_KmtAdapter;
+    e.pPrivateDriverData = &m;
+    e.PrivateDriverDataSize = sizeof(m);
+    return g_KmtEscape(&e) == 0 && m.h.status == 0;
+}
+
+/* A shared surface has no CPU-visible allocation (dxgkrnl rejects that): its content lives in the creator's GPU buffer.
+ * The creator copies between that buffer and its texture; an opener goes through its own buffer and the copy engine. */
+static void NvxSyncShared(NVX_UMD_RES *r, BOOL toNine)
+{
+    const NVX_UMD_ALLOCINFO *n = &r->info[0];
+    BOOL ok;
+    static LONG fails;
+    if (!r->opened)
+        ok = nvx_share_copy(r->surf[0], r->share, !toNine);
+    else if (toNine)
+        ok = NvxSharedKmCopy(n->ShareId, n->ShareToken, r->shareId, r->shareToken, r->w[0] * 4, r->h[0]) &&
+             nvx_share_copy(r->surf[0], r->share, 0);
+    else
+        ok = nvx_share_copy(r->surf[0], r->share, 1) &&
+             NvxSharedKmCopy(r->shareId, r->shareToken, n->ShareId, n->ShareToken, r->w[0] * 4, r->h[0]);
+    if (!ok && InterlockedIncrement(&fails) <= 8)
+        NvxUmdLog("shared surface copy failed opened/toNine", r->opened, toNine);
+}
+
 /* Allocation -> Nine (toNine) or Nine -> allocation, every sub-resource. */
 static void NvxSyncKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, BOOL toNine)
 {
     UINT i;
     if (!r->nAlloc)
         return;
+    if (r->share) {
+        NvxSyncShared(r, toNine);
+        return;
+    }
     for (i = 0; i < r->nAlloc; i++) {
         void *kp;
         NVX_MAP m;
@@ -705,6 +771,8 @@ static HRESULT NvxUmdCreateKm(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_CRE
         n->RefreshNum = a->RefreshRate.Numerator;
         n->RefreshDen = a->RefreshRate.Denominator ? a->RefreshRate.Denominator : 1000;
         n->SourceId = a->Flags.Primary ? a->VidPnSourceId : (UINT)-1;
+        n->ShareId = r->share ? r->shareId : 0;
+        n->ShareToken = r->share ? r->shareToken : 0;
         ai[i].pPrivateDriverData = n;
         ai[i].PrivateDriverDataSize = sizeof(*n);
         ai[i].VidPnSourceId = a->VidPnSourceId;
@@ -877,6 +945,10 @@ static HRESULT NvxUmdCreateNine(NVX_UMD_DEVICE *dev, NVX_UMD_RES *r, D3DDDIARG_C
 static void NvxUmdFreeNine(NVX_UMD_RES *r)
 {
     UINT i;
+    if (r->share) {
+        nvx_share_destroy(r->share);
+        r->share = NULL;
+    }
     for (i = 0; i < NVX_MAX_SUBRES; i++) {
         if (r->surf[i]) { IDirect3DSurface9_Release(r->surf[i]); r->surf[i] = NULL; }
         if (r->vol[i]) { IDirect3DVolume9_Release(r->vol[i]); r->vol[i] = NULL; }
@@ -904,6 +976,11 @@ static HRESULT APIENTRY NvxUmdCreateResource(HANDLE hDevice, D3DDDIARG_CREATERES
     hr = dev->nine ? NvxUmdCreateNine(dev, r, a) : E_FAIL;
     if (SUCCEEDED(hr) && (a->Flags.Primary || a->Flags.SharedResource ||
                           (a->Flags.RenderTarget && !a->Flags.Texture && r->kind == NVX_RK_SURF))) {
+        if (a->Flags.SharedResource && a->SurfCount == 1 && r->surf[0] && NvxUmdBpp(a->Format) == 32) {
+            r->share = nvx_share_create(r->w[0], r->h[0], &r->shareId, &r->shareToken);
+            if (!r->share)
+                NvxUmdLog("shared surface: no GPU buffer", r->w[0], r->h[0]);
+        }
         hr = NvxUmdCreateKm(dev, r, a);
         if (SUCCEEDED(hr))
             NvxUmdTrackKm(dev, r, TRUE);
@@ -977,6 +1054,11 @@ static HRESULT APIENTRY NvxUmdOpenResource(HANDLE hDevice, D3DDDIARG_OPENRESOURC
         r->levels = 1;
         IDirect3DTexture9_GetSurfaceLevel(t, 0, &r->surf[0]);
         r->kmNewer = TRUE;
+        if (r->info[0].ShareId && a->NumAllocations == 1 && NvxUmdBpp(r->format) == 32) {
+            r->share = nvx_share_create(r->w[0], r->h[0], &r->shareId, &r->shareToken);
+            if (!r->share)
+                NvxUmdLog("opened surface: no GPU buffer", r->w[0], r->h[0]);
+        }
         NvxUmdTrackKm(dev, r, TRUE);
     }
     LeaveCriticalSection(&dev->lock);
@@ -1217,6 +1299,8 @@ static HRESULT APIENTRY NvxUmdBlt(HANDLE hDevice, CONST D3DDDIARG_BLT *a)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
     NvxRefreshShared(dev, s);
+    if (d->opened && d->share && !GetModuleHandleA("dwm.exe"))
+        dev->redirected = TRUE;
     if (s->surf[a->SrcSubResourceIndex] && d->surf[a->DstSubResourceIndex] && d->pool == D3DPOOL_DEFAULT &&
         (s->pool == D3DPOOL_DEFAULT)) {
         hr = IDirect3DDevice9_StretchRect(dev->nine, s->surf[a->SrcSubResourceIndex], &a->SrcRect,
@@ -1472,6 +1556,8 @@ static HRESULT APIENTRY NvxUmdSetScissorRect(HANDLE hDevice, CONST RECT *rc)
         return E_INVALIDARG;
     EnterCriticalSection(&dev->lock);
     hr = IDirect3DDevice9_SetScissorRect(dev->nine, rc);
+    if (SUCCEEDED(hr))
+        dev->scissor = *rc;
     LeaveCriticalSection(&dev->lock);
     return hr;
 }
@@ -1492,7 +1578,14 @@ static HRESULT APIENTRY NvxUmdSetRenderTarget(HANDLE hDevice, CONST D3DDDIARG_SE
                                    r ? r->surf[a->SubResourceIndex] : NULL);
     if (SUCCEEDED(hr))
         dev->rt[a->RenderTargetIndex] = r;
-    /* Nine resets the viewport on SetRenderTarget; the runtime sends its own afterwards. */
+    /* Nine (the D3D9 API) resets viewport and scissor when target 0 changes, but at the DDI they persist and the runtime need not
+     * send them again: without this, DWM's draws were stretched over the whole target on Vista. */
+    if (SUCCEEDED(hr) && a->RenderTargetIndex == 0) {
+        if (dev->vp.Width && dev->vp.Height)
+            NvxNineComSetViewport(dev->nine, &dev->vp);
+        if (dev->scissor.right > dev->scissor.left && dev->scissor.bottom > dev->scissor.top)
+            IDirect3DDevice9_SetScissorRect(dev->nine, &dev->scissor);
+    }
     LeaveCriticalSection(&dev->lock);
     if (FAILED(hr))
         NvxUmdLog("SetRenderTarget FAIL", (unsigned long long)(unsigned)hr, a->RenderTargetIndex);
@@ -1793,11 +1886,15 @@ static void NvxSafeCopyUm(void *dst, const void *src, SIZE_T bytes)
 }
 
 /* Upload user-memory streams covering vertices [0, endVertex). */
+/* User-pointer geometry is streamed through a ring: append with NOOVERWRITE and discard only on wrap. A discard per draw
+ * makes wined3d/Zink allocate a new buffer each time until the batch is submitted. */
+#define NVX_UM_RING (1024u * 1024u)
 static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
 {
     UINT s;
     for (s = 0; s < NVX_MAX_STREAMS; s++) {
-        UINT bytes;
+        UINT bytes, off;
+        DWORD flags = D3DLOCK_NOOVERWRITE;
         void *p;
         if (!dev->umStream[s])
             continue;
@@ -1805,7 +1902,7 @@ static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
         if (!bytes)
             bytes = dev->umStride[s];
         if (dev->umVbSize[s] < bytes) {
-            UINT sz = bytes < 65536 ? 65536 : bytes * 2;
+            UINT sz = bytes < NVX_UM_RING / 2 ? NVX_UM_RING : bytes * 2;
             if (dev->umVb[s])
                 IDirect3DVertexBuffer9_Release(dev->umVb[s]);
             dev->umVb[s] = NULL;
@@ -1814,24 +1911,34 @@ static void NvxBindUmStreams(NVX_UMD_DEVICE *dev, UINT endVertex)
                                                            D3DPOOL_DEFAULT, &dev->umVb[s], NULL)))
                 continue;
             dev->umVbSize[s] = sz;
+            dev->umVbPos[s] = 0;
+            flags = D3DLOCK_DISCARD;
         }
-        if (SUCCEEDED(IDirect3DVertexBuffer9_Lock(dev->umVb[s], 0, bytes, &p, D3DLOCK_DISCARD))) {
+        off = (dev->umVbPos[s] + 15u) & ~15u;
+        if (off + bytes > dev->umVbSize[s] || off + bytes < off) {
+            off = 0;
+            flags = D3DLOCK_DISCARD;
+        }
+        if (SUCCEEDED(IDirect3DVertexBuffer9_Lock(dev->umVb[s], off, bytes, &p, flags))) {
             NvxSafeCopyUm(p, dev->umStream[s], bytes);
             IDirect3DVertexBuffer9_Unlock(dev->umVb[s]);
+            dev->umVbPos[s] = off + bytes;
         }
-        IDirect3DDevice9_SetStreamSource(dev->nine, s, dev->umVb[s], 0, dev->umStride[s]);
+        IDirect3DDevice9_SetStreamSource(dev->nine, s, dev->umVb[s], off, dev->umStride[s]);
     }
 }
 
-static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSize, UINT count)
+static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSize, UINT count, UINT *first)
 {
     UINT bytes = count * indexSize;
     D3DFORMAT f = indexSize == 4 ? D3DFMT_INDEX32 : D3DFMT_INDEX16;
     void *p;
+    UINT off;
+    DWORD flags = D3DLOCK_NOOVERWRITE;
     if (!src || !bytes)
         return FALSE;
     if (dev->umIbSize < bytes || dev->umIbFmt != f) {
-        UINT sz = bytes < 65536 ? 65536 : bytes * 2;
+        UINT sz = bytes < NVX_UM_RING / 2 ? NVX_UM_RING : bytes * 2;
         if (dev->umIb)
             IDirect3DIndexBuffer9_Release(dev->umIb);
         dev->umIb = NULL;
@@ -1841,9 +1948,17 @@ static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSiz
             return FALSE;
         dev->umIbSize = sz;
         dev->umIbFmt = f;
+        dev->umIbPos = 0;
     }
-    if (FAILED(IDirect3DIndexBuffer9_Lock(dev->umIb, 0, bytes, &p, D3DLOCK_DISCARD)))
+    off = (dev->umIbPos + 3u) & ~3u;
+    if (!off || off + bytes > dev->umIbSize || off + bytes < off) {
+        off = 0;
+        flags = D3DLOCK_DISCARD;
+    }
+    if (FAILED(IDirect3DIndexBuffer9_Lock(dev->umIb, off, bytes, &p, flags)))
         return FALSE;
+    dev->umIbPos = off + bytes;
+    *first = off / indexSize;
     NvxSafeCopyUm(p, src, bytes);
     IDirect3DIndexBuffer9_Unlock(dev->umIb);
     IDirect3DDevice9_SetIndices(dev->nine, dev->umIb);
@@ -1853,6 +1968,14 @@ static BOOL NvxBindUmIndices(NVX_UMD_DEVICE *dev, const BYTE *src, UINT indexSiz
 static void NvxPreDraw(NVX_UMD_DEVICE *dev)
 {
     UINT i;
+    /* Surfaces this process shares out may be written by another process at any time, and can be sampled without a
+     * SetTexture DDI (state blocks): bring all of them up to date at the first draw of each frame. */
+    if (dev->sharedFrame != dev->frame + 1) {
+        dev->sharedFrame = dev->frame + 1;
+        for (i = 0; i < dev->kmCount; i++)
+            if (dev->kmList[i]->share && !dev->kmList[i]->opened)
+                NvxRefreshShared(dev, dev->kmList[i]);
+    }
     for (i = 0; i < 32; i++)
         if (dev->tex[i] && dev->tex[i]->nAlloc)
             NvxRefreshShared(dev, dev->tex[i]);
@@ -1913,8 +2036,8 @@ static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive(HANDLE hDevice, CONST D3DDDIA
     NvxBindUmStreams(dev, (UINT)((INT)a->MinIndex + a->BaseVertexIndex) + a->NumVertices);
     if (dev->umIndices) {
         UINT cnt = NvxVertexCount(a->PrimitiveType, a->PrimitiveCount);
-        NvxBindUmIndices(dev, dev->umIndices + (SIZE_T)a->StartIndex * dev->umIndexSize, dev->umIndexSize, cnt);
         start = 0;
+        NvxBindUmIndices(dev, dev->umIndices + (SIZE_T)a->StartIndex * dev->umIndexSize, dev->umIndexSize, cnt, &start);
     }
     hr = IDirect3DDevice9_DrawIndexedPrimitive(dev->nine, a->PrimitiveType, a->BaseVertexIndex, a->MinIndex, a->NumVertices,
                                                start, a->PrimitiveCount);
@@ -1929,6 +2052,7 @@ static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive2(HANDLE hDevice, CONST D3DDDI
     NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     UINT stride, cnt;
     INT base;
+    UINT first = 0;
     HRESULT hr = E_FAIL;
     (void)flags;
     if (!dev || !a)
@@ -1939,8 +2063,8 @@ static HRESULT APIENTRY NvxUmdDrawIndexedPrimitive2(HANDLE hDevice, CONST D3DDDI
     cnt = NvxVertexCount(a->PrimitiveType, a->PrimitiveCount);
     NvxPreDraw(dev);
     NvxBindUmStreams(dev, (UINT)((INT)a->MinIndex + base) + a->NumVertices);
-    if (NvxBindUmIndices(dev, (const BYTE *)indices + a->StartIndexOffset, indexSize, cnt))
-        hr = IDirect3DDevice9_DrawIndexedPrimitive(dev->nine, a->PrimitiveType, base, a->MinIndex, a->NumVertices, 0,
+    if (NvxBindUmIndices(dev, (const BYTE *)indices + a->StartIndexOffset, indexSize, cnt, &first))
+        hr = IDirect3DDevice9_DrawIndexedPrimitive(dev->nine, a->PrimitiveType, base, a->MinIndex, a->NumVertices, first,
                                                    a->PrimitiveCount);
     NvxPostDraw(dev, hr);
     LeaveCriticalSection(&dev->lock);
@@ -2108,18 +2232,33 @@ static HRESULT APIENTRY NvxUmdFlush(HANDLE hDevice)
     EnterCriticalSection(&dev->lock);
     NvxWriteBackAll(dev);
     dev->frame++;
+    if (dev->redirected && dev->cmdBuf && dev->cb && dev->cb->pfnRenderCb) {
+        /* The pixels are already in the surface (GPU copy, waited for). The runtime adds its present history token
+         * to this submission, which tells DWM the window changed. */
+        D3DDDICB_RENDER r;
+        HRESULT hr;
+        ZeroMemory(&r, sizeof(r));
+        *(UINT *)dev->cmdBuf = 0;
+        r.CommandLength = sizeof(UINT);
+        r.hContext = dev->hContext;
+        hr = dev->cb->pfnRenderCb(dev->hRtDevice, &r);
+        if (SUCCEEDED(hr) && r.pNewCommandBuffer)
+            dev->cmdBuf = r.pNewCommandBuffer;
+        dev->redirected = FALSE;
+    }
     LeaveCriticalSection(&dev->lock);
     return S_OK;
 }
 
-/* Queries: only EVENT is advertised. Nine renders synchronously enough that an event is signalled
- * as soon as it is issued. */
-typedef struct NVX_UMD_QUERY { D3DDDIQUERYTYPE type; } NVX_UMD_QUERY;
+/* Queries: only EVENT is advertised. The runtime uses it to keep the application from running frames ahead of the
+ * GPU, so it must complete only when the GPU really has: reporting it done at once let queued batches (and their
+ * system memory) grow until a 2 GB guest ran out. */
+typedef struct NVX_UMD_QUERY { D3DDDIQUERYTYPE type; IDirect3DQuery9 *q9; } NVX_UMD_QUERY;
 
 static HRESULT APIENTRY NvxUmdCreateQuery(HANDLE hDevice, D3DDDIARG_CREATEQUERY *a)
 {
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
     NVX_UMD_QUERY *q;
-    (void)hDevice;
     if (!a)
         return E_INVALIDARG;
     NvxUmdLog("CreateQuery type", a->QueryType, 0);
@@ -2129,29 +2268,57 @@ static HRESULT APIENTRY NvxUmdCreateQuery(HANDLE hDevice, D3DDDIARG_CREATEQUERY 
     if (!q)
         return E_OUTOFMEMORY;
     q->type = a->QueryType;
+    if (dev && dev->nine) {
+        EnterCriticalSection(&dev->lock);
+        if (FAILED(IDirect3DDevice9_CreateQuery(dev->nine, D3DQUERYTYPE_EVENT, &q->q9)))
+            q->q9 = NULL;
+        LeaveCriticalSection(&dev->lock);
+    }
     a->hQuery = (HANDLE)q;
     return S_OK;
 }
 
 static HRESULT APIENTRY NvxUmdDestroyQuery(HANDLE hDevice, HANDLE hQuery)
 {
-    (void)hDevice;
-    if (hQuery)
-        HeapFree(GetProcessHeap(), 0, hQuery);
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_QUERY *q = (NVX_UMD_QUERY *)hQuery;
+    if (!q)
+        return S_OK;
+    if (q->q9 && dev) {
+        EnterCriticalSection(&dev->lock);
+        IDirect3DQuery9_Release(q->q9);
+        LeaveCriticalSection(&dev->lock);
+    }
+    HeapFree(GetProcessHeap(), 0, q);
     return S_OK;
 }
 
 static HRESULT APIENTRY NvxUmdIssueQuery(HANDLE hDevice, CONST D3DDDIARG_ISSUEQUERY *a)
 {
-    (void)hDevice; (void)a;
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_QUERY *q = a ? (NVX_UMD_QUERY *)a->hQuery : NULL;
+    if (dev && q && q->q9 && a->Flags.End) {
+        EnterCriticalSection(&dev->lock);
+        IDirect3DQuery9_Issue(q->q9, D3DISSUE_END);
+        LeaveCriticalSection(&dev->lock);
+    }
     return S_OK;
 }
 
 static HRESULT APIENTRY NvxUmdGetQueryData(HANDLE hDevice, CONST D3DDDIARG_GETQUERYDATA *a)
 {
-    (void)hDevice;
+    NVX_UMD_DEVICE *dev = (NVX_UMD_DEVICE *)hDevice;
+    NVX_UMD_QUERY *q = a ? (NVX_UMD_QUERY *)a->hQuery : NULL;
+    HRESULT hr = S_OK;
     if (!a)
         return E_INVALIDARG;
+    if (dev && q && q->q9) {
+        EnterCriticalSection(&dev->lock);
+        hr = IDirect3DQuery9_GetData(q->q9, NULL, 0, D3DGETDATA_FLUSH);
+        LeaveCriticalSection(&dev->lock);
+        if (hr == S_FALSE)
+            return S_FALSE;
+    }
     if (a->pData)
         *(BOOL *)a->pData = TRUE;
     return S_OK;
@@ -2215,9 +2382,20 @@ static HRESULT APIENTRY NvxUmdPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT *a
                     }
                     NvxKmUnlock(dev, d, dsub);
                 }
-            } else if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, NULL, 0, head)) {
-                NvxGpuPresentDone = TRUE;   /* destination chosen by the KMD: the head 0 primary */
-                s->nineNewer = FALSE;
+            } else if (GetModuleHandleA("dwm.exe")) {
+                /* The compositor's full-screen chain: no destination in the call, the KMD uses the head's primary. */
+                if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, NULL, 0, head)) {
+                    NvxGpuPresentDone = TRUE;
+                    s->nineNewer = FALSE;
+                }
+            } else if (s->nAlloc && SUCCEEDED(NvxKmLock(dev, s, ssub, FALSE, &p)) && p) {
+                /* An application window: fill its own back buffer and let DxgkDdiPresent place it (DstRect and the
+                 * window's clip list are only known there). */
+                if (nvx_nine_present_gpu(dev->nine, s->surf[ssub], w, h, p, s->info[ssub].Pitch, head)) {
+                    NvxGpuPresentDone = TRUE;
+                    s->nineNewer = FALSE;
+                }
+                NvxKmUnlock(dev, s, ssub);
             }
             LeaveCriticalSection(&dev->lock);
             {
@@ -2385,6 +2563,7 @@ static HRESULT APIENTRY NvxUmdStateSet(HANDLE hDevice, D3DDDIARG_STATESET *a)
 
 static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE *a)
 {
+    D3DDDI_DEVICEFUNCS funcs;
     D3DDDI_DEVICEFUNCS *f;
     NVX_UMD_DEVICE *dev;
     NvxUmdLog("CreateDevice", (unsigned long long)(ULONG_PTR)hAdapter, a ? a->Interface : 0);
@@ -2420,7 +2599,10 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
         HeapFree(GetProcessHeap(), 0, dev);
         return E_FAIL;
     }
-    f = a->pDeviceFuncs;
+    /* The header's table is the Windows 7 one; Vista's ends before the DXVA-HD
+     * entries. Fill a full-size copy and hand back only what the runtime has
+     * room for (writing the rest corrupts it and device creation fails). */
+    f = &funcs;
     ZeroMemory(f, sizeof(*f));
     if (dev->cb && dev->cb->pfnCreateContextCb) {
         D3DDDICB_CREATECONTEXT cc;
@@ -2430,6 +2612,7 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
         NvxUmdLog("CreateContext hr", (unsigned long long)(unsigned)hr, (unsigned long long)(ULONG_PTR)cc.hContext);
         if (SUCCEEDED(hr)) {
             dev->hContext = cc.hContext;
+            dev->cmdBuf = cc.pCommandBuffer;
             a->pCommandBuffer = cc.pCommandBuffer;
             a->CommandBufferSize = cc.CommandBufferSize;
             a->pAllocationList = cc.pAllocationList;
@@ -2562,7 +2745,11 @@ static HRESULT APIENTRY NvxUmdCreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVI
     f->pfnResolveSharedResource = (void *)NvxUmd_pfnResolveSharedResource;
     f->pfnDestroyDevice = NvxUmdDestroyDevice;
     a->hDevice = (HANDLE)dev;
-    return S_OK;
+    memcpy(a->pDeviceFuncs, &funcs,
+            dev->adapter->version >= D3D_UMD_INTERFACE_VERSION_WIN7
+                ? sizeof(funcs)
+                : offsetof(D3DDDI_DEVICEFUNCS, pfnCreateVideoProcessor));
+     return S_OK;
 }
 
 static HRESULT APIENTRY NvxUmdCloseAdapter(HANDLE hAdapter)
@@ -2627,7 +2814,9 @@ static void NvxFillD3D9Caps(D3DCAPS9 *c)
     ZeroMemory(c, sizeof(*c));
     c->DeviceType = D3DDEVTYPE_HAL;
     c->AdapterOrdinal = 0;
-    c->Caps = D3DCAPS_READ_SCANLINE;
+    /* DDI-only bit 0x40 (DirectDraw's "can blit"): d3d9 passes the driver's Caps through, and without it Vista's d3d9 treats the
+     * adapter as having no hardware blits, never creates the fullscreen primary and dereferences NULL in SetDisplayMode. */
+    c->Caps = D3DCAPS_READ_SCANLINE | 0x00000040;
     c->Caps2 = D3DCAPS2_CANAUTOGENMIPMAP | D3DCAPS2_DYNAMICTEXTURES | D3DCAPS2_FULLSCREENGAMMA | D3DCAPS2_CANMANAGERESOURCE |
                0x80000000L /* D3DCAPS2_CANSHARERESOURCE: D3D9Ex shared surfaces, needed by DWM */;
     c->Caps3 = D3DCAPS3_ALPHA_FULLSCREEN_FLIP_OR_DISCARD | D3DCAPS3_COPY_TO_VIDMEM | D3DCAPS3_COPY_TO_SYSTEMMEM | D3DCAPS3_LINEAR_TO_SRGB_PRESENTATION;

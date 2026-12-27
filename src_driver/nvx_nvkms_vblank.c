@@ -25,7 +25,7 @@ static void NvxVblankProc(NVDispEvoRec *pDispEvo, NVVBlankCallbackPtr pCb)
         nvx_wddm_vblank_hook(pCb->apiHead);
 }
 
-/* Returns 1 when a real vblank callback is registered for the (active) head. */
+/* Returns 1 when a real vblank callback is registered for the (active) head, -1 when RM rejected it. */
 int nvx_nvkms_vblank_register(unsigned head)
 {
     NVDevEvoPtr pDevEvo;
@@ -46,6 +46,22 @@ int nvx_nvkms_vblank_register(unsigned head)
         }
     }
     ok = g_NvxVblankCb[head] != NULL;
+    if (ok) {   /* NVKMS hands back a callback record even when RM rejected NV9010_VBLANK_CALLBACK; its handle tells. */
+        FOR_ALL_EVO_DEVS(pDevEvo) {
+            NVDispEvoPtr pDispEvo;
+            NvU32 i;
+            FOR_ALL_EVO_DISPLAYS(pDispEvo, i, pDevEvo) {
+                if (head < pDevEvo->numApiHeads && nvApiHeadIsActive(pDispEvo, head) &&
+                    pDispEvo->apiHeadState[head].rmVBlankCallbackHandle == 0) {
+                    nvApiHeadUnregisterVBlankCallback(pDispEvo, g_NvxVblankCb[head]);
+                    g_NvxVblankCb[head] = NULL;
+                    ok = -1;
+                }
+                break;
+            }
+            break;
+        }
+    }
     nvx_nvkms_lock_leave();
     return ok;
 }

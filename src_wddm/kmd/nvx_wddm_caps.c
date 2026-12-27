@@ -96,7 +96,7 @@ void NvxNoteGpuPresent(unsigned long long off)
     unsigned head;
     for (head = 0; head < 2; head++)
         if (off == g_PrimOff[head]) {
-            InterlockedIncrement(&g_GpuPresentPending[head]);
+            InterlockedExchange(&g_GpuPresentPending[head], 1);  /* a flag, not a count: flips never consume it */
             return;
         }
 }
@@ -598,17 +598,21 @@ static void NvxDbg(const char *a, ULONGLONG v)
 }
 
 #define NVX_PRIV_MAGIC 0x5850564Eu /* 'NVPX' */
+#define NVX_PRESENT_RECTS 32
 typedef struct NVX_PRIV {
     UINT magic, flags;
     void *src, *dst;
     ULONGLONG srcOff, dstOff;
     INT sl, st, sr, sb, dl, dt;
+    UINT srcPitch, srcW, srcH;      /* source allocation layout (a window's back buffer is smaller than the primary) */
+    UINT dstPitch, dstW, dstH;      /* destination layout: the primary, or a redirected window surface */
+    UINT nRects;                    /* visible parts of the destination; 0 = the whole of DstRect */
+    RECT rects[NVX_PRESENT_RECTS];
 } NVX_PRIV;
 #define NVX_DMA_BYTES 16
 
 long NvxPresentFill(void *arg)
 {
-    { static LONG nPf; if (InterlockedIncrement(&nPf) <= 40) NvxDbg("NVX-TDR: present t_ms=", KeQueryInterruptTime() / 10000); }
     DXGKARG_PRESENT *p = (DXGKARG_PRESENT *)arg;
     UINT *d = (UINT *)p->pDmaBuffer;
     NVX_PRIV *priv = (NVX_PRIV *)p->pDmaBufferPrivateData;
@@ -674,6 +678,20 @@ long NvxPresentFill(void *arg)
     }
     priv->sl = p->SrcRect.left; priv->st = p->SrcRect.top; priv->sr = p->SrcRect.right; priv->sb = p->SrcRect.bottom;
     priv->dl = p->DstRect.left; priv->dt = p->DstRect.top;
+    if (priv->src) {
+        const NVX_ALLOCINFO *si = (const NVX_ALLOCINFO *)priv->src;
+        priv->srcPitch = si->Pitch; priv->srcW = si->Width; priv->srcH = si->Height;
+    }
+    if (priv->dst) {
+        const NVX_ALLOCINFO *di = (const NVX_ALLOCINFO *)priv->dst;
+        priv->dstPitch = di->Pitch; priv->dstW = di->Width; priv->dstH = di->Height;
+    }
+    if (p->SubRectCnt && p->SubRectCnt <= NVX_PRESENT_RECTS && p->pDstSubRects) {
+        UINT r;
+        priv->nRects = p->SubRectCnt;
+        for (r = 0; r < p->SubRectCnt; r++)
+            priv->rects[r] = p->pDstSubRects[r];
+    }
     d[0] = 0x4E565850u; d[1] = p->Flags.Value; d[2] = d[3] = 0;
     if (p->PatchLocationListOutSize >= 2) {
         D3DDDI_PATCHLOCATIONLIST *o = p->pPatchLocationListOut;
@@ -684,6 +702,25 @@ long NvxPresentFill(void *arg)
     }
     p->pDmaBuffer = (UCHAR *)p->pDmaBuffer + NVX_DMA_BYTES;
     p->pDmaBufferPrivateData = (UCHAR *)p->pDmaBufferPrivateData + sizeof(NVX_PRIV);
+    return 0;
+}
+
+/* DxgkDdiRender: the UMD renders through the escape channel, so a render submission carries no work. It exists because
+ * the D3D9 runtime attaches its present history token to it, which is how DWM learns that a window surface changed.
+ * Emit an empty DMA buffer; SubmitCommand completes its fence at once. */
+long NvxRenderFill(void *arg)
+{
+    DXGKARG_RENDER *p = (DXGKARG_RENDER *)arg;
+    if (p->DmaSize < NVX_DMA_BYTES || p->DmaBufferPrivateDataSize < sizeof(NVX_PRIV))
+        return (long)0xC01E0001L; /* STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER */
+    zero(p->pDmaBufferPrivateData, sizeof(NVX_PRIV));
+    /* A present record with no flags: it goes through the present worker like any blit, so its fence is reported after
+     * those of the presents queued before it (dxgkrnl requires fences to complete in order). */
+    ((NVX_PRIV *)p->pDmaBufferPrivateData)->magic = NVX_PRIV_MAGIC;
+    zero(p->pDmaBuffer, NVX_DMA_BYTES);
+    p->pDmaBuffer = (UCHAR *)p->pDmaBuffer + NVX_DMA_BYTES;
+    p->pDmaBufferPrivateData = (UCHAR *)p->pDmaBufferPrivateData + sizeof(NVX_PRIV);
+    p->MultipassOffset = 0;
     return 0;
 }
 
@@ -756,9 +793,10 @@ static BOOLEAN APIENTRY NvxSyncSignal(PVOID ctx)
 
 extern int NvxVpQueueJob(void (*fn)(void *), void *ctx);
 extern int NvxVpSegmentCopy(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned bytesPerLine, unsigned lines);
+extern int NvxVpSegmentCopy2(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned srcPitch, unsigned bytesPerLine, unsigned lines);
 extern unsigned NvxVpScanoutUpload(unsigned head, unsigned w, unsigned h, const unsigned char *base, unsigned pitch, unsigned top, unsigned bottom);
 
-typedef struct { void *iface; UINT fence; NVX_PRIV p; } NVX_JOBCTX;
+typedef struct { void *iface; UINT fence; NVX_PRIV p;  } NVX_JOBCTX;
 
 static void NvxSignalFenceNow(void *iface, UINT fence)
 {
@@ -767,14 +805,9 @@ static void NvxSignalFenceNow(void *iface, UINT fence)
     c.iface = iface;
     c.fence = fence;
     {
-        static LONG nSig;
         LONG st = -1;
         if (iface)
             st = ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(iface, 7))(*(HANDLE *)((UCHAR *)iface + 8), NvxSyncSignal, &c, 0, &ret);
-        if (InterlockedIncrement(&nSig) <= 40) {
-            NvxDbg("NVX-TDR: t_ms=", KeQueryInterruptTime() / 10000); NvxDbg("NVX-TDR: signal fence=", fence);
-            NvxDbg("NVX-TDR:   sync st,ret=", ((ULONGLONG)(ULONG)st << 8) | ret);
-        }
     }
 }
 
@@ -890,6 +923,44 @@ void NvxRefreshAll(void)
     }
 }
 
+/* A Present blit between two 32bpp surfaces of the segment: DstRect, clipped to the visible parts dxgkrnl listed, by the
+ * copy engine (CPU if that is unavailable). *top and *bottom give the destination rows written. */
+static void NvxBltRects(const NVX_PRIV *p, ULONGLONG srcOff, ULONGLONG dstOff, UINT pitch, UINT W, UINT H, INT *top, INT *bottom)
+{
+    INT w = p->sr - p->sl, h = p->sb - p->st, y;
+    UINT sp = p->srcPitch ? p->srcPitch : pitch;
+    UINT sw = p->srcPitch ? p->srcW : W, sh = p->srcPitch ? p->srcH : H;
+    UINT nr = p->nRects ? p->nRects : 1, r;
+    *top = (INT)H; *bottom = 0;
+    if (w <= 0 || h <= 0 || !NvxSegOk(srcOff, (ULONGLONG)sp * sh) || !NvxSegOk(dstOff, (ULONGLONG)pitch * H))
+        return;
+    for (r = 0; r < nr; r++) {
+        INT x0 = p->dl, y0 = p->dt, x1 = p->dl + w, y1 = p->dt + h, sx, sy, cw, ch;
+        if (p->nRects) {
+            if (p->rects[r].left > x0) x0 = p->rects[r].left;
+            if (p->rects[r].top > y0) y0 = p->rects[r].top;
+            if (p->rects[r].right < x1) x1 = p->rects[r].right;
+            if (p->rects[r].bottom < y1) y1 = p->rects[r].bottom;
+        }
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (INT)W) x1 = (INT)W;
+        if (y1 > (INT)H) y1 = (INT)H;
+        sx = p->sl + (x0 - p->dl); sy = p->st + (y0 - p->dt); cw = x1 - x0; ch = y1 - y0;
+        if (cw <= 0 || ch <= 0 || sx < 0 || sy < 0 || (UINT)(sx + cw) > sw || (UINT)(sy + ch) > sh)
+            continue;
+        if (!g_SegVram || !NvxVpSegmentCopy2(dstOff + (ULONGLONG)y0 * pitch + (ULONGLONG)x0 * 4,
+                                             srcOff + (ULONGLONG)sy * sp + (ULONGLONG)sx * 4,
+                                             pitch, sp, (UINT)cw * 4, (UINT)ch))
+            for (y = 0; y < ch; y++)
+                NvxStreamCopy(NvxVPtr(dstOff, 0) + (ULONGLONG)(y0 + y) * pitch + (ULONGLONG)x0 * 4,
+                              NvxVPtr(srcOff, 0) + (ULONGLONG)(sy + y) * sp + (ULONGLONG)sx * 4,
+                              (SIZE_T)cw * 4);
+        if (y0 < *top) *top = y0;
+        if (y1 > *bottom) *bottom = y1;
+    }
+}
+
 static void NvxPresentJob(void *ctx)
 {
     NVX_JOBCTX *j = (NVX_JOBCTX *)ctx;
@@ -901,7 +972,7 @@ static void NvxPresentJob(void *ctx)
     fl.Value = p->flags & 0x1FFFFFFFu;
     if (g_SegVa) {
         UINT head;
-        INT w = p->sr - p->sl, h = p->sb - p->st, y;
+        INT w = p->sr - p->sl, h = p->sb - p->st;
         if (InterlockedIncrement(&jn) <= 8) {
             NvxDbg("NVX-WDDM: job flags=", p->flags);
             NvxDbg("NVX-WDDM:   srcOff=", srcOff);
@@ -949,24 +1020,17 @@ static void NvxPresentJob(void *ctx)
             pitch = pi->Pitch; W = pi->Width; H = pi->Height;
             if (fl.Blt && dstOff == g_PrimOff[head]) {
                 BOOLEAN gpuDone = FALSE;
-                if (g_GpuPresentPending[head] > 0) {
-                    InterlockedDecrement(&g_GpuPresentPending[head]);
+                /* Only a full-screen source can be the frame the GPU already put there; a window's blit must run. */
+                if ((!p->srcPitch || (p->srcW == W && p->srcH == H)) &&
+                    InterlockedExchange(&g_GpuPresentPending[head], 0))
                     gpuDone = TRUE;
-                }
-                if (!gpuDone && w > 0 && h > 0 && p->sl >= 0 && p->st >= 0 && p->dl >= 0 && p->dt >= 0 &&
-                    (UINT)(p->sl + w) <= W && (UINT)(p->st + h) <= H && (UINT)(p->dl + w) <= W && (UINT)(p->dt + h) <= H &&
-                    NvxSegOk(srcOff, (ULONGLONG)pitch * H) && NvxSegOk(dstOff, (ULONGLONG)pitch * H)) {
-                    if (!g_SegVram || !NvxVpSegmentCopy(dstOff + (ULONGLONG)p->dt * pitch + (ULONGLONG)p->dl * 4,
-                                                      srcOff + (ULONGLONG)p->st * pitch + (ULONGLONG)p->sl * 4,
-                                                      pitch, (UINT)w * 4, (UINT)h))
-                    for (y = 0; y < h; y++)
-                        NvxStreamCopy(NvxVPtr(dstOff, 0) + (ULONGLONG)(p->dt + y) * pitch + (ULONGLONG)p->dl * 4,
-                                      NvxVPtr(srcOff, 0) + (ULONGLONG)(p->st + y) * pitch + (ULONGLONG)p->sl * 4,
-                                      (SIZE_T)w * 4);
-                    if (g_SegVram)
+                if (!gpuDone) {
+                    INT top, bottom;
+                    NvxBltRects(p, srcOff, dstOff, pitch, W, H, &top, &bottom);
+                    if (g_SegVram || bottom <= top)
                         ;   /* the destination primary is the scanout */
                     else if (InterlockedCompareExchange(&g_NeedFull[head], 0, 1) == 1 ||
-                        !NvxVpScanoutUpload(head, W, H, NvxVPtr(dstOff, 0), pitch, (UINT)p->dt, (UINT)(p->dt + h)))
+                        !NvxVpScanoutUpload(head, W, H, NvxVPtr(dstOff, 0), pitch, (UINT)top, (UINT)bottom))
                         NvxRefreshAllHead(head);
                 }
                 break;
@@ -980,6 +1044,11 @@ static void NvxPresentJob(void *ctx)
                 break;
             }
         }
+    }
+    if (g_SegVa && fl.Blt && p->dstPitch && (p->flags & (0x80000000u | 0x20000000u)) &&
+        !(g_PrimInfo[0] && dstOff == g_PrimOff[0]) && !(g_PrimInfo[1] && dstOff == g_PrimOff[1])) {
+        INT top, bottom;
+        NvxBltRects(p, srcOff, dstOff, p->dstPitch, p->dstW, p->dstH, &top, &bottom);
     }
     NvxSignalFenceNow(j->iface, j->fence);
     ExFreePoolWithTag(j, NVX_TAG);
@@ -1055,9 +1124,6 @@ UINT NvxSubmitCommandComplete(void *iface, void *arg)
         (NVX_PRIV *)((UCHAR *)s->pDmaBufferPrivateData + s->DmaBufferPrivateDataSubmissionStartOffset) : NULL;
     UINT fence = s->SubmissionFenceId;
     LONG n = InterlockedIncrement(&g_SubmitCount);
-    if (n <= 40) {
-        NvxDbg("NVX-TDR: t_ms=", KeQueryInterruptTime() / 10000); NvxDbg("NVX-TDR: submit fence=", fence);
-    }
     if (n <= 12) {
         NvxDbg("NVX-WDDM: submit n=", n);
         NvxDbg("NVX-WDDM:   magic=", priv ? priv->magic : 0);
@@ -1078,6 +1144,49 @@ UINT NvxSubmitCommandComplete(void *iface, void *arg)
     }
     NvxSignalFenceNow(iface, fence);
     return fence;
+}
+
+/* DxgkDdiPreemptCommand. Nothing runs on a hardware queue here: every submission is finished by the present worker in
+ * order. So a preemption request is answered from that same queue, after all earlier submissions have completed, with
+ * DXGK_INTERRUPT_DMA_PREEMPTED. dxgkrnl waits for that notification; without it the scheduler stops for good. */
+typedef struct { void *iface; UINT preemptId; } NVX_PREEMPT_CTX;
+
+static BOOLEAN APIENTRY NvxSyncPreempted(PVOID ctx)
+{
+    NVX_PREEMPT_CTX *c = (NVX_PREEMPT_CTX *)ctx;
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA n;
+    zero(&n, sizeof(n));
+    n.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
+    n.DmaPreempted.PreemptionFenceId = c->preemptId;
+    n.DmaPreempted.LastCompletedFenceId = g_NvxDoneFence;
+    ((DXGKCB_NOTIFY_INTERRUPT)NVX_CB(c->iface, 14))(*(HANDLE *)((UCHAR *)c->iface + 8), &n);
+    ((DXGKCB_QUEUE_DPC)NVX_CB(c->iface, 4))(*(HANDLE *)((UCHAR *)c->iface + 8));
+    return TRUE;
+}
+
+static void NvxPreemptJob(void *ctx)
+{
+    NVX_PREEMPT_CTX *c = (NVX_PREEMPT_CTX *)ctx;
+    BOOLEAN ret = FALSE;
+    ((DXGKCB_SYNCHRONIZE_EXECUTION)NVX_CB(c->iface, 7))(*(HANDLE *)((UCHAR *)c->iface + 8), NvxSyncPreempted, c, 0, &ret);
+    ExFreePoolWithTag(c, NVX_TAG);
+}
+
+long NvxPreemptCommandQueue(void *iface, void *arg)
+{
+    const DXGKARG_PREEMPTCOMMAND *p = (const DXGKARG_PREEMPTCOMMAND *)arg;
+    NVX_PREEMPT_CTX *c;
+    if (!iface || !p)
+        return (long)0xC000000DL;
+    c = (NVX_PREEMPT_CTX *)ExAllocatePoolWithTag(NonPagedPool, sizeof(*c), NVX_TAG);
+    if (!c)
+        return (long)0xC0000017L;
+    c->iface = iface; c->preemptId = p->PreemptionFenceId;
+    if (!NvxVpQueueJob(NvxPreemptJob, c)) {
+        ExFreePoolWithTag(c, NVX_TAG);
+        return (long)0xC0000001L;
+    }
+    return 0;
 }
 
 /* Vertical blank. dxgkrnl's D3DKMTWaitForVerticalBlankEvent (IDXGIOutput::WaitForVBlank, timed by DWM against a 75 ms limit) needs
@@ -1161,9 +1270,6 @@ long NvxFillScanLine(void *out)
 
 void NvxNotifyDpc(void *iface)
 {
-    static LONG nDpc;
-    if (InterlockedIncrement(&nDpc) <= 40)
-        NvxDbg("NVX-TDR: DpcForIsr n=", nDpc);
     if (iface)
         ((DXGKCB_NOTIFY_DPC)NVX_CB(iface, 15))(*(HANDLE *)((UCHAR *)iface + 8));
 }

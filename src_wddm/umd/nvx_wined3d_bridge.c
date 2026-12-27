@@ -68,6 +68,14 @@ static struct nvx_chain g_Chains[NVX_MAX_HEADS];
 static IDirect3DSurface9 *g_Readback;
 static unsigned g_ReadbackW, g_ReadbackH;
 int g_NvxPgWhy;
+typedef void (CDECL *PFN_NVX_GL_CB)(unsigned texture, unsigned level, void *arg);
+typedef void (CDECL *PFN_NVX_SURFACE_GL)(IDirect3DSurface9 *, BOOL write, PFN_NVX_GL_CB, void *);
+typedef void *(WINAPI *PFN_NVX_SHARE_CREATE)(unsigned, unsigned, unsigned long long *, unsigned long long *);
+typedef void (WINAPI *PFN_NVX_SHARE_DESTROY)(void *);
+typedef int (WINAPI *PFN_NVX_SHARE_COPY)(void *, unsigned texture, unsigned level, int to_share);
+static PFN_NVX_SHARE_CREATE g_ShareCreate;
+static PFN_NVX_SHARE_DESTROY g_ShareDestroy;
+static PFN_NVX_SHARE_COPY g_ShareCopy;
 
 static void nvx_lock(void)
 {
@@ -150,6 +158,9 @@ static void nvx_find_icd_locked(void)
     g_IcdChecked = 1;
     g_SetTarget = (PFN_NVX_SET_PRESENT_TARGET)GetProcAddress(icd, "NvxWglSetPresentTarget");
     g_LastResult = (PFN_NVX_LAST_PRESENT_RESULT)GetProcAddress(icd, "NvxWglLastPresentResult");
+    g_ShareCreate = (PFN_NVX_SHARE_CREATE)GetProcAddress(icd, "NvxWglShareCreate");
+    g_ShareDestroy = (PFN_NVX_SHARE_DESTROY)GetProcAddress(icd, "NvxWglShareDestroy");
+    g_ShareCopy = (PFN_NVX_SHARE_COPY)GetProcAddress(icd, "NvxWglShareCopy");
 #if !defined(_WIN64)
     /* The 32-bit ICD exports its stdcall functions with @n decoration. */
     if (!g_SetTarget)
@@ -299,6 +310,48 @@ static struct nvx_chain *nvx_chain_for(IDirect3DDevice9 *dev, unsigned head, uns
     c->w = w;
     c->h = h;
     return c;
+}
+
+void *nvx_share_create(unsigned w, unsigned h, unsigned long long *id, unsigned long long *token)
+{
+    void *s = NULL;
+    nvx_lock();
+    nvx_find_icd_locked();
+    if (g_ShareCreate && g_ShareDestroy && g_ShareCopy)
+        s = g_ShareCreate(w, h, id, token);
+    nvx_unlock();
+    return s;
+}
+
+void nvx_share_destroy(void *share)
+{
+    if (share && g_ShareDestroy)
+        g_ShareDestroy(share);
+}
+
+struct nvx_share_op { void *share; int to_share, ok; };
+
+static void CDECL nvx_share_cb(unsigned texture, unsigned level, void *arg)
+{
+    struct nvx_share_op *op = arg;
+    op->ok = g_ShareCopy(op->share, texture, level, op->to_share);
+}
+
+int nvx_share_copy(void *surf9, void *share, int to_share)
+{
+    static PFN_NVX_SURFACE_GL surface_gl;
+    struct nvx_share_op op;
+    if (!surf9 || !share || !g_ShareCopy)
+        return 0;
+    if (!surface_gl)
+        surface_gl = (PFN_NVX_SURFACE_GL)GetProcAddress(g_WineD3D9, "NvxD3D9SurfaceGL");
+    if (!surface_gl)
+        return 0;
+    op.share = share;
+    op.to_share = to_share;
+    op.ok = 0;
+    surface_gl((IDirect3DSurface9 *)surf9, !to_share, nvx_share_cb, &op);
+    return op.ok;
 }
 
 int nvx_nine_present_gpu(void *dev9, void *surf9, unsigned w, unsigned h, void *dstUserVa, unsigned dstPitch,

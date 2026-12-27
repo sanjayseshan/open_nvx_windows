@@ -580,6 +580,37 @@ static BOOL run_test(const char *exe, const char *args, const char *label,
     return result == 0;
 }
 
+/* One-shot diagnostic switches for the benchmark process only: NAME=VALUE lines
+   in env-once.txt are set in this process and inherited by the child. */
+static void apply_env_once(void)
+{
+    static const char path[] = "C:\\test_accel\\win98\\env-once.txt";
+    char text[512], *line, *end, *value;
+    DWORD got = 0;
+    BOOL (WINAPI *set_env)(LPCSTR, LPCSTR) = (BOOL (WINAPI *)(LPCSTR, LPCSTR))
+        GetProcAddress(GetModuleHandleA("KERNEL32.dll"), "SetEnvironment" "VariableA");
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (!set_env || file == INVALID_HANDLE_VALUE)
+        return;
+    ReadFile(file, text, sizeof(text) - 1, &got, NULL);
+    CloseHandle(file);
+    DeleteFileA(path);
+    text[got] = 0;
+    for (line = text; *line; line = end) {
+        for (end = line; *end && *end != '\r' && *end != '\n'; end++)
+            ;
+        while (*end == '\r' || *end == '\n')
+            *end++ = 0;
+        value = strchr(line, '=');
+        if (!value)
+            continue;
+        *value++ = 0;
+        set_env(line, value);
+        report("[WIN98-GFX-TEST] env "); report(line); report("="); report(value); report("\r\n");
+    }
+}
+
 static void launch_3dmark03_once(void)
 {
     static const char exe[] =
@@ -601,6 +632,7 @@ static void launch_3dmark03_once(void)
        before the benchmark performs its own game-test capability filtering. */
     run_test("nine_d3d9.exe", "", "WINED3D-D3D9-PRECHECK", 60000);
     report("[WIN98-GFX-TEST] launching 3DMark03 with D9Switcher WineD3D route\r\n");
+    apply_env_once();
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
     startup.cb = sizeof(startup);

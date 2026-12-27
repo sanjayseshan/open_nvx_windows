@@ -310,8 +310,14 @@ static void NvxVpModeJob(void *ctx)
         NvxVpEnsureMode(1, 2560, 1440);
     {   /* hook NVKMS' real vblank callback to DXGK CRTC_VSYNC */
         unsigned h;
-        for (h = 0; h < (g_NvxSecReady ? 2u : 1u); h++)
-            if (nvx_nvkms_vblank_register(h)) NvxVsyncRealRegistered(h);
+        for (h = 0; h < (g_NvxSecReady ? 2u : 1u); h++) {
+            int rv = nvx_nvkms_vblank_register(h);
+            if (rv > 0) NvxVsyncRealRegistered(h);
+            else {
+                nvx_wddm_serial_puts("NVX-WDDM: vblank registration failed, result="); nvx_wddm_serial_hex((unsigned long long)(long long)rv);
+                nvx_wddm_serial_puts("\n");
+            }
+        }
     }
     {   /* real framebuffer size from RM (not yet reported as a DXGK segment: nothing backs it) */
         unsigned long long fb[4];
@@ -437,7 +443,9 @@ uint32_t NvxVpStartAdapter(void)
 /* MAP_VIDEO_MEMORY / SCANOUT_UPLOAD), i.e. the XDDM interface.               */
 /* ------------------------------------------------------------------------ */
 uint32_t NvxVpStartIo(void *Vrp);
-typedef struct { uint32_t Status; uint64_t Information; } NVX_SB;
+/* Must match the miniport's STATUS_BLOCK: Information is pointer-sized, so on
+ * x86 it sits at offset 4, not at the 8 a uint64_t would take. */
+typedef struct { uint32_t Status; uintptr_t Information; } NVX_SB;
 typedef struct { uint32_t IoControlCode; NVX_SB *StatusBlock; void *In; uint32_t InLen; void *Out; uint32_t OutLen; } NVX_VRP;
 #define NVX_IOCTL_QUERY_AVAIL_MODES 0x00230400u
 #define NVX_IOCTL_SET_CURRENT_MODE  0x0023040Cu
@@ -558,12 +566,17 @@ static int NvxVpEnsureMode(uint32_t head, uint32_t w, uint32_t h)
 
 #define NVX_IOCTL_WDDM_SEGCOPY      0x002308C8u
 /* Copy-engine rectangle copy inside the VRAM segment (NVX_WDDM_SEGCOPY). Returns 1 when done. */
-int NvxVpSegmentCopy(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned bytesPerLine, unsigned lines)
+int NvxVpSegmentCopy2(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned srcPitch, unsigned bytesPerLine, unsigned lines)
 {
     struct { uint64_t Dst, Src; uint32_t Pitch, Bpl, Lines, Reserved; } c;
     uint64_t info = 0;
-    c.Dst = dstOff; c.Src = srcOff; c.Pitch = pitch; c.Bpl = bytesPerLine; c.Lines = lines; c.Reserved = 0;
+    c.Dst = dstOff; c.Src = srcOff; c.Pitch = pitch; c.Bpl = bytesPerLine; c.Lines = lines; c.Reserved = srcPitch;
     return NvxVpIoctl(0, NVX_IOCTL_WDDM_SEGCOPY, &c, sizeof(c), 0, 0, &info) == VP_NO_ERROR;
+}
+
+int NvxVpSegmentCopy(unsigned long long dstOff, unsigned long long srcOff, unsigned pitch, unsigned bytesPerLine, unsigned lines)
+{
+    return NvxVpSegmentCopy2(dstOff, srcOff, pitch, 0, bytesPerLine, lines);
 }
 
 #define NVX_IOCTL_WDDM_FLIP         0x00230878u
@@ -653,6 +666,7 @@ static void __stdcall NvxVpPoll(void *Ctx)
             NvxPollTick();
     }
 }
+
 
 /* Watchdog: reports a miniport IOCTL that never returns, or a stalled present queue. */
 static void __stdcall NvxVpWatchdog(void *Ctx)

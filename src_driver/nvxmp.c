@@ -5184,6 +5184,7 @@ static BOOLEAN NvxHwVidStartIOImpl(
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_NVK_EXEC &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_NVK_WAIT &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_IMPORT_RM &&
+       RequestPacket->IoControlCode!=IOCTL_NVX_3D_SHARED_COPY &&
        RequestPacket->IoControlCode!=IOCTL_NVX_3D_MAP_BUFFER &&
        /* OpenRM RM-API calls (~8 per frame under NVK) and cursor move/shape:
           one serial line each cost ~80% of a Win98 guest's CPU (the 16550
@@ -6935,24 +6936,28 @@ static BOOLEAN NvxHwVidStartIOImpl(
         PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
             (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
         const NVX_WDDM_SEGCOPY *c=(const NVX_WDDM_SEGCOPY *)RequestPacket->InputBuffer;
-        ULONG64 bytes=0,va=0,span;
+        ULONG64 bytes=0,va=0,span,srcSpan;
+        ULONG srcPitch;
         if(!c||RequestPacket->InputBufferLength<sizeof(*c)) {
             status=ERROR_INSUFFICIENT_BUFFER;break;
         }
 #if !defined(NVX_NT31) && !defined(NVX_OPENRM_OS_WIN98)
         if(engine&&engine->GspCopyVerified&&!engine->GspChannelFaulted)
             va=nvx_openrm_segment_gpu_va(engine,&bytes);
-        if(!va||!c->Lines||c->Lines>0x10000UL||!c->BytesPerLine||c->Pitch<c->BytesPerLine) {
+        if(!va||!c->Lines||c->Lines>0x10000UL||!c->BytesPerLine||c->Pitch<c->BytesPerLine||
+           (c->Reserved&&c->Reserved<c->BytesPerLine)) {
             status=ERROR_NOT_SUPPORTED;break;
         }
+        srcPitch=c->Reserved?c->Reserved:c->Pitch; /* source pitch; 0 = same as destination */
         span=(ULONG64)(c->Lines-1)*c->Pitch+c->BytesPerLine;
-        if(span>bytes||c->SrcOffset>bytes-span||c->DstOffset>bytes-span) {
+        srcSpan=(ULONG64)(c->Lines-1)*srcPitch+c->BytesPerLine;
+        if(span>bytes||srcSpan>bytes||c->SrcOffset>bytes-srcSpan||c->DstOffset>bytes-span) {
             status=ERROR_INVALID_PARAMETER;break;
         }
-        status=NvxGspSubmitCopy2D(engine,va+c->DstOffset,va+c->SrcOffset,c->Pitch,c->Pitch,
+        status=NvxGspSubmitCopy2D(engine,va+c->DstOffset,va+c->SrcOffset,srcPitch,c->Pitch,
             c->BytesPerLine,c->Lines) ? NO_ERROR : ERROR_DEVICE_NOT_READY;
 #else
-        (void)engine;(void)bytes;(void)va;(void)span;
+        (void)engine;(void)bytes;(void)va;(void)span;(void)srcSpan;(void)srcPitch;
         status=ERROR_NOT_SUPPORTED;
 #endif
         break;
@@ -9013,6 +9018,69 @@ submit_batch_done:
     /* NVK-style raw submit. Pushbuffers are already in the client's GPU VA
      * space, so this only validates framing/ranges and appends GPFIFO entries;
      * the validated NVC0 batch path above is unchanged. */
+    case IOCTL_NVX_3D_SHARED_COPY: {
+        PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
+            (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;
+        NVX_3D_SHARED_COPY request;
+        NVX_3D_USER_BUFFER_ENTRY src,dst;
+        PNVX_3D_USER_BUFFER_ENTRY se,de;
+        NVX_GPU_COPY_RECT rect;
+        ULONG64 srcVa=0,dstVa=0,fence=0,bytes;
+        ULONG pendingSlot=0,copySlot=0;
+        BOOLEAN reserved,copied=FALSE;
+        if(!RequestPacket->InputBuffer||RequestPacket->OutputBufferLength||
+           RequestPacket->InputBufferLength!=sizeof(request)) {
+            status=ERROR_INVALID_PARAMETER;break;
+        }
+        VideoPortMoveMemory(&request,RequestPacket->InputBuffer,sizeof(request));
+        if(!Nvx3dValidateSharedCopy(&request)) {status=ERROR_INVALID_PARAMETER;break;}
+        bytes=(ULONG64)request.BytesPerLine*request.Lines;
+        if(engine) Nvx3dReapPendingCopies(engine);
+        if(!engine||!engine->GspCopyVerified||engine->GspChannelFaulted||
+           !engine->OpenRmLifecycleState||!Nvx3dLockBuffers()) {
+            status=ERROR_NOT_SUPPORTED;break;
+        }
+        se=Nvx3dFindBuffer(engine,request.SrcBufferId);
+        de=Nvx3dFindBuffer(engine,request.DstBufferId);
+        if(!se||!de||se->Busy||de->Busy||
+           se->ClientToken!=request.SrcToken||de->ClientToken!=request.DstToken||
+           se->Usage!=NVX_3D_USAGE_GART_BUFFER||de->Usage!=NVX_3D_USAGE_GART_BUFFER||
+           !se->RmApiOwned||!de->RmApiOwned||bytes>se->Bytes||bytes>de->Bytes) {
+            Nvx3dUnlockBuffers();status=ERROR_INVALID_PARAMETER;break;
+        }
+        se->Busy=TRUE;de->Busy=TRUE;src=*se;dst=*de;
+        Nvx3dUnlockBuffers();
+        reserved=Nvx3dEnsureKernelGartAlias(engine,&src,&srcVa)&&srcVa&&
+                 Nvx3dEnsureKernelGartAlias(engine,&dst,&dstVa)&&dstVa&&
+                 Nvx3dReservePendingCopy(engine,src.Id,src.ClientToken,&pendingSlot,&copySlot);
+        if(reserved) {
+            rect.SrcVa=srcVa;rect.DstVa=dstVa;
+            rect.SrcPitch=request.BytesPerLine;rect.DstPitch=request.BytesPerLine;
+            rect.BytesPerLine=request.BytesPerLine;rect.LineCount=request.Lines;
+            copied=NvxGspSubmitCopyRectsAsync(engine,&rect,1,copySlot,&fence);
+        }
+        if(Nvx3dLockBuffers()) {
+            de=Nvx3dFindBuffer(engine,dst.Id);
+            if(de&&de->Busy&&de->GpuVa==dst.GpuVa) de->Busy=FALSE;
+            se=Nvx3dFindBuffer(engine,src.Id);
+            if(se&&se->Busy&&se->GpuVa==src.GpuVa) {
+                se->Busy=FALSE;
+                if(copied) {
+                    NVX_3D_PENDING_COPY *pending=&engine->Nvx3dPendingCopies[pendingSlot];
+                    se->CopyRefs++;se->CopySlot=copySlot;se->CopyFence=fence;
+                    pending->FenceValue=fence;
+                    __sync_synchronize();pending->State=2U;
+                }
+            }
+            Nvx3dUnlockBuffers();
+        }
+        if(reserved&&!copied) Nvx3dCancelPendingCopy(engine,pendingSlot,copySlot);
+        /* The caller reuses the source (and samples the destination) as soon as this returns. */
+        if(copied&&Nvx3dWaitBufferCopy(engine,src.Id,src.ClientToken)) status=NO_ERROR;
+        else status=ERROR_DEVICE_NOT_READY;
+        statusBlock->Information=status==NO_ERROR?RequestPacket->InputBufferLength:0;
+        break;
+    }
     case IOCTL_NVX_3D_IMPORT_RM: {
         PNVX_DEVICE_EXTENSION engine=devExt->IsSecondaryDisplay?
             (PNVX_DEVICE_EXTENSION)devExt->PrimaryDeviceExtension:devExt;

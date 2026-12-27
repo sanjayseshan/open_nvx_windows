@@ -117,10 +117,14 @@ static int NvxMdlAllocatePageBacking(unsigned long bytes,
     mdl = MmAllocatePagesForMdl(lowAddress, highAddress, skipBytes,
                                 (SIZE_T)bytes);
     if (failureStage) *failureStage = 2;
-    if (!mdl)
+    if (!mdl) {
+        LogStr("NVX [OPENRM-DMA]: MmAllocatePagesForMdl returned nothing.\n");
         return 0;
+    }
     if (failureStage) *failureStage = 3;
     if (MmGetMdlByteCount(mdl) != bytes) {
+        LogStr("NVX [OPENRM-DMA]: MmAllocatePagesForMdl short, got bytes=");
+        LogHex(MmGetMdlByteCount(mdl)); LogStr("\n");
         MmFreePagesFromMdl(mdl);
         ExFreePool(mdl);
         return 0;

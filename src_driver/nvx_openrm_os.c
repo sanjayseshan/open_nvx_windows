@@ -2459,6 +2459,9 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
              * and the zero-copy present staging buffer fail. Scatter it. */
             backing->BackingBytes = (NvU32)bytes64;
         } else {
+            LogStr("NVX [OPENRM-DMA]: page allocation failed bytes="); LogHex(bytes64);
+            LogStr(" contiguous="); LogHex(contiguous); LogStr(" scatter="); LogHex(NVX_SCATTER_FALLBACK);
+            LogStr("\n");
             VideoPortFreePool(owner, backing);
             return NV_ERR_NO_MEMORY;
         }
@@ -2467,6 +2470,10 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
                                         &backing->Mdl,
                                         &backing->ContiguousVirtual,
                                         (void **)&pfns)) {
+        LogStr("NVX [OPENRM-DMA]: MDL page allocation failed bytes="); LogHex(bytes64);
+        LogStr(" contiguous="); LogHex(contiguous);
+        LogStr(" maxAddress="); LogHex(maxAddress);
+        LogStr("\n");
         VideoPortFreePool(owner, backing);
         return NV_ERR_NO_MEMORY;
     } else {
