@@ -183,6 +183,7 @@ if [[ $DO_INSTALLER -eq 1 ]]; then
         NVX_ENABLE_GR_SUBMISSION_PROBE=0 \
         NVX_ENABLE_GR_UNPRIVILEGED_CONTEXT_PROBE=0 \
         NVX_WIN98_DIAG_SERIAL_RM_DEBUG=0 \
+        NVX_WIN98_LOGFILE=0 \
         NVX_RELEASE_DIR="$WORK/rel-nodebug" \
         "$ROOT/package.sh" all
     fi
@@ -204,6 +205,7 @@ if [[ $DO_DEBUG_ZIPS -eq 1 ]]; then
         NVX_TRACE_HOTPATH=1 \
         NVX_TRACE_ALLOCATIONS=1 \
         NVX_WIN98_DIAG_SERIAL_RM_DEBUG=1 \
+        NVX_WIN98_LOGFILE=1 \
         NVX_RELEASE_DIR="$DBG_STAGE" \
         "$ROOT/package.sh" all
     fi
