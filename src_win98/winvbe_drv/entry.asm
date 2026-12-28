@@ -617,7 +617,19 @@ unhook_int2f:
         jmp     far [es:dibe_tab + 4*%3 wrt DGROUP]
 %endmacro
 
-        DIBFWD  W_BITBLT, BITBLT, 0
+; BitBlt: with the DIB engine on, NVXDIBBITBLT (blt.c) takes screen copies
+; to the GPU and forwards the rest
+        extern  BITBLT
+        extern  NVXDIBBITBLT
+        global  W_BITBLT
+W_BITBLT:
+        mov     ax,DGROUP
+        mov     es,ax
+        cmp     byte [es:dibeng_on wrt DGROUP],0
+        jne     .dib
+        jmp     far BITBLT
+.dib:
+        jmp     far NVXDIBBITBLT
         DIBFWD  W_COLORINFO, COLORINFO, 1
         DIBFWD  W_ENUMDFONTS, ENUMDFONTS, 2
         DIBFWDP W_ENUMOBJ, ENUMOBJ, 3

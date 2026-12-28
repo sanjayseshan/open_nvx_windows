@@ -260,6 +260,45 @@ void fill_rect(SURF *d, SHORT x, SHORT y, SHORT w, SHORT h, BYTE rop3, LPPBRUSH 
     }
 }
 
+#ifndef OLDWIN
+void __far __pascal __loadds my_BeginAccess(LPVOID lpDevice, WORD left, WORD top, WORD right, WORD bottom, WORD flags);
+void __far __pascal __loadds my_EndAccess(LPVOID lpDevice, WORD flags);
+
+/* A screen to screen copy by the copy engine while the DIB engine is on.
+   FALSE: not eligible or refused, the DIB engine does it. */
+static BOOL dib_screen_copy(SHORT dx, SHORT dy, SHORT sx, SHORT sy, SHORT w, SHORT h)
+{
+    LPDIBENGINE de = (LPDIBENGINE)scr_pdev;
+    BOOL ok;
+    if (!g.ini_gpucopy || !g.enabled || g.shadow || g.xf || lut_hc ||
+        g.in_background || g.Bpp != 4 || (de->deFlags & DE_BUSY))
+        return FALSE;
+    if (w <= 0 || h <= 0 || sx < 0 || sy < 0 || dx < 0 || dy < 0 ||
+        (DWORD)w * (DWORD)h < 1024UL ||
+        sx + w > (SHORT)g.xres || dx + w > (SHORT)g.xres ||
+        sy + h > (SHORT)g.yres || dy + h > (SHORT)g.yres)
+        return FALSE;
+    /* 1 = CURSOREXCLUDE: keep a software pointer out of both rectangles */
+    my_BeginAccess(scr_pdev, sx < dx ? sx : dx, sy < dy ? sy : dy,
+                   (sx > dx ? sx : dx) + w - 1, (sy > dy ? sy : dy) + h - 1, 1);
+    ok = nvx_accel_copy_rect(sx, sy, dx, dy, w, h);
+    my_EndAccess(scr_pdev, 1);
+    return ok;
+}
+
+/* GDI's BitBlt with the DIB engine on (entry.asm W_BITBLT). Kept apart from
+   BitBlt so that forwarded calls do not pay for its large stack frame. */
+WORD EXPORT NvxDibBitBlt(LPVOID lpDst, SHORT dx, SHORT dy, LPVOID lpSrc, SHORT sx, SHORT sy,
+                         SHORT w, SHORT h, DWORD rop, LPPBRUSH br, LPDRAWMODE dm)
+{
+    typedef WORD (__far __pascal *PF_DIB_BITBLT)(LPVOID, SHORT, SHORT, LPVOID, SHORT, SHORT, SHORT, SHORT, DWORD, LPPBRUSH, LPDRAWMODE);
+    if ((BYTE)(rop >> 16) == 0xCC && lpDst == (LPVOID)scr_pdev &&
+        lpSrc == (LPVOID)scr_pdev && dib_screen_copy(dx, dy, sx, sy, w, h))
+        return 1;
+    return ((PF_DIB_BITBLT)dibe_tab[0])(lpDst, dx, dy, lpSrc, sx, sy, w, h, rop, br, dm);
+}
+#endif
+
 WORD EXPORT BitBlt(LPVOID lpDst, SHORT dx, SHORT dy, LPVOID lpSrc, SHORT sx, SHORT sy,
                    SHORT w, SHORT h, DWORD rop, LPPBRUSH br, LPDRAWMODE dm)
 {
