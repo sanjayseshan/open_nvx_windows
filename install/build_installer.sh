@@ -104,9 +104,11 @@ done
 set_inf_version "$STAGE/xddm_x64/nvx.inf"
 
 echo "==> Staging WDDM x86/x64 payload (dist_wddm/)"
-for f in nvx_wddm.inf nvx_wddm32.sys nvx_wddm64.sys nvx_umd32.dll nvx_umd64.dll; do
+for f in nvx_wddm.inf nvx_wddm64.sys nvx_umd32.dll nvx_umd64.dll; do
     copy "$ROOT/dist_wddm/$f" "$STAGE/wddm/$f"
 done
+# package.sh stages the x86 kernel driver separately.
+copy "$ROOT/dist_wddm32/nvx_wddm32.sys" "$STAGE/wddm/nvx_wddm32.sys"
 # WineD3D-on-Zink 3D runtime that nvx_wddm.inf copies next to the UMDs.
 for f in nvxogl64.dll nvxogl32.dll nvx_nvk.dll nvx_nvk32.dll nvx_d3d9w.dll nvx_d3d9w32.dll wined3d.dll wined3d32.dll libwine.dll; do
     optional "$ROOT/dist_wddm/$f" "$STAGE/wddm/$f"
