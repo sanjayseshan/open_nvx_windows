@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build one NVX Mesa WGL ICD variant (nvxogl64.dll / nvxogl32.dll) from the
 # forked Mesa tree in submodules/mesa (https://github.com/sanjayseshan/mesa,
-# branch nvx/26.3, Mesa 26.3.3). All NVX changes are commits in the fork; this script
+# branch nvx/25.2-620abi, Mesa 25.2.8). All NVX changes are commits in the fork; this script
 # never writes to the submodule: meson builds out of tree in
 # build/cache/mesa-<os>-<arch>[-zink] and pthread9x (Win98) is copied into
 # that build dir before make.

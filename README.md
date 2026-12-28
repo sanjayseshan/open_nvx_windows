@@ -19,6 +19,7 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <th colspan="2">Turing (RTX 20xx)</th>
       <th colspan="2">Ampere (RTX 30xx)</th>
       <th colspan="2">Lovelace (RTX 40xx)</th>
+      <th colspan="2">Blackwell (RTX 50xx)</th>
       <th rowspan="2">Notes</th>
     </tr>
     <tr>
@@ -30,9 +31,26 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <th>3D</th>
       <th>2D</th>
       <th>3D</th>
+            <th>2D</th>
+      <th>3D</th>
     </tr>
   </thead>
   <tbody>
+      <tr>
+      <td><strong>Windows NT 3.x</strong></td>
+      <td>9x</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟥</td>
+      <td>early stages</td>
+    </tr>
     <tr>
       <td><strong>Windows 95</strong></td>
       <td>9x</td>
@@ -43,20 +61,24 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟨</td>
       <td align="center">🟨</td>
       <td align="center">🟨</td>
-      <td align="center">🟥</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
+      <td align="center">🟨</td>
       <td>might work</td>
     </tr>
         <tr>
       <td><strong>Windows NT 4.0</strong></td>
       <td>NT4</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟨</td>
-      <td align="center">🟥</td>
+          <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td></td>
     </tr>
     <tr>
@@ -69,7 +91,9 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
       <td></td>
     </tr>
     <tr>
@@ -82,8 +106,9 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>Windows 2000</strong></td>
@@ -95,8 +120,9 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>Windows XP x64</strong></td>
@@ -108,8 +134,9 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+<td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>Windows XP x86</strong></td>
@@ -121,8 +148,9 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>ReactOS</strong></td>
@@ -134,125 +162,136 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
       <td align="center">🟩</td>
       <td align="center">🟩</td>
       <td align="center">🟩</td>
-      <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>Windows Vista x64</strong></td>
       <td>WDDM 1.0</td>
+           <td align="center">🟥</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td>backported drivers exist, no aero with XDDM</td>
+      <td align="center">🟩</td> 
+            <td>backported drivers exist</td>
     </tr>
     <tr>
       <td><strong>Windows Vista x86</strong></td>
       <td>WDDM 1.0</td>
+       <td align="center">🟥</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟥</td>
-      <td>no aero with XDDM</td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
     <tr>
       <td><strong>Windows 7 x64</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td>official drivers exist</td>
+      <td align="center">🟩</td>      <td>official drivers exist</td>
     </tr>
     <tr>
       <td><strong>Windows 7 x86</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
+      <td align="center">🟩</td>
       <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟩</td>      <td></td>
     </tr>
         <tr>
       <td><strong>Windows 8(.1) x64</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td>official drivers exist</td>
+      <td align="center">🟢</td>      <td>official drivers exist</td>
     </tr>
     <tr>
       <td><strong>Windows 8(.1) x86</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟢</td>      <td></td>
     </tr>
         <tr>
       <td><strong>Windows 10 x64</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td>official drivers exist</td>
+      <td align="center">🟢</td>     <td>official drivers exist</td>
     </tr>
     <tr>
       <td><strong>Windows 10 x86</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td></td>
+      <td align="center">🟢</td>       <td></td>
     </tr>
         <tr>
       <td><strong>Windows 11 x64</strong></td>
       <td>WDDM 1.0</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td align="center">🟨</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
+      <td align="center">🟢</td>
       <td align="center">🟥</td>
-      <td>official drivers exist, might work from upgrades (unofficial)</td>
+      <td align="center">🟢</td>      <td>official drivers exist, might work from upgrades (unofficial)</td>
     </tr>
   </tbody>
 </table>
@@ -268,26 +307,32 @@ Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kerne
 <blockquote>
   <p><strong>Note:</strong> Only the following have been tested, other support is assumed:</p>
   <ul>
-    <li>Nvidia RTX 3070 (XP x64, XP x86, 98SE, NT4, 7 x64), RTX 1660 (XP x64)</li>
+    <li>Nvidia RTX 3070 (XP x64, XP x86, 98SE, NT4, 7 x64, Vista x86), RTX 1660 (XP x64), RTX 3080 (XP x86, XP x64, 98SE)</li>
   </ul>
 </blockquote>
 
-XDDM and WDDM drivers feature full multi-monitor support with high resolution (HD/QHD/4k) and high refresh rates over display port. 9x drivers support full resolutions at 60Hz, but single monitor only. NT4 and WDDM ports remain early-stage work. 
+XDDM and WDDM drivers feature full multi-monitor support with high resolution (HD/QHD/4k) and high refresh rates over display port. 9x drivers support full resolutions at 60Hz, but single monitor only. NT4 and WDDM ports remain early-stage work. No 2D (GDI) acceleration is a limiation in WDDM 1.0.
+
+This driver provides OpenGL 4.6 (4.3 in fallback) and Direct3D 8 and 9(EX) in all OSes.
 
 Note: you need to disable driver signature enforcement (or enable test signing ) for Vista+
 
 ## Architectural Comparison
 
-| Feature | XDDM | WDDM 1.0  | NT4 | 9x |
+Describes the 620.85.02 driver line. All accelerated targets share one 3D stack: WineD3D (Direct3D) over the Mesa WGL ICD, which renders through Zink on NVK, with nvc0 as fallback. See [ARCHITECTURE.md](ARCHITECTURE.md) for diagrams. Only the RTX 3070 has been tested on this line.
+
+| Feature | XDDM | WDDM 1.0 | NT4 | 9x |
 | :--- | :--- | :--- | :--- | :--- |
-| **Driver Architecture** | Windows 2000/XP Display Driver Model (XDDM) | Windows Vista+ Display Driver Model (WDDM 1.0) | Windows NT 4.0 Driver | Hybrid Ring 0 VxD + 16-bit GDI Display Driver |
-| **Kernel Component** | `nvxmp.sys` (64-bit) / `nvxmp32.sys` (32-bit) | `nvx_wddm64.sys` / `nvx_wddm32.sys` | `nvxmp.sys` (32-bit, subsystem 4.0) + `nvx_nt4_shim.o` | `nvx.vxd` (32-bit LE VxD) + `nvxrm.dll` |
-| **Display / UMD Component** | `nvxdisp.dll` (64-bit) / `nvxdisp32.dll` (32-bit) | `nvx_umd64.dll` / `nvx_umd32.dll` | `nvxdisp.dll` (32-bit, `RCDATA` OEM block) | `nvx.drv` (16-bit GDI display driver) |
-| **2D Acceleration Engine** | GDI scanout + GPU-backed 2D/blit path | Early-stage WDDM KMD/UMD; 2D/DWM WIP | GDI scanout + shadow-copy; post-Nine GDI clip issue open | GPU-backed 32bpp GDI solid fills/blits via VxD/OpenRM |
-| **3D Acceleration Engine** | Mesa WGL ICD + Gallium Nine D3D9 + WineD3D (3DMark05 verified on RTX 3070; GTX 1660 XP x64 suite PASS) | Early-stage `nvx_umd` + `wddm_nine_winsys.c` | Mesa WGL ICD (`-Dsse2=false`) + Gallium Nine D3D9 (gears/cube/Nine PASS on RTX 3070) | Mesa WGL ICD + Gallium Nine D3D9 + Wine9x DDraw (3DMark03 verified on RTX 3070) |
-| **Hardware Bootstrap** | OpenRM 535 + NVKMS | OpenRM WDDM shim (early-stage) | OpenRM 535 + NVKMS (QPC-calibrated NT4 shim) | OpenRM 535 (`nvxrm.dll`) |
-| **Multi-Monitor Method** | XP DualView / multi-head NVKMS scanout | WDDM VidPN (early-stage) | Single-monitor | Single-monitor |
-| **Tested Resolutions** | Up to 2560×1440 @ 32bpp (multi-mode NVKMS modepool) | 2560×1440 @ 32bpp | 2560×1440 @ 32bpp | 2560×1440 @ 32bpp |
+| **Driver Architecture** | Windows 2000/XP Display Driver Model (XDDM) | Windows Vista+ Display Driver Model (WDDM 1.0) | Windows NT 4.0 XDDM with compatibility shim | Hybrid Ring 0 VxD + 16-bit GDI display driver |
+| **Kernel Component** | `nvxmp.sys` (64-bit or 32-bit) | `nvx_wddm64.sys` / `nvx_wddm32.sys` | `nvxmp.sys` (32-bit, subsystem 4.0) + `nvx_nt4_shim.o` | `nvx.vxd` (32-bit LE VxD) + `nvxrm.dll` |
+| **Display / UMD Component** | `nvxdisp.dll` / `nvxdisp32.dll` (WoW64) | `nvx_umd64.dll` / `nvx_umd32.dll` | `nvxdisp.dll` (32-bit, `RCDATA` OEM block) | `nvx.drv` (16-bit GDI display driver) |
+| **2D Acceleration** | GDI scanout + GPU-backed 2D/blit path | No GDI acceleration (WDDM 1.0 limitation) | GDI scanout + shadow copy | GPU-backed 32bpp GDI solid fills/blits via VxD/OpenRM |
+| **3D Stack** | WineD3D + Mesa WGL ICD (Zink + NVK) | D3D9 UMD over a private WineD3D + Mesa WGL ICD (Zink + NVK) | WineD3D (`wine9x`) + Mesa WGL ICD (Zink + NVK, no SSE) | WineD3D (`wine9x`) + Mesa WGL ICD (Zink + NVK) |
+| **Hardware Bootstrap** | OpenRM 620.85.02 + NVKMS | Same, hosted inside the WDDM KMD | OpenRM 620.85.02 + NVKMS (QPC-calibrated NT4 shim) | OpenRM 620.85.02 + NVKMS in `nvx.vxd` |
+| **Multi-Monitor** | XP DualView / multi-head NVKMS scanout | WDDM VidPN, two heads | Single monitor | Single monitor |
+| **Tested Resolutions** | Up to 2560×1440 @ 32bpp | 2560×1440 @ 32bpp | 2560×1440 @ 32bpp | 2560×1440 @ 32bpp |
+
+On single-CPU machines (always the case on Win9x) the Mesa ICD synchronizes OpenGL buffer maps to avoid corrupted geometry. The underlying bug is not identified. Set `force_gl_map_buffer_synchronized` to override. Verified with 3DMark03 on Windows 98; single-CPU runs on XP x86 (3DMark03 game tests) and NT4 (3D test suite) showed no corruption.
 
 ---
 
@@ -306,7 +351,7 @@ sudo apt install build-essential git python3 \
 git submodule update --init --recursive
 ```
 
-The XP miniport uses the 535.113.01 GA10x GSP firmware in
+The XP miniport uses the 620 GA10x GSP firmware in
 `dist_full/gsp_ga10x.bin`. Run `./tools/extract_nvidia_firmware.sh` to
 verify/extract the matching 535 Turing payload into `dist_full/gsp_tu10x.bin`.
 Both payloads are included in the install bundles. XP delegates family and
@@ -402,7 +447,7 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 ├── src_win98/            # Experimental Win98 VxD and DIB driver
 ├── submodules/
 │   ├── open-gpu-kernel-modules/ # NVIDIA OpenRM upstream source
-│   ├── mesa/              # Mesa fork (sanjayseshan/mesa nvx/26.3): WGL ICD + NVK for all OSes (build/build_mesa.sh)
+│   ├── mesa/              # Mesa fork (sanjayseshan/mesa nvx/25.2-620abi): WGL ICD + NVK for all OSes (build/build_mesa.sh)
 │   ├── wine/              # Wine 1.7.55 fork (sanjayseshan/wine nvx/1.7.55): WineD3D for XP x64 and wine9x runtime for XP x86/NT4/Win98 (build/build_wine.sh)
 ├── patches/               # Project patch series kept outside submodules
 ├── test/                  # Test cases and test infrastructure
@@ -415,14 +460,12 @@ Extract the matching OS/arch ZIP to a simple folder (for example `C:\nvx_driver`
 ## Known issues
 
 * GDI is only *mostly* accelerated, and not accelerated at all in WDDM. 
-* GDI updates might cover 3d accelerated programs briefly. (XDDM display DDI: uploads are now limited to the drawn rectangle and to runs of changed pixels, and every GDI drawing call is hooked, so GDI no longer rewrites whole scanlines across OpenGL windows. Not yet validated on hardware.)
 * Some titlebar icons corruption in themed windows in XP 
 * dxdiag will not show info intentionally, since MS directX binaries are replaced with Mesa3d ones
-* Low color modes may not be avaliable
 * Not all DP refresh rates may show due to DP version
 * Some performance loss in 3d apps due to software translation overheads 
 * MS-DOS prompts may not work in Win 9x
-* Aero perforance slower than official drivers
+* WDDM basic and classic themes may be slow compared to xp. Aero is faster.
 
 ---
 ## Credits & Acknowledgments
