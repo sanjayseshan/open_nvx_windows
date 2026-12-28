@@ -2703,7 +2703,19 @@ static int NvxShimDispatchMiniportIoctlForProcess(uint32_t ioctlCode,
     /* The miniport's client/BO tables are keyed by the current process
        context. Win9x DIOC calls can arrive from different applications, so
        keep the process tag and synchronous HwStartIO request atomic. */
-    while (__sync_lock_test_and_set(&g_NvxMiniportDispatchBusy, 1U)) { }
+    /* GDI can re-enter through a cursor DDI while a synchronous miniport
+       request owns this lock. Spinning there prevents the interrupted
+       request from returning on Win9x. Fail the cursor update so GDI can
+       fall back; never enter HwStartIO with another request's process tag. */
+    if (ioctlCode == 0x00230880UL || ioctlCode == 0x00230884UL) {
+        if (__sync_lock_test_and_set(&g_NvxMiniportDispatchBusy, 1U)) {
+            if (bytesReturned)
+                *bytesReturned = 0;
+            return -1;
+        }
+    } else {
+        while (__sync_lock_test_and_set(&g_NvxMiniportDispatchBusy, 1U)) { }
+    }
     g_NvxShimCurrentProcessId = processId ? processId : 1U;
 
     VideoPortZeroMemory(&request, sizeof(request));

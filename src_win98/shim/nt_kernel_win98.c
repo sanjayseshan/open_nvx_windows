@@ -14,6 +14,16 @@
 extern void LogStr(const char *text);
 extern void LogHex(unsigned long long value);
 extern void *nvx_rm_port_get_owner(void);
+extern LONGLONG NTAPI VideoPortQueryPerformanceCounter(PVOID device,
+                                                       PLONGLONG frequency);
+
+LARGE_INTEGER NTAPI KeQueryPerformanceCounter(PLARGE_INTEGER frequency)
+{
+    LARGE_INTEGER counter;
+    counter.QuadPart = VideoPortQueryPerformanceCounter(NULL,
+                                  frequency ? &frequency->QuadPart : NULL);
+    return counter;
+}
 
 #define NVX_STATUS_TIMEOUT 0x00000102L
 #define NVX_WAIT_STALL_US 100U
