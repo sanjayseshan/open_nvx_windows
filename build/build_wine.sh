@@ -182,7 +182,7 @@ build_wine9x() {
     fi
     if [[ "$OS" == nt4 ]]; then
         for dll in "${outs[@]}"; do
-            if i686-w64-mingw32-objdump -d "$OUT/$dll" | grep -q '%xmm'; then
+            if i686-w64-mingw32-objdump -d "$OUT/$dll" | grep '%xmm' >/dev/null; then
                 echo "Error: $OUT/$dll contains SSE code (NT4 does not enable SSE)" >&2
                 exit 1
             fi

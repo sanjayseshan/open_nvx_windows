@@ -183,7 +183,7 @@ make_zip() {
         xargs -0 -r sed -i -E "s/(535\.113\.01\.5[0-9]{2}|620\.85\.02\.6[0-9]{2})/$VERSION/g"
     (cd "$dir" && zip -X -qr "$zipfile" .)
     unzip -tqq "$zipfile"
-    if unzip -Z1 "$zipfile" | grep -Eiq '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc'; then
+    if unzip -Z1 "$zipfile" | grep -Ei '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc' >/dev/null; then
         echo "VNC content found in $zipfile" >&2
         exit 1
     fi

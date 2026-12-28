@@ -23,7 +23,7 @@ for dll in "${DLLS[@]}"; do
     install -m 0644 "$STAGE/$dll" "$OUT/$dll"
 done
 for sw in d3d9 d3d8; do
-    i686-w64-mingw32-objdump -p "$OUT/$sw.dll" | grep -q "Direct3DCreate${sw#d3d}" || {
+    i686-w64-mingw32-objdump -p "$OUT/$sw.dll" | grep "Direct3DCreate${sw#d3d}" >/dev/null || {
         echo "$sw.dll does not export Direct3DCreate${sw#d3d}" >&2; exit 1;
     }
 done

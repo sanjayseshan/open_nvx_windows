@@ -163,7 +163,7 @@ EOF
     rm -f "$zipfile"
     (cd "$stage" && zip -X -qr "$zipfile" .)
     unzip -tqq "$zipfile"
-    if unzip -Z1 "$zipfile" | grep -Eiq '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc'; then
+    if unzip -Z1 "$zipfile" | grep -Ei '(^|/)(vnc|tightvnc)(/|[^/]*)|setup_vnc' >/dev/null; then
         echo "VNC content found in $zipfile" >&2
         exit 1
     fi
