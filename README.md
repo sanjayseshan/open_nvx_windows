@@ -37,8 +37,8 @@ Current NVX XP driver version: **620.85.02.600** based on NVIDIA Open GPU Kernel
   </thead>
   <tbody>
       <tr>
-      <td><strong>Windows NT 3.x</strong></td>
-      <td>9x</td>
+      <td><strong>Windows NT 3.xx</strong></td>
+      <td>NT 3.xx</td>
       <td align="center">🟨</td>
       <td align="center">🟥</td>
       <td align="center">🟨</td>
