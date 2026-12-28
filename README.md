@@ -1,10 +1,10 @@
 # NVX: Open source NVIDIA Drivers for Windows
 
-This project develops modern NVIDIA display drivers for Windows XP and Windows 98 SE based on NVIDIA OpenRM 535 and upstream NVKMS behavior, with shared code intended for Turing, Ampere, and Ada Lovelace.
+This project develops modern NVIDIA display drivers for Windows XP and Windows 98 SE based on NVIDIA OpenRM 620 and upstream NVKMS behavior, with shared code intended for Turing, Ampere, and Ada Lovelace.
 
 ### Driver version and XP packages
 
-Current NVX XP driver version: **535.113.01.515** based on NVIDIA Open GPU Kernel Modules **535.113.01**.
+Current NVX XP driver version: **620.85.02.600** based on NVIDIA Open GPU Kernel Modules **620.85.02**.
 
 
 
@@ -353,7 +353,7 @@ git submodule update --init --recursive
 
 The XP miniport uses the 620 GA10x GSP firmware in
 `dist_full/gsp_ga10x.bin`. Run `./tools/extract_nvidia_firmware.sh` to
-verify/extract the matching 535 Turing payload into `dist_full/gsp_tu10x.bin`.
+verify/extract the matching 620 Turing payload into `dist_full/gsp_tu10x.bin`.
 Both payloads are included in the install bundles. XP delegates family and
 firmware selection to OpenRM; matching an INF ID or embedding its firmware
 does not prove hardware initialization. Win98 retains a separate experimental
