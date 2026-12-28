@@ -133,7 +133,7 @@ NVX_AUTO_RETRY=1 ./vm/run_vfio_win98_autoretry.sh
 ```
 
 This routes only `halprobe.exe` to D9Switcher's `system` backend. The regular
-`nine_d3d9.exe` test continues to use Gallium Nine. The probe reports each
+`d3d9_scene.exe` test keeps the default WineD3D route. The probe reports each
 adapter's display mode, HAL format check, caps, device creation, clear, draw,
 and present results; it must not be counted
 as a passing HAL test unless the Win98 serial log or `runner.log` shows the

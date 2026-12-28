@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the Win98 graphics suite (GDI squares, OpenGL cube, WGL gears,
-# DDraw/D3D legacy, Gallium Nine) as NT 4.0 executables. Each binary links
+# DDraw/D3D legacy, D3D9) as NT 4.0 executables. Each binary links
 # src_nt4/nvx_nt4_user_compat.c so imports NT4 lacks (EnumDisplayMonitors,
 # Toolhelp module walk, ...) resolve at run time or fall back. Also stages
 # the Wine9x DirectDraw/Direct3D 1-7 runtime app-locally: NT4's opengl32
@@ -36,8 +36,8 @@ COMMON=(
     -ladvapi32 -o "$OUT/runner.exe"
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/legacy_ddraw.c" "$COMPAT" \
     -lddraw -ldxguid -lgdi32 -luser32 -lole32 -o "$OUT/legacy_ddraw.exe"
-"$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" "$COMPAT" \
-    -ld3d9 -lgdi32 -luser32 -o "$OUT/nine_d3d9.exe"
+"$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/d3d9_scene.c" "$COMPAT" \
+    -ld3d9 -lgdi32 -luser32 -o "$OUT/d3d9_scene.exe"
 
 if [[ -z "${NVX_NT4_WINE9X_DIR:-}" && ( ! -s "$WINE9X/winedd.dll" || ! -s "$WINE9X/wined3d.dll" ) ]]; then
     "$ROOT/build/build_wine.sh" --os nt4 --arch x86
@@ -52,7 +52,7 @@ cp "$WINE9X/winedd.dll" "$OUT/ddraw.dll"
 cp "$WINE9X/wined3d.dll" "$OUT/wined3d.dll"
 
 for binary in "$OUT"/antigravity.exe "$OUT"/wglgears.exe "$OUT"/runner.exe \
-              "$OUT"/legacy_ddraw.exe "$OUT"/nine_d3d9.exe; do
+              "$OUT"/legacy_ddraw.exe "$OUT"/d3d9_scene.exe; do
     info="$("$OBJDUMP" -p "$binary")"
     if ! grep -q $'MajorSubsystemVersion\t4' <<<"$info" ||
        ! grep -q $'MinorSubsystemVersion\t0' <<<"$info"; then

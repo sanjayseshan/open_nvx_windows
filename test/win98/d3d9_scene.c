@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define NINE_TEST_FRAMES 60
+#define SCENE_FRAMES 60
 #if defined(NVX_XDDM_D3D9_HAL_PROBE) || defined(NVX_XP_D3D9_HAL_PROBE)
 #define D3D9_PROBE_PREFIX "XDDM-D3D9"
 #define D3D9_PROBE_TITLE "Microsoft D3D9 XDDM probe"
@@ -21,8 +21,8 @@
 #define D3D9_PROBE_PREFIX "WIN98-HAL"
 #define D3D9_PROBE_TITLE "Win98 Microsoft D3D9 HAL probe"
 #else
-#define D3D9_PROBE_PREFIX "WIN98-NINE"
-#define D3D9_PROBE_TITLE "Win98 Gallium Nine smoke"
+#define D3D9_PROBE_PREFIX "WIN98-D3D9"
+#define D3D9_PROBE_TITLE "Win98 D3D9 smoke"
 #endif
 
 static HANDLE serial_handle = INVALID_HANDLE_VALUE;
@@ -429,7 +429,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
 
     report_hr("Frame-loop-begin", S_OK);
     start_tick = GetTickCount();
-    for (frame = 0; frame < NINE_TEST_FRAMES; ++frame) {
+    for (frame = 0; frame < SCENE_FRAMES; ++frame) {
         BYTE red = (BYTE)((frame * 4) & 0xff);
         D3DCOLOR clear = D3DCOLOR_XRGB(red, 32, 255 - red);
 
@@ -446,10 +446,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
         hr = IDirect3DDevice9_Present(device, NULL, NULL, NULL, NULL);
         if (FAILED(hr)) { report_hr("Frame-Present", hr); goto done; }
 
-        if ((frame + 1) % 10 == 0 || frame + 1 == NINE_TEST_FRAMES) {
+        if ((frame + 1) % 10 == 0 || frame + 1 == SCENE_FRAMES) {
             char line[96];
             wsprintfA(line, "[%s] frames=%u/%u elapsed_ms=%lu\r\n",
-                D3D9_PROBE_PREFIX, frame + 1, NINE_TEST_FRAMES,
+                D3D9_PROBE_PREFIX, frame + 1, SCENE_FRAMES,
                 (unsigned long)(GetTickCount() - start_tick));
             report_text(line);
         }
@@ -459,8 +459,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
     {
         char line[128];
         wsprintfA(line, "[%s] RESULT frames=%u elapsed_ms=%lu fps=%lu\r\n",
-            D3D9_PROBE_PREFIX, NINE_TEST_FRAMES, (unsigned long)elapsed,
-            (unsigned long)((NINE_TEST_FRAMES * 1000UL) / elapsed));
+            D3D9_PROBE_PREFIX, SCENE_FRAMES, (unsigned long)elapsed,
+            (unsigned long)((SCENE_FRAMES * 1000UL) / elapsed));
         report_text(line);
     }
     report_hr("PASS-D3D9-60-frame-triangle", S_OK);

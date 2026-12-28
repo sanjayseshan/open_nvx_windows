@@ -24,17 +24,17 @@ COMMON=(
     -ladvapi32 -o "$OUT/runner.exe"
 "$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/legacy_ddraw.c" \
     -lddraw -ldxguid -lgdi32 -luser32 -lole32 -o "$OUT/legacy_ddraw.exe"
-"$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/nine_d3d9.c" \
+"$CC" "${COMMON[@]}" -mwindows "$ROOT/test/win98/d3d9_scene.c" \
     -ld3d9 -lgdi32 -luser32 \
-    -o "$OUT/nine_d3d9.exe"
+    -o "$OUT/d3d9_scene.exe"
 "$CC" "${COMMON[@]}" -mwindows -DNVX_D3D9_HAL_PROBE=1 \
     -DNVX_WIN98_D3D9_HAL_PROBE=1 \
-    "$ROOT/test/win98/nine_d3d9.c" \
+    "$ROOT/test/win98/d3d9_scene.c" \
     -ld3d9 -lddraw -lgdi32 -luser32 \
     -o "$OUT/halprobe.exe"
 
 for binary in "$OUT/antigravity.exe" "$OUT/wglgears.exe" "$OUT/runner.exe" \
-              "$OUT/legacy_ddraw.exe" "$OUT/nine_d3d9.exe" \
+              "$OUT/legacy_ddraw.exe" "$OUT/d3d9_scene.exe" \
               "$OUT/halprobe.exe"; do
     info="$("$OBJDUMP" -p "$binary")"
     if ! grep -q $'MajorSubsystemVersion\t4' <<<"$info" ||

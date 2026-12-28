@@ -206,7 +206,7 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         make -C "$ROOT/src_disp" -j"${JOBS:-4}" NVX_ENABLE_EXPERIMENTAL_OPENGL_DDI=1 "${DISP_TARGETS[@]}"
     fi
 
-    # 2. XP Mesa ICDs & WineD3D / Nine
+    # 2. XP Mesa ICDs & WineD3D
     if [[ $WANT_XP_X64 -eq 1 ]]; then
         echo '==> Building XP Mesa ICDs (x64 and x86)'
         "$ROOT/build/build_mesa.sh" --arch x64 --os xp
@@ -252,7 +252,7 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
         make -C "$ROOT/src_nt31" clean all dist-nvx
     fi
 
-    # 4. Win98 SE OpenRM driver and 3D stack (Mesa ICD, Nine, legacy DDraw/D3D)
+    # 4. Win98 SE OpenRM driver and 3D stack (Mesa ICD, WineD3D)
     if [[ $WANT_9X -eq 1 ]]; then
         echo '==> Building Win98 SE OpenRM driver and 3D stack'
         # The Win98 package needs the Win98 DIOC-transport Mesa ICD (Win9x-safe

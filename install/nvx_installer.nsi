@@ -2,16 +2,16 @@
 ; Single self-packaged .exe supporting:
 ;   - Windows 95 / 98 / ME (9x VxD/DRV)
 ;   - Windows NT 4.0 (NT4 miniport/DDI)
-;   - Windows 2000 / XP / 2003 x86 & x64 (XDDM + OpenGL + DirectX/Nine)
+;   - Windows 2000 / XP / 2003 x86 & x64 (XDDM + OpenGL + DirectX via WineD3D)
 ;   - Windows Vista / 7 / 8 / 10 / 11 x86 & x64 (WDDM)
 ; Handles fresh installs, upgrades (/REBOOTOK for locked files), PnP updates,
 ; Add/Remove Programs uninstallation, and reboot prompting / silent /REBOOT.
 
 !ifndef VERSION
-  !define VERSION "535.113.01.515"
+  !define VERSION "620.85.02.600"
 !endif
 !ifndef VI_VERSION
-  !define VI_VERSION "535.113.1.515"
+  !define VI_VERSION "620.85.2.600"
 !endif
 !ifndef STAGE_DIR
   !error "STAGE_DIR must be defined"

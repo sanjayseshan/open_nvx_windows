@@ -126,12 +126,12 @@ build_3d_tests_zip() {
         "$stage"/xp-x64/x86/*.exe "$stage"/vista-x64/x86/*.exe
 
     # Windows NT 4.0 x86 3D tests (built with nvx_nt4_user_compat)
-    for f in antigravity.exe wglgears.exe runner.exe legacy_ddraw.exe nine_d3d9.exe ddraw.dll wined3d.dll; do
+    for f in antigravity.exe wglgears.exe runner.exe legacy_ddraw.exe d3d9_scene.exe ddraw.dll wined3d.dll; do
         optional "$ROOT/vm/test_outputs/nt4/$f" "$stage/nt4-x86/$f"
     done
 
     # Win98 SE 3D tests
-    for f in wglgears.exe nine_d3d9.exe legacy_ddraw.exe antigravity.exe runner.exe; do
+    for f in wglgears.exe d3d9_scene.exe legacy_ddraw.exe antigravity.exe runner.exe; do
         optional "$ROOT/vm/test_outputs/win98/$f" "$stage/win98/$f"
     done
 
@@ -141,7 +141,7 @@ NVX 3D Test Suites v$VERSION
 Subfolders by target OS / architecture:
   xp-x64/    - Windows XP/2003 x64 (+ x86/ for WoW64 32-bit tests)
   xp-x86/    - Windows 2000/XP x86
-  win98/     - Windows 98 SE (OpenGL wglgears, Gallium Nine D3D9, DDraw/D3D3)
+  win98/     - Windows 98 SE (OpenGL wglgears, WineD3D D3D9, DDraw/D3D3)
   nt4-x86/   - Windows NT 4.0 x86
   vista-x64/ - Windows Vista+ x64 (+ x86/ for WoW64 32-bit tests)
   vista-x86/ - Windows Vista+ x86

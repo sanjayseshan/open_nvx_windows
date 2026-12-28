@@ -440,9 +440,9 @@ static void enable_nine_for_test(void)
         "Software\\D9Switcher", 0, NULL, REG_OPTION_NON_VOLATILE,
         KEY_READ | KEY_WRITE, NULL, &key, &disposition);
     if (status == ERROR_SUCCESS) {
-        /* v600: Direct3D 9 runs on WineD3D (over Zink); Gallium Nine is gone. */
+        /* v600: Direct3D 9 runs on WineD3D (over Zink); */
         static const char wine[] = "wine";
-        status = RegSetValueExA(key, "nine_d3d9.exe", 0, REG_SZ,
+        status = RegSetValueExA(key, "d3d9_scene.exe", 0, REG_SZ,
                                 (const BYTE *)wine, sizeof(wine));
         if (status == ERROR_SUCCESS)
             status = RegSetValueExA(key, "3DMark03.exe", 0, REG_SZ,
@@ -515,7 +515,7 @@ static void repaint_desktop(const char *stage)
 }
 
 /* A GUI surface can stay readable after a head stops scanning it. Re-apply
- * the already-active mode after Nine exits; this deliberately does not select
+ * the already-active mode after the D3D9 test exits; this deliberately does not select
  * another resolution, it asks the display driver to recommit its current
  * scanout state and then lets the shell repaint it. */
 static void recommit_current_display_mode(void)
@@ -630,7 +630,7 @@ static void launch_3dmark03_once(void)
     write_complete_marker("RUNNING 3DMARK03; one-shot consumed\r\n");
     /* Record the D3D9 caps and verify a small hardware-backed draw
        before the benchmark performs its own game-test capability filtering. */
-    run_test("nine_d3d9.exe", "", "WINED3D-D3D9-PRECHECK", 60000);
+    run_test("d3d9_scene.exe", "", "WINED3D-D3D9-PRECHECK", 60000);
     report("[WIN98-GFX-TEST] launching 3DMark03 with D9Switcher WineD3D route\r\n");
     apply_env_once();
     ZeroMemory(&startup, sizeof(startup));
@@ -841,15 +841,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous,
     result &= run_test("antigravity.exe", "--opengl-only", "OPENGL-CUBE", 180000);
     result &= run_test("wglgears.exe", "-info -seconds 10", "WGL-GEARS", 120000);
     result &= run_test("legacy_ddraw.exe", "", "LEGACY-DDRAW-D3D", 60000);
-    result &= run_test("nine_d3d9.exe", "", "WINED3D-D3D9-FRAME-TRIANGLE", 60000);
-    /* Nine presents through the WGL/GDI window path on Win98. Force the
+    result &= run_test("d3d9_scene.exe", "", "WINED3D-D3D9-FRAME-TRIANGLE", 60000);
+    /* D3D9 presents through the WGL/GDI window path on Win98. Force the
        desktop to repaint after its test window is destroyed so a stale
        invalidated region cannot look like a scanout failure. */
     if (!running_on_nt())
         recommit_current_display_mode();
-    repaint_desktop("after Nine");
-    result &= run_test("antigravity.exe", "--2d-only", "GDI-2D-POST-NINE", 30000);
-    repaint_desktop("after post-Nine GDI");
+    repaint_desktop("after D3D9");
+    result &= run_test("antigravity.exe", "--2d-only", "GDI-2D-POST-D3D9", 30000);
+    repaint_desktop("after post-D3D9 GDI");
     /* Optional GDI timing run (window drag, fills, blits) when requested by
        C:\test_accel\win98\bench-once.txt; results go to gdi_bench.log. */
     if (GetFileAttributesA("C:\\test_accel\\win98\\bench-once.txt") != 0xFFFFFFFFUL)
