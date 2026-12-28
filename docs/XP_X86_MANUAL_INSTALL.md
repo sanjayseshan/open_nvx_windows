@@ -1,4 +1,4 @@
-# NVX on Windows XP x86: manual install and first tests (v620.85.02.600)
+# NVX on Windows XP x86: manual install and first tests (v620.85.02.604)
 
 For native 32-bit Windows XP (SP3 recommended) on an RTX 20/30/40-series card. This page
 does by hand what `install.bat` does, so use it if `install.bat` fails. It also says what
@@ -6,8 +6,8 @@ the test programs need.
 
 Files come from two ZIPs on the release page:
 
-* `NVX-WindowsXP-x86-debug-v620.85.02.600.zip`: the driver. Called **DRIVER** below.
-* `NVX-3D-Test-Suites-v620.85.02.600.zip`, folder `xp-x86\`: the tests. Called **TESTS** below.
+* `NVX-WindowsXP-x86-debug-v620.85.02.604.zip`: the driver. Called **DRIVER** below.
+* `NVX-3D-Test-Suites-v620.85.02.604.zip`, folder `xp-x86\`: the tests. Called **TESTS** below.
 
 Extract both to folders on the XP machine (for example `C:\nvx_driver_x86` and `C:\nvx_tests`).
 Do not run anything from inside the ZIP viewer.
@@ -42,7 +42,7 @@ Delete it before the boot you want to test, so the log only holds that run:
 del %SystemRoot%\nvxmp.log
 ```
 
-Then reboot. In the new log, each boot starts with a banner that should end in `620.85.02.600`.
+Then reboot. In the new log, each boot starts with a banner that should end in `620.85.02.604`.
 A banner with an older version means an old `nvxmp.sys` is still in use.
 
 ## 3. Install Direct3D 9 / 8 / DirectDraw (WineD3D)

@@ -30,6 +30,8 @@ CONTAINER_DIR="$OPEN_GPU_DIR/src/nvidia/src/libraries/containers"
 # Ring 0 must not touch FPU state (as in Linux): GCC otherwise does 64-bit
 # atomics with x87 fild/fistp, corrupting the interrupted program's registers.
 CFLAGS="-m32 -mno-80387 -mno-mmx -mno-sse -O2 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-unused-parameter -Wno-pointer-to-int-cast -fno-pie -fno-stack-protector -falign-functions=32 -falign-labels=16 -falign-loops=16 -falign-jumps=16 -D__VXDKERNEL__ -DNVX_WIN98=1 -DNVX_WIN98_SINGLE_MONITOR=$WIN98_SINGLE_MONITOR -I$ROOT_DIR/src_driver -I$ROOT_DIR/src_driver/include -I$ROOT_DIR/src_driver/openrm_xp -I$OPEN_GPU_DIR/src/nvidia/inc/kernel -I$OPEN_GPU_DIR/src/nvidia/generated -I$OPEN_GPU_DIR/src/nvidia/interface -I$OPEN_GPU_DIR/src/common/sdk/nvidia/inc -I$OPEN_GPU_DIR/src/common/inc -I$OPEN_GPU_DIR/src/nvidia/arch/nvalloc/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$OPEN_GPU_DIR/kernel-open/common/inc -I$OPEN_GPU_DIR/src/nvidia/inc -I$OPEN_GPU_DIR/src/nvidia/inc/libraries -I$SCRIPT_DIR/shim -nostdlib -fno-builtin"
+# Diagnostic: mirror the driver log to C:\NVXLOG.TXT.
+if [ "${NVX_WIN98_LOGFILE:-0}" = "1" ]; then CFLAGS="$CFLAGS -DNVX_WIN98_LOGFILE=1"; fi
 CFLAGS="$CFLAGS ${NVX_WIN98_EXTRA_CFLAGS:-}"
 
 OPENRM_OBJECTS=()
@@ -141,6 +143,7 @@ if [ "$WIN98_OPENRM" = "1" ]; then
     else
     echo "==> Building the upstream OpenRM 620 x86 manifest for Win98..."
     NVX_OPENRM_ARCHES=x86 NVX_OPENRM_WIN98=1 NVX_OPENRM_KEEP_OUTPUT=1 \
+        NVX_SYSMEM_ALWAYS_COHERENT=1 \
         NVX_OPENRM_DIRECT_LINK=1 \
         NVX_OPENRM_INCLUDE_OSINIT=1 NVX_OPENRM_INCLUDE_UNIX_OS=1 \
         NVX_OPENRM_INIT_SUPPORT=1 \

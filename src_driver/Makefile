@@ -159,6 +159,7 @@ OPENRM_NT4_OUT ?= /tmp/nvx-openrm-nt4
 openrm-nt4-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	$(MAKE) -C ../src_nt4 all
 	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=4.0 NVX_FW_EXTERNAL=1 \
+	NVX_SYSMEM_ALWAYS_COHERENT=1 \
 	NVX_EXTRA_LINK_OBJECTS=$(abspath ../src_nt4/build/nvx_nt4_shim.o) \
 	NVX_OPENRM_UNLOAD_STALE_WPR2=1 \
 	NVX_OPENRM_INCLUDE_UNIX_OS=1 NVX_OPENRM_INCLUDE_OSINIT=1 \
@@ -173,7 +174,7 @@ OPENRM_NT31_NVX_OUT ?= /tmp/nvx-openrm-nt31-nvx
 .PHONY: openrm-nt31-nvx-driver
 openrm-nt31-nvx-driver: libvideoprt.a nvx_openrm_policy_generated.c nvx_openrm_channel_flags_generated.h
 	$(MAKE) -C ../src_nt31 nvx-shim
-	NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=3.10 NVX_NT31=1 \
+	NVX_SYSMEM_ALWAYS_COHERENT=1 NVX_OPENRM_ARCHES=x86 NVX_SUBSYSTEM_VERSION=3.10 NVX_NT31=1 \
 	NVX_EXTRA_LINK_OBJECTS="$(abspath ../src_nt31/build/nvx_nt4_shim_nt31.o) $(abspath ../src_nt31/build/nvx_nt31_timing_shim.o)" \
 	NVX_EXTRA_IMPORT_LIBRARIES="$(abspath ../src_nt31/build/libnt31.a)" \
 	NVX_OPENRM_UNLOAD_STALE_WPR2=1 \

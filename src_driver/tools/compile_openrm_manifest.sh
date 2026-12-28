@@ -60,6 +60,10 @@ if [[ "${NVX_NT31:-0}" == 1 ]]; then
         -DExReleaseResourceLite=NvxNt31ReleaseResource
     )
 fi
+# OS shims without uncached system memory (Win98, NT4, NT 3.1).
+if [[ "${NVX_SYSMEM_ALWAYS_COHERENT:-0}" == 1 ]]; then
+    COMMON+=(-DNVX_SYSMEM_ALWAYS_COHERENT=1)
+fi
 if [[ "${NVX_OPENRM_UNLOAD_STALE_WPR2:-0}" == 1 ]]; then
     COMMON+=(-DNVX_OPENRM_UNLOAD_STALE_WPR2=1)
 fi

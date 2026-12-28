@@ -70,19 +70,7 @@ void *memmove(void *dst, const void *src, size_t n) {
     return dst;
 }
 
-int _vsnprintf(char *buf, size_t size, const char *fmt, __builtin_va_list ap) {
-    (void)ap;
-    if (!buf || size == 0) return 0;
-    size_t i = 0;
-    if (fmt) {
-        while (fmt[i] && i + 1 < size) {
-            buf[i] = fmt[i];
-            i++;
-        }
-    }
-    buf[i] = '\0';
-    return (int)i;
-}
+#include "win98_vsnprintf.h"
 
 uint32_t os_semaphore_may_sleep(void) { return 0; }
 int NvxGspCopySmokeTest(void *a) { (void)a; return 1; }

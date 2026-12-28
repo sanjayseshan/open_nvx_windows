@@ -2308,6 +2308,7 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
     NvBool largeGspImage;
     NvBool contiguousFallback = NV_FALSE;
     NvBool reservedImageBacking = NV_FALSE;
+    NvBool uncachedBacking = NV_FALSE;
 
     /* OpenRM 620 no longer fills PageCount before osAllocPages (the Linux
      * allocator derives the count from the aligned Size); do the same. */
@@ -2317,6 +2318,12 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
         if (rmPages <= 0xffffffffULL / NVX_RM_PAGE_SIZE)
             memDesc->PageCount = rmPages;
     }
+
+#if defined(NVX_SYSMEM_ALWAYS_COHERENT)
+    /* Reapply the override for descriptors that became sysmem after create. */
+    if (memDesc)
+        memdescSetCpuCacheAttrib(memDesc, memdescGetCpuCacheAttrib(memDesc));
+#endif
 
     if (!memDesc || !owner || memDesc->PageCount == 0 ||
         memDesc->PageCount > 0xffffffffULL / NVX_RM_PAGE_SIZE ||
@@ -2397,13 +2404,32 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
             dev->OpenRmGspImageReserveDmaAddress = 0;
             dev->OpenRmGspImageReserveDmaCommon = NV_FALSE;
         } else {
+#if !defined(NVX_OPENRM_HOSTED) && !NVX_SCATTER_FALLBACK
+            /* x86/x64 HALs ignore CacheEnabled=FALSE and return write-back
+             * common buffers, but RM has the GPU access uncached and
+             * write-combined sysmem without snooping. The CPU then reads its
+             * own stale lines on platforms that honor no-snoop. Allocate the
+             * requested cache type, as Linux does. These HALs do not
+             * translate bus addresses, so the PFN is the DMA address. */
+            if (wdmCacheType != NVX_WDM_CACHE_CACHED && !largeGspImage &&
+                NvxMdlAllocateRmBacking((ULONG)bytes64, maxAddress, NV_TRUE,
+                                        wdmCacheType, &backing->Mdl,
+                                        &backing->ContiguousVirtual,
+                                        (void **)&pfns)) {
+                VideoPortZeroMemory(backing->ContiguousVirtual,
+                                    (ULONG)bytes64);
+                backing->BackingBytes = (NvU32)bytes64;
+                contiguousFallback = NV_TRUE;
+                uncachedBacking = NV_TRUE;
+            } else
+#endif
             dmaBacking = dev->DmaAdapter &&
                 NvxMdlAllocateRmDmaBacking(owner, dev->DmaAdapter,
                     (ULONG)bytes64, wdmCacheType, &backing->Mdl,
                     &backing->ContiguousVirtual,
                     &backing->DmaLogicalAddress, (void **)&pfns);
         }
-        if (reservedImageBacking) {
+        if (reservedImageBacking || uncachedBacking) {
             /* The early reservation is already owned by this descriptor. */
         } else if (dmaBacking) {
             backing->DmaCommonBuffer = NV_TRUE;
@@ -2489,6 +2515,21 @@ NV_STATUS osAllocPagesInternal(MEMORY_DESCRIPTOR *memDesc)
             backing->DmaLogicalAddress, wdmCacheType);
         VideoPortFreePool(owner, backing);
         return NV_ERR_INVALID_LIMIT;
+    }
+
+    /* Common buffers are write-back whatever was asked for. Describe them as
+     * cached so RM has the GPU snoop them instead of reading/writing behind
+     * the CPU cache. */
+    if (backing->DmaCommonBuffer && wdmCacheType != NVX_WDM_CACHE_CACHED) {
+        static NvU32 logged;
+        memdescSetCpuCacheAttrib(memDesc, NV_MEMORY_CACHED);
+        wdmCacheType = NVX_WDM_CACHE_CACHED;
+        if (logged < 16U) {
+            ++logged;
+            LogStr("NVX [OPENRM-DMA]: no uncached memory; using cached+snooped bytes=");
+            LogHex(bytes64);
+            LogStr("\n");
+        }
     }
 
     backing->Owner = owner;
@@ -3260,7 +3301,12 @@ void NvxOpenRmSerialLog(const char *fmt, ...)
         if (s)
             LogStr(s);
     } else {
-        LogStr(fmt);
+        char line[256];
+        va_list ap;
+        va_start(ap, fmt);
+        os_vsnprintf(line, sizeof(line), fmt, ap);
+        va_end(ap);
+        LogStr(line);
     }
 }
 

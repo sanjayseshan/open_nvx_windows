@@ -9661,7 +9661,7 @@ ULONG NTAPI DriverEntry(PVOID Context1, PVOID Context2) {
 
     LogStr("\n========================================\n");
     LogStr(" NVX Video Miniport Driver " NVX_VERSION_STRING
-           " (OpenRM 535 unified v2; diagnostic trace profile H; full function trace, FWSEC DMA, channel-fence, and display-topology fixes)\n");
+           " (OpenRM 620 unified v2; diagnostic trace profile H; full function trace, FWSEC DMA, channel-fence, and display-topology fixes)\n");
     LogStr("========================================\n");
     {
         extern UCHAR __ImageBase;

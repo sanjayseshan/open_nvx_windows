@@ -8,7 +8,7 @@
 ; Add/Remove Programs uninstallation, and reboot prompting / silent /REBOOT.
 
 !ifndef VERSION
-  !define VERSION "620.85.02.600"
+  !define VERSION "620.85.02.604"
 !endif
 !ifndef VI_VERSION
   !define VI_VERSION "620.85.2.600"
