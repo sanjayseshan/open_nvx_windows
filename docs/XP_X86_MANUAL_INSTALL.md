@@ -136,7 +136,7 @@ Send these with your report:
 
 ### log files
 
-All paths are on the machine running the driver. "Append" means the file keeps growing across
+All the user-mode logs below use a fixed `C:\` path, even if Windows is installed on another drive letter. They only appear if a C: drive exists (a separate partition is fine) and is writable. The kernel logs use the Windows folder. "Append" means the file keeps growing across
 runs, so delete it before a test you want to send. This list comes from reading the source;
 I have not checked on a running machine which files appear in the release build.
 
@@ -152,10 +152,11 @@ I have not checked on a running machine which files appear in the release build.
 
 | File | Written by | Notes |
 |---|---|---|
-| `C:\nvx_crash.log` | `nvxogl32.dll` / `mesa99.dll` / `d3d9.dll` | Appended. Exception address, module and offset when a program crashes inside our DLLs. Useful for "game exits at once". |
-| `C:\d3d9_debug.log` | `d3d9.dll` (Nine entry, `nvx_d3d9_entry.c`) | Appended. Exceptions and device-creation messages in D3D9. |
-| `C:\test_accel\mesa_bridge.log` | Mesa bridge in `nvxogl32.dll` and `mesa99.dll` | Appended. Renderer start-up (`NVC0 init rc=`, screen, pushbuffer and fence setup). Only the first messages and the init lines are kept. |
-| `C:\nvx_zink.log`, `C:\nvx_mesa.log` | Zink renderer path | Only in builds with Zink, and only when `NVX_RENDERER` is `zink` or `auto`. Not used by the default `nvc0` renderer in this package. |
+| `C:\mesa99.log` | `mesa99.dll` (Gallium Nine D3D9) | Appended. `[NINE_STAGE]` lines for each `Direct3DCreate9` / `CreateDevice` (size, format). Shows how far a D3D9 program got. |
+| `C:\nvx_exception.log` | `mesa99.dll` (Nine) | Appended. `[NINE_AV]` register dump and call stack, with module and offset, for each access violation seen in a D3D9 process. First-chance exceptions that the game handles itself are logged too, so the last entry is not always the fatal one. |
+| `C:\d3d9_debug.log`, `C:\nvx_crash.log` | `d3d9.dll` entry and `nvxogl32.dll` crash handler | Only in some builds. They do not appear with the released package (confirmed by a user), so do not look for them. |
+| `C:\test_accel\mesa_bridge.log` | Mesa bridge | Only if the `C:\test_accel` folder exists. Not written by the released package on a stock install. |
+| `C:\nvx_zink.log`, `C:\nvx_mesa.log` | Zink renderer path (not in the released package) | Only in builds with Zink, and only when `NVX_RENDERER` is `zink` or `auto`. Not used by the default `nvc0` renderer in this package. |
 | `C:\nvx_icd.log` | Mesa stderr (Windows 98 build only) | Not written on XP. |
 | `C:\test_accel\nvxogl_trace.txt` | OpenGL ICD call trace (`NvxXpIcdTrace`) | Only if the trace hook is used; not confirmed for release builds. |
 | `C:\test_accel\nvx_nouveau_trace.log` | Nouveau pushbuffer dump | The full pushbuffer dump is compiled in only with `NVX_XP_PUSHBUF_TRACE`; the timing lines above also go here. Unchecked for the release build. |
@@ -188,6 +189,6 @@ redirect with `2> wine.txt`). Switcher choice: see "Choosing the D3D9 backend".
 ### Quick set to send with a bug report
 
 1. `C:\Windows\nvxmp.log` and `C:\Windows\nvxdisp.log` from one clean boot (delete both, reboot).
-2. `C:\nvx_crash.log`, `C:\d3d9_debug.log`, `C:\test_accel\mesa_bridge.log` if they exist.
+2. `C:\mesa99.log` and `C:\nvx_exception.log` if they exist (delete them before the test too).
 3. The console output of the test, captured with `> out.txt 2>&1`.
 4. Any logs from failed tests2
