@@ -63,4 +63,9 @@ void NvxNtRwLockRelease(void *lock);
 unsigned char NvxNtDisablePreemption(void);
 void NvxNtRestorePreemption(unsigned char irql);
 
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
+int NvxNoteHomeStack(unsigned long esp);
+void NvxForgetHomeStack(int slot);
+#endif
+
 #endif

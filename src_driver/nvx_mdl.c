@@ -367,6 +367,139 @@ extern VOID NTAPI KeDetachProcess(VOID);
 extern HANDLE NTAPI PsGetCurrentProcessId(VOID);
 #endif
 
+/* MmMapLockedPagesSpecifyCache(UserMode) raises instead of returning NULL when
+ * the process has no room for the view (bugcheck 0x8E, C0000017 on XP x86).
+ * MinGW has no __try on x86, so install the frame by hand. ExRaiseStatus is
+ * non-continuable: the handler must not return for it, so it unwinds to the
+ * guard's own frame itself and returns NULL from there.
+ * Exception dispatch also ignores frames outside the thread's kernel stack,
+ * and HwVidStartIO runs most requests on a pool stack. The frame and the map
+ * call therefore go on the thread's own stack, below where StartIO left it. */
+static PVOID __cdecl nvx_map_user_raw(PMDL mdl, ULONG cacheType)
+{
+    return MmMapLockedPagesSpecifyCache(mdl, UserMode,
+                                        (MEMORY_CACHING_TYPE)cacheType, NULL,
+                                        FALSE, NormalPagePriority);
+}
+
+#if defined(__i386__) && !defined(NVX_OPENRM_OS_WIN98)
+#define NVX_HOME_STACK_SLOTS 8U
+static struct {
+    volatile LONG Thread;
+    ULONG Esp;
+} g_NvxHomeStacks[NVX_HOME_STACK_SLOTS];
+
+static ULONG nvx_current_thread(void)
+{
+    ULONG thread;
+    __asm__ __volatile__("movl %%fs:0x124, %0" : "=r"(thread));
+    return thread;
+}
+
+/* Called by StartIO around its hand-made stack switch. Returns a slot to give
+ * back to NvxForgetHomeStack, or -1 if the table is full. */
+int NvxNoteHomeStack(unsigned long esp)
+{
+    LONG thread = (LONG)nvx_current_thread();
+    int i;
+    for (i = 0; i < (int)NVX_HOME_STACK_SLOTS; i++) {
+        if (InterlockedCompareExchange((LONG *)&g_NvxHomeStacks[i].Thread,
+                                       thread, 0) == 0) {
+            /* Leave room for anything the caller still pushes. */
+            g_NvxHomeStacks[i].Esp = (ULONG)(esp - 256U) & ~15U;
+            return i;
+        }
+    }
+    return -1;
+}
+
+void NvxForgetHomeStack(int slot)
+{
+    if (slot >= 0)
+        InterlockedExchange((LONG *)&g_NvxHomeStacks[slot].Thread, 0);
+}
+
+/* FALSE: no usable stack for a handler. TRUE: *top is 0 to stay here, or the
+ * address to move to. */
+static BOOLEAN nvx_handler_stack(ULONG *top)
+{
+    ULONG sp, base, limit, thread, i;
+    __asm__ __volatile__("movl %%esp, %0" : "=r"(sp));
+    __asm__ __volatile__("movl %%fs:4, %0" : "=r"(base));
+    __asm__ __volatile__("movl %%fs:8, %0" : "=r"(limit));
+    *top = 0;
+    if (sp >= limit && sp < base)
+        return TRUE;
+    thread = nvx_current_thread();
+    for (i = 0; i < NVX_HOME_STACK_SLOTS; i++) {
+        if ((ULONG)g_NvxHomeStacks[i].Thread == thread) {
+            *top = g_NvxHomeStacks[i].Esp;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+extern PVOID __cdecl nvx_seh_map_user(PVOID (__cdecl *map)(PMDL, ULONG),
+                                      PMDL mdl, ULONG cacheType, ULONG top);
+__asm__(
+    ".text\n"
+    ".globl _nvx_seh_map_user\n"
+    "_nvx_seh_map_user:\n"
+    "  pushl %ebp\n"
+    "  movl %esp, %ebp\n"
+    "  pushl %ebx\n"
+    "  pushl %esi\n"
+    "  pushl %edi\n"
+    "  movl 20(%ebp), %eax\n"     /* top */
+    "  testl %eax, %eax\n"
+    "  jz 2f\n"
+    "  movl %eax, %esp\n"
+    "2: pushl %ebp\n"             /* way back to the caller's stack */
+    "  pushl $nvx_seh_map_handler\n"
+    "  pushl %fs:0\n"
+    "  movl %esp, %fs:0\n"
+    "  pushl 16(%ebp)\n"          /* cacheType */
+    "  pushl 12(%ebp)\n"          /* mdl */
+    "  call *8(%ebp)\n"           /* map */
+    "  addl $8, %esp\n"
+    "nvx_seh_map_done:\n"
+    "  popl %fs:0\n"
+    "  addl $4, %esp\n"
+    "  popl %ebp\n"
+    "  leal -12(%ebp), %esp\n"
+    "  popl %edi\n"
+    "  popl %esi\n"
+    "  popl %ebx\n"
+    "  popl %ebp\n"
+    "  ret\n"
+    "nvx_seh_map_handler:\n"      /* (record, frame, context, dispatcher) */
+    "  movl 4(%esp), %eax\n"
+    "  testl $6, 4(%eax)\n"       /* unwinding past us: not ours */
+    "  jnz 1f\n"
+    "  movl 8(%esp), %esp\n"
+    "  xorl %eax, %eax\n"
+    "  jmp nvx_seh_map_done\n"
+    "1: movl $1, %eax\n"          /* ExceptionContinueSearch */
+    "  ret\n");
+#else
+#define nvx_seh_map_user(map, mdl, cacheType, top) (map)((mdl), (cacheType))
+#define nvx_handler_stack(top) (*(top) = 0, TRUE)
+#endif
+
+static PVOID nvx_map_user_pages(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
+{
+    ULONG top;
+    PVOID user;
+    /* Without a handler stack a raise would bugcheck: refuse the mapping. */
+    user = nvx_handler_stack(&top)
+        ? nvx_seh_map_user(nvx_map_user_raw, mdl, (ULONG)cacheType, top)
+        : NULL;
+    if (!user)
+        LogStr("NVX [USER-MAP]: user mapping failed\n");
+    return user;
+}
+
 static PVOID NvxMdlMapUserTracked(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
 {
     PVOID user;
@@ -374,8 +507,7 @@ static PVOID NvxMdlMapUserTracked(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
     KIRQL irql;
     ULONG i;
     if (!g_NvxTrackUserMaps)
-        return MmMapLockedPagesSpecifyCache(mdl, UserMode, cacheType, NULL,
-                                            FALSE, NormalPagePriority);
+        return nvx_map_user_pages(mdl, cacheType);
     process = IoGetCurrentProcess();
     KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
     for (i = 0; i < NVX_USER_MAP_SLOTS; i++) {
@@ -391,8 +523,7 @@ static PVOID NvxMdlMapUserTracked(PMDL mdl, MEMORY_CACHING_TYPE cacheType)
         LogStr("NVX [USER-MAP]: tracking table full; mapping refused\n");
         return NULL;
     }
-    user = MmMapLockedPagesSpecifyCache(mdl, UserMode, cacheType, NULL,
-                                        FALSE, NormalPagePriority);
+    user = nvx_map_user_pages(mdl, cacheType);
     KeAcquireSpinLock(&g_NvxUserMapLock, &irql);
     if (user)
         g_NvxUserMaps[i].User = user;

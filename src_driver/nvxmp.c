@@ -5025,6 +5025,9 @@ BOOLEAN NTAPI HwVidStartIO(
     PVIDEO_REQUEST_PACKET RequestPacket
 ) {
     enum { NVX_IOCTL_STACK_BYTES = 65536U, NVX_IOCTL_STACK_SLOTS = 4U };
+#if !defined(NVX_NT31) && !defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
+    int homeSlot;
+#endif
     static PVOID g_NvxIoctlStacks[4];
     UCHAR *stackMem = NULL;
     BOOLEAN fromCache = FALSE;
@@ -5067,6 +5070,13 @@ BOOLEAN NTAPI HwVidStartIO(
     args = (ULONG *)(ULONG_PTR)(stackTop - 8U);
     args[0] = (ULONG)(ULONG_PTR)HwDeviceExtension;
     args[1] = (ULONG)(ULONG_PTR)RequestPacket;
+#if !defined(NVX_NT31) && !defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
+    {
+        ULONG sp;
+        __asm__ __volatile__("movl %%esp, %0" : "=r"(sp));
+        homeSlot = NvxNoteHomeStack(sp);
+    }
+#endif
     __asm__ __volatile__(
         "mov %%esp, %%esi\n\t"
         "mov %1, %%esp\n\t"
@@ -5075,6 +5085,9 @@ BOOLEAN NTAPI HwVidStartIO(
         : "=a"(result)
         : "r"(args), "r"(NvxHwVidStartIOImpl)
         : "ecx", "edx", "esi", "memory", "cc");
+#if !defined(NVX_NT31) && !defined(__VXDKERNEL__) && !defined(NVX_OPENRM_OS_WIN98)
+    NvxForgetHomeStack(homeSlot);
+#endif
     if (RequestPacket->IoControlCode == IOCTL_NVX_3D_SUBMIT ||
         RequestPacket->IoControlCode == IOCTL_NVX_3D_WAIT_FENCE ||
         RequestPacket->IoControlCode == IOCTL_NVX_3D_NVK_WAIT ||
